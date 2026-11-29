@@ -2530,7 +2530,13 @@ class DevIsoTests(unittest.TestCase):
         self.bundle.mkdir()
         for name in ("xrdp_0.9.24_amd64.deb",
                      "openssh-server_1_amd64.deb",
-                     "tailscale_1.104.7_amd64.deb"):
+                     "tailscale_1.104.7_amd64.deb",
+                     "git_1_amd64.deb",
+                     "vim_1_amd64.deb",
+                     "htop_1_amd64.deb",
+                     "tmux_1_amd64.deb",
+                     "nmap_1_amd64.deb",
+                     "net-tools_1_amd64.deb"):
             (self.bundle / name).write_bytes(b"fake-deb")
         self.marker = self.root / "DEV-BUILD"
         self.dev_config = self.root / "dev-customer-config.json"
@@ -2635,7 +2641,7 @@ class DevIsoTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("dev build marker present", result.stdout)
 
-    def test_dev_setup_bundle_check_needs_all_three_packages(self):
+    def test_dev_setup_bundle_check_needs_all_nine_packages(self):
         self.marker.write_text("Pulpo Preview dev/test build\n", encoding="utf-8")
         result = self._source('source "$1"\ncheck_bundle "$PULPO_DEV_BUNDLE_DIR"')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -2643,6 +2649,11 @@ class DevIsoTests(unittest.TestCase):
         result = self._source('source "$1"\ncheck_bundle "$PULPO_DEV_BUNDLE_DIR"')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("tailscale", result.stdout + result.stderr)
+        (self.bundle / "tailscale_1.104.7_amd64.deb").write_bytes(b"fake-deb")
+        (self.bundle / "git_1_amd64.deb").unlink()
+        result = self._source('source "$1"\ncheck_bundle "$PULPO_DEV_BUNDLE_DIR"')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("git", result.stdout + result.stderr)
 
     def test_dev_setup_installs_ssh_key_and_evidence_dir(self):
         snippet = (
@@ -2688,7 +2699,7 @@ class DevIsoTests(unittest.TestCase):
 
     def test_dev_setup_script_text(self):
         text = _read(self.SCRIPT)
-        # The three dev packages, the services, the evidence dir,
+        # The nine dev packages, the services, the evidence dir,
         # the marker gate, and the import path must all be there.
         self.assertIn("xrdp", text)
         self.assertIn("openssh-server", text)
@@ -2731,16 +2742,18 @@ class DevIsoTests(unittest.TestCase):
 
     def test_dev_customer_config_is_valid_and_corrected(self):
         # The baked dev config must be one `config import` will
-        # accept, with the corrected values (not Public Beta's
-        # live config): real NTP servers, the live Hyper-V
-        # gateway, America/Phoenix, local evidence 24h/10%.
+        # accept, with Public Beta's live network values and the
+        # corrected NTP servers: static 192.168.250.20/24,
+        # gateway 192.168.250.1, pool.ntp.org / ntp.ubuntu.com,
+        # America/Phoenix, local evidence 24h/10%.
         doc = json.loads(self.DEV_CONFIG.read_text(encoding="utf-8"))
         errors = _load_validator().validate(doc)
         self.assertEqual(errors, [], errors)
         self.assertEqual(doc["time"]["primary"], "pool.ntp.org")
         self.assertEqual(doc["time"]["secondary"], "ntp.ubuntu.com")
         self.assertEqual(doc["display_timezone"], "America/Phoenix")
-        self.assertEqual(doc["network"]["gateway"], "172.21.32.1")
+        self.assertEqual(doc["network"]["address"], "192.168.250.20/24")
+        self.assertEqual(doc["network"]["gateway"], "192.168.250.1")
         self.assertEqual(doc["network"]["mode"], "static")
         self.assertEqual(doc["storage"]["path"], "/var/lib/pulpo/evidence")
         self.assertEqual(doc["storage"]["retention_hours"], 24)
@@ -2759,7 +2772,7 @@ class DevIsoTests(unittest.TestCase):
         self.assertIn('DEV=0', text)
         self.assertIn('VOLID="PULPO-PREVIEW-DEV"', text)
         self.assertIn("pulpo-preview-$VERSION-live-amd64-dev.iso", text)
-        self.assertIn('DEV_PKGS="xrdp openssh-server tailscale"', text)
+        self.assertIn('DEV_PKGS="xrdp openssh-server tailscale git vim htop tmux nmap net-tools"', text)
         self.assertIn("usr/share/pulpo-installer/dev-bundle", text)
         self.assertIn("usr/share/pulpo-installer/DEV-BUILD", text)
         self.assertIn("installer/calamares/dev-setup.sh", text)
@@ -2965,7 +2978,10 @@ class VerifyCleanIsoTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
 
     def _listing(self, name, extra=(), bundle_debs=("xrdp_0.9.24_amd64.deb",
-                      "openssh-server_1_amd64.deb", "tailscale_1.104.7_amd64.deb")):
+                      "openssh-server_1_amd64.deb", "tailscale_1.104.7_amd64.deb",
+                      "git_1_amd64.deb", "vim_1_amd64.deb", "htop_1_amd64.deb",
+                      "tmux_1_amd64.deb", "nmap_1_amd64.deb",
+                      "net-tools_1_amd64.deb")):
         # A minimal `unsquashfs -l` listing (squashfs-root/ prefixed,
         # as the script normalises). The base image carries an
         # sshd-keygen@.service.d fragment — included here to prove
@@ -3035,6 +3051,23 @@ class VerifyCleanIsoTests(unittest.TestCase):
         result = self._run("--dev", listing)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing the tailscale .deb", result.stdout)
+
+    def test_dev_listing_missing_a_tool_deb_fails_dev(self):
+        # A dev listing with the remote-access .debs but no git
+        # must fail the dev gate naming git, not pass on the
+        # strength of the original three.
+        listing = self._listing(
+            "dev", bundle_debs=("xrdp_0.9.24_amd64.deb",
+                                 "openssh-server_1_amd64.deb",
+                                 "tailscale_1.104.7_amd64.deb",
+                                 "vim_1_amd64.deb",
+                                 "htop_1_amd64.deb",
+                                 "tmux_1_amd64.deb",
+                                 "nmap_1_amd64.deb",
+                                 "net-tools_1_amd64.deb"))
+        result = self._run("--dev", listing)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing the git .deb", result.stdout)
 
     def test_sshd_binary_fails_both_modes(self):
         # The sshd-keygen fragment in the base listing must NOT
@@ -3121,7 +3154,10 @@ class VerifyCleanIsoTests(unittest.TestCase):
             bundle = rootfs / "usr/share/pulpo-installer/dev-bundle"
             bundle.mkdir(parents=True)
             for deb in ("xrdp_0.9.24_amd64.deb", "openssh-server_1_amd64.deb",
-                        "tailscale_1.104.7_amd64.deb"):
+                        "tailscale_1.104.7_amd64.deb",
+                        "git_1_amd64.deb", "vim_1_amd64.deb",
+                        "htop_1_amd64.deb", "tmux_1_amd64.deb",
+                        "nmap_1_amd64.deb", "net-tools_1_amd64.deb"):
                 (bundle / deb).write_bytes(b"")
             (bundle / "ollama-linux-amd64.tar.zst").write_bytes(b"")
             (bundle / "ollama-manifest.txt").write_bytes(b"")

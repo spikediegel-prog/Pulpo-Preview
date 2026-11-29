@@ -1046,8 +1046,9 @@ echo "  [4g] GIS suppressed (skel marker + autostart Hidden=true)"
 #     step + DEV-BUILD marker. Everything in this block is guarded
 #     by DEV=1, so a default-off build never executes it and its
 #     output is byte-for-byte today's clean path. The dev tools are
-#     fetched as .debs and STASHED, not unpacked: xrdp, openssh-server
-#     and tailscale are installed into the TARGET at install time by
+#     fetched as .debs and STASHED, not unpacked: xrdp, openssh-server,
+#     tailscale, git, vim, htop, tmux, nmap and net-tools are installed
+#     into the TARGET at install time by
 #     dev-setup.sh (dpkg -i, so maintainer scripts run), never into
 #     the live session. Unpacking them here would put remote-access
 #     binaries in the live image; verify-clean-iso.sh step 8b fails
@@ -1084,7 +1085,7 @@ echo "  [4g] GIS suppressed (skel marker + autostart Hidden=true)"
 #     into the TARGET user's authorized_keys at install time.
 if [ "$DEV" -eq 1 ]; then
 echo "  [4h] dev variant (--dev): dev bundle + dev Calamares step"
-DEV_PKGS="xrdp openssh-server tailscale"
+DEV_PKGS="xrdp openssh-server tailscale git vim htop tmux nmap net-tools"
 DEV_CLOSURE=$($APT_CACHE depends --recurse --no-recommends --no-suggests --no-conflicts --no-breaks --no-replaces --no-enhances $DEV_PKGS 2>/dev/null | grep "^[a-z0-9]" | sort -u || true)
 [ -n "$DEV_CLOSURE" ] || { echo "apt closure for $DEV_PKGS is empty -- package lists missing?" >&2; exit 1; }
 DEV_BUNDLE="$ROOTFS/usr/share/pulpo-installer/dev-bundle"
@@ -1110,7 +1111,7 @@ done
 for deb in "$DEV_BUNDLE"/*.deb; do
   [ -e "$deb" ] && chmod 0644 "$deb"
 done
-# Gate: the bundle must hold the three dev packages, and its count
+# Gate: the bundle must hold the nine dev packages, and its count
 # must match the closure's non-manifest packages exactly — a
 # missing .deb would make the target install fail on unmet
 # dependencies, and an extra one would install a package the
@@ -1123,7 +1124,7 @@ DEV_BUNDLE_COUNT=$(ls "$DEV_BUNDLE"/*.deb 2>/dev/null | wc -l)
 DEV_EXPECTED_COUNT=$(echo $DEV_BUNDLE_DEBS | wc -w)
 [ "$DEV_BUNDLE_COUNT" -eq "$DEV_EXPECTED_COUNT" ] \
   || { echo "dev bundle holds $DEV_BUNDLE_COUNT .debs, expected $DEV_EXPECTED_COUNT" >&2; exit 1; }
-echo "  [4h] dev bundle: $DEV_BUNDLE_COUNT .debs (xrdp + openssh-server + tailscale closures)"
+echo "  [4h] dev bundle: $DEV_BUNDLE_COUNT .debs (xrdp + openssh-server + tailscale + git + vim + htop + tmux + nmap + net-tools closures)"
 # Ollama runtime, stashed not unpacked: fetch the current
 # .tar.zst into the dev bundle, verify it, and record the
 # manifest. The .deb count gate above counts *.deb only, so

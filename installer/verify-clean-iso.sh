@@ -280,7 +280,7 @@ else
         _has "$f" || fail "dev file missing on a dev build: $f"
     done
     if _has_prefix "usr/share/pulpo-installer/dev-bundle/"; then
-        for pkg in xrdp openssh-server tailscale; do
+        for pkg in xrdp openssh-server tailscale git vim htop tmux nmap net-tools; do
             grep -q "^usr/share/pulpo-installer/dev-bundle/${pkg}_[^/]*\.deb$" "$LISTING" 2>/dev/null \
                 || fail "dev-bundle/ is missing the $pkg .deb"
         done

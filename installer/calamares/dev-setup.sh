@@ -11,8 +11,9 @@
 # settings.conf, so this step cannot run there even by mistake.
 #
 # What it does, in order:
-#   1. verifies the dev bundle holds the xrdp, openssh-server and
-#      tailscale .debs (fetched by the build, never unpacked into
+#   1. verifies the dev bundle holds the xrdp, openssh-server,
+#      tailscale, git, vim, htop, tmux, nmap and net-tools .debs
+#      (fetched by the build, never unpacked into
 #      the live image — they are installed here, into the target,
 #      with dpkg -i so maintainer scripts run);
 #   2. installs the whole bundle into the target (dpkg -i, then
@@ -216,14 +217,15 @@ $(bundle_debs "$bundle")
 EOF
 }
 
-# check_bundle <bundle-dir>: the bundle must hold the three dev
-# packages (xrdp, openssh-server, tailscale) as .debs. Returns
+# check_bundle <bundle-dir>: the bundle must hold the nine dev
+# packages (xrdp, openssh-server, tailscale, git, vim, htop, tmux,
+# nmap, net-tools) as .debs. Returns
 # non-zero (and logs why) when any is missing.
 check_bundle() {
     local bundle="$1"
     [ -d "$bundle" ] || { log "dev bundle missing: $bundle" >&2; return 1; }
     local pkg found
-    for pkg in xrdp openssh-server tailscale; do
+    for pkg in xrdp openssh-server tailscale git vim htop tmux nmap net-tools; do
         found=$(ls "$bundle/${pkg}_"*.deb 2>/dev/null | head -1 || true)
         if [ -z "$found" ]; then
             log "dev bundle is missing the $pkg .deb" >&2
