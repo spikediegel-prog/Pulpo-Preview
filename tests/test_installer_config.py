@@ -97,14 +97,15 @@ class DevCustomerConfigTests(unittest.TestCase):
     """The baked dev customer config (installer/calamares/
     dev-customer-config.json, shipped only by --dev builds).
 
-    Values are the corrected ones, not Public Beta's live config:
-    real NTP servers (Public Beta saved DNS servers as NTP), the
-    live Hyper-V gateway 172.21.32.1 (Public Beta saved
-    172.21.39.1, which does not exist), America/Phoenix, local
-    evidence 24h/10%. The static address is Mike's own saved
-    address from the Public Beta config; only the gateway was
-    wrong. See installer/DISK-INSTALLER.md "The dev/test ISO
-    variant (--dev)".
+    Values are Public Beta's live ones: the LAN address
+    192.168.250.20/24 with gateway 192.168.250.1 (the
+    172.21.39.212/20 + 172.21.32.1 baked 2026-11-18 were the
+    Dev VM's Hyper-V Default Switch network, never Beta's).
+    The NTP servers are the corrected ones, not Beta's live
+    config (Public Beta saved DNS servers as NTP), plus
+    America/Phoenix, local evidence 24h/10%. See
+    installer/DISK-INSTALLER.md "The dev/test ISO variant
+    (--dev)".
     """
 
     def _dev(self):
@@ -122,8 +123,8 @@ class DevCustomerConfigTests(unittest.TestCase):
         self.assertEqual(doc["time"]["secondary"], "ntp.ubuntu.com")
         self.assertEqual(doc["display_timezone"], "America/Phoenix")
         self.assertEqual(doc["network"]["mode"], "static")
-        self.assertEqual(doc["network"]["address"], "172.21.39.212/20")
-        self.assertEqual(doc["network"]["gateway"], "172.21.32.1")
+        self.assertEqual(doc["network"]["address"], "192.168.250.20/24")
+        self.assertEqual(doc["network"]["gateway"], "192.168.250.1")
         self.assertEqual(doc["network"]["dns"], ["1.1.1.1", "8.8.8.8"])
         self.assertEqual(doc["storage"]["path"], "/var/lib/pulpo/evidence")
         self.assertEqual(doc["storage"]["retention_hours"], 24)

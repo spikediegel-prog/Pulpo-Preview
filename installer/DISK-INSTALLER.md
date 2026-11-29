@@ -970,14 +970,15 @@ What --dev changes:
 
 - Volume label `PULPO-PREVIEW-DEV` (clean: `PULPO-PREVIEW-0.1.0`)
   and output name `pulpo-preview-0.1.0-live-amd64-dev.iso`.
-- The dev bundle: the xrdp, openssh-server and tailscale .debs
-  (full closures, same `apt-get download` pattern as steps 4e/4f;
+- The dev bundle: the xrdp, openssh-server, tailscale, git, vim,
+  htop, tmux, nmap and net-tools .debs (full closures, same
+  `apt-get download` pattern as steps 4e/4f;
   packages already in the base image are skipped), stashed under
   `/usr/share/pulpo-installer/dev-bundle/` in the image. They are
   NOT unpacked into the live session — the dev Calamares step
   installs them into the TARGET with `dpkg -i` at install time,
   so maintainer scripts run. The build gates on the bundle
-  holding all three packages and on its exact count.
+  holding all nine packages and on its exact count.
 - The dev Calamares step: `installer/calamares/dev-setup.sh`
   (instance `shellprocess@dev-setup`, config
   `shellprocess_dev-setup.conf`), registered in the dev settings
@@ -997,20 +998,23 @@ What --dev changes:
   never run dev setup even by mistake.
 - The dev customer config
   (`installer/calamares/dev-customer-config.json`), baked into
-  the image and applied by the dev step. Values are the corrected
-  ones, not Public Beta's live config: NTP `pool.ntp.org` /
-  `ntp.ubuntu.com` (Public Beta saved the DNS servers 1.1.1.1 /
-  8.8.8.8 as NTP — the known install-assessment FAIL 2), gateway
-  `172.21.32.1` (the live Hyper-V Default Switch gateway; Public
-  Beta saved `172.21.39.1`, which does not exist — FAIL 1),
-  timezone `America/Phoenix`, storage local
-  `/var/lib/pulpo/evidence` 24h/10% acknowledged. The static
-  address `172.21.39.212/20` is Mike's own saved address from
-  the Public Beta config; only the gateway was wrong. The DNS
-  servers `1.1.1.1` / `8.8.8.8` are the DNS servers from that
-  same saved config, used here as what they are: DNS. The build
-  validates the dev config with `installer/validate_config.py`
-  before stamping the image.
+  the image and applied by the dev step. Values are Public
+  Beta's live ones: static address `192.168.250.20/24`,
+  gateway `192.168.250.1`, DNS `1.1.1.1` / `8.8.8.8`, NTP
+  `pool.ntp.org` / `ntp.ubuntu.com`, timezone
+  `America/Phoenix`, storage local `/var/lib/pulpo/evidence`
+  24h/10% acknowledged. The NTP servers are the corrected
+  ones, not Public Beta's live config (Public Beta saved the
+  DNS servers 1.1.1.1 / 8.8.8.8 as NTP — the known
+  install-assessment FAIL 2). The network values replace the
+  stale ones baked 2026-11-18 (`172.21.39.212/20`, gateway
+  `172.21.32.1` — the Dev VM's Hyper-V Default Switch network,
+  never Public Beta's, which is why the saved network read
+  DHCP/empty against Beta's live static config). Any box
+  installed from a dev ISO gets `192.168.250.20` — the dev
+  image is Beta-specific by design. The build validates the
+  dev config with `installer/validate_config.py` before
+  stamping the image.
 
 What --dev NEVER bakes in: no Tailscale auth key or any
 credential, no password, no installer account, no private key.
@@ -1031,7 +1035,8 @@ DEV-BUILD marker, no dev-setup.sh, no dev-bundle/, no
 dev-customer-config.json, no settings-dev.conf, and no
 `dev-setup` reference in settings.conf; dev mode (`--dev`)
 asserts the inverse (marker + dev files present, dev bundle
-holding the xrdp / openssh-server / tailscale .debs). Both modes
+holding the xrdp / openssh-server / tailscale / git / vim /
+htop / tmux / nmap / net-tools .debs). Both modes
 assert no xrdp/sshd binaries unpacked in the live rootfs (the
 dev tools ship as .debs, installed at install time — never
 unpacked into the live session), no `authorized_keys` anywhere

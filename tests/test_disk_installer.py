@@ -2530,7 +2530,13 @@ class DevIsoTests(unittest.TestCase):
         self.bundle.mkdir()
         for name in ("xrdp_0.9.24_amd64.deb",
                      "openssh-server_1_amd64.deb",
-                     "tailscale_1.104.7_amd64.deb"):
+                     "tailscale_1.104.7_amd64.deb",
+                     "git_1_amd64.deb",
+                     "vim_1_amd64.deb",
+                     "htop_1_amd64.deb",
+                     "tmux_1_amd64.deb",
+                     "nmap_1_amd64.deb",
+                     "net-tools_1_amd64.deb"):
             (self.bundle / name).write_bytes(b"fake-deb")
         self.marker = self.root / "DEV-BUILD"
         self.dev_config = self.root / "dev-customer-config.json"
@@ -2635,7 +2641,7 @@ class DevIsoTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("dev build marker present", result.stdout)
 
-    def test_dev_setup_bundle_check_needs_all_three_packages(self):
+    def test_dev_setup_bundle_check_needs_all_nine_packages(self):
         self.marker.write_text("Pulpo Preview dev/test build\n", encoding="utf-8")
         result = self._source('source "$1"\ncheck_bundle "$PULPO_DEV_BUNDLE_DIR"')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -2643,6 +2649,11 @@ class DevIsoTests(unittest.TestCase):
         result = self._source('source "$1"\ncheck_bundle "$PULPO_DEV_BUNDLE_DIR"')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("tailscale", result.stdout + result.stderr)
+        (self.bundle / "tailscale_1.104.7_amd64.deb").write_bytes(b"fake-deb")
+        (self.bundle / "git_1_amd64.deb").unlink()
+        result = self._source('source "$1"\ncheck_bundle "$PULPO_DEV_BUNDLE_DIR"')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("git", result.stdout + result.stderr)
 
     def test_dev_setup_installs_ssh_key_and_evidence_dir(self):
         snippet = (
@@ -2688,7 +2699,7 @@ class DevIsoTests(unittest.TestCase):
 
     def test_dev_setup_script_text(self):
         text = _read(self.SCRIPT)
-        # The three dev packages, the services, the evidence dir,
+        # The nine dev packages, the services, the evidence dir,
         # the marker gate, and the import path must all be there.
         self.assertIn("xrdp", text)
         self.assertIn("openssh-server", text)
@@ -2700,6 +2711,13 @@ class DevIsoTests(unittest.TestCase):
         self.assertIn("pulpo-config-install.sh", text)
         self.assertIn("dpkg --configure -a", text)
         self.assertIn('Status: install ok installed', text)
+        # The Ollama runtime install: tarball, loopback service,
+        # and the on-demand model-pull helper.
+        self.assertIn("install_ollama_runtime", text)
+        self.assertIn("ollama-linux-amd64.tar.zst", text)
+        self.assertIn("OLLAMA_HOST=127.0.0.1:11434", text)
+        self.assertIn("ollama-pull-model.sh", text)
+        self.assertIn("qwen2.5-coder:3b", text)
         # The hatch PUBLIC key, exactly as verified against the
         # dev VM's ~/.ssh/authorized_keys (2026-11-17).
         self.assertIn(HATCH_PUBLIC_KEY, text)
@@ -2724,16 +2742,18 @@ class DevIsoTests(unittest.TestCase):
 
     def test_dev_customer_config_is_valid_and_corrected(self):
         # The baked dev config must be one `config import` will
-        # accept, with the corrected values (not Public Beta's
-        # live config): real NTP servers, the live Hyper-V
-        # gateway, America/Phoenix, local evidence 24h/10%.
+        # accept, with Public Beta's live network values and the
+        # corrected NTP servers: static 192.168.250.20/24,
+        # gateway 192.168.250.1, pool.ntp.org / ntp.ubuntu.com,
+        # America/Phoenix, local evidence 24h/10%.
         doc = json.loads(self.DEV_CONFIG.read_text(encoding="utf-8"))
         errors = _load_validator().validate(doc)
         self.assertEqual(errors, [], errors)
         self.assertEqual(doc["time"]["primary"], "pool.ntp.org")
         self.assertEqual(doc["time"]["secondary"], "ntp.ubuntu.com")
         self.assertEqual(doc["display_timezone"], "America/Phoenix")
-        self.assertEqual(doc["network"]["gateway"], "172.21.32.1")
+        self.assertEqual(doc["network"]["address"], "192.168.250.20/24")
+        self.assertEqual(doc["network"]["gateway"], "192.168.250.1")
         self.assertEqual(doc["network"]["mode"], "static")
         self.assertEqual(doc["storage"]["path"], "/var/lib/pulpo/evidence")
         self.assertEqual(doc["storage"]["retention_hours"], 24)
@@ -2752,13 +2772,17 @@ class DevIsoTests(unittest.TestCase):
         self.assertIn('DEV=0', text)
         self.assertIn('VOLID="PULPO-PREVIEW-DEV"', text)
         self.assertIn("pulpo-preview-$VERSION-live-amd64-dev.iso", text)
-        self.assertIn('DEV_PKGS="xrdp openssh-server tailscale"', text)
+        self.assertIn('DEV_PKGS="xrdp openssh-server tailscale git vim htop tmux nmap net-tools"', text)
         self.assertIn("usr/share/pulpo-installer/dev-bundle", text)
         self.assertIn("usr/share/pulpo-installer/DEV-BUILD", text)
         self.assertIn("installer/calamares/dev-setup.sh", text)
         self.assertIn("installer/calamares/settings-dev.conf", text)
         self.assertIn("installer/calamares/dev-customer-config.json", text)
         self.assertIn("dev bundle holds", text)
+        self.assertIn("ollama-linux-amd64.tar.zst", text)
+        self.assertIn("ollama-manifest.txt", text)
+        self.assertIn("https://ollama.com/download/ollama-linux-amd64.tar.zst", text)
+        self.assertIn("lib/ollama/llama-server", text)
         self.assertIn("dev customer config fails validation", text)
         self.assertIn("authkey material in the dev files", text)
         # Step 8b runs the clean/dev verifier on every build.
@@ -2844,6 +2868,107 @@ class DevIsoTests(unittest.TestCase):
         self.assertTrue(skip("nocandidate"))
 
 
+    def _ollama_tarball(self, digest=None):
+        # A minimal Ollama runtime tarball: bin/ollama (a stub),
+        # lib/ollama/llama-server, and the CUDA dirs the install
+        # prunes. Built with tar + zstd (the same tools the build
+        # uses); skipped when zstd is unavailable.
+        import shutil
+        if shutil.which("zstd") is None:
+            self.skipTest("zstd not available")
+        src = self.root / "ollama-src"
+        (src / "bin").mkdir(parents=True, exist_ok=True)
+        (src / "lib" / "ollama" / "cuda_v12").mkdir(parents=True, exist_ok=True)
+        (src / "lib" / "ollama" / "cuda_v13").mkdir(parents=True, exist_ok=True)
+        ollama_bin = src / "bin" / "ollama"
+        ollama_bin.write_text("#!/bin/sh\necho ollama-stub\n", encoding="utf-8")
+        ollama_bin.chmod(0o755)
+        (src / "lib" / "ollama" / "llama-server").write_bytes(b"fake-llama-server")
+        (src / "lib" / "ollama" / "cuda_v12" / "libcuda.so").write_bytes(b"fake")
+        (src / "lib" / "ollama" / "cuda_v13" / "libcuda.so").write_bytes(b"fake")
+        tarball = self.bundle / "ollama-linux-amd64.tar.zst"
+        result = subprocess.run(
+            ["bash", "-c", f"tar -cf - -C {src} . | zstd -q -f -o {tarball}"],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        import hashlib
+        actual = hashlib.sha256(tarball.read_bytes()).hexdigest()
+        (self.bundle / "ollama-manifest.txt").write_text(
+            "url: https://ollama.com/download/ollama-linux-amd64.tar.zst\n"
+            f"sha256: {digest or actual}\n"
+            f"bytes: {tarball.stat().st_size}\n"
+            "fetched_utc: 2026-11-29T00:00:00Z\n",
+            encoding="utf-8",
+        )
+        return tarball
+
+    def test_dev_setup_installs_ollama_runtime(self):
+        # The runtime extracts into the target, the CUDA GPU
+        # libs are pruned, and the digest is verified against
+        # the bundle manifest. A mismatch or a missing tarball
+        # fails loudly.
+        self._ollama_tarball()
+        result = self._source('source "$1"\ninstall_ollama_runtime "$2" "$PULPO_DEV_BUNDLE_DIR"')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.target / "usr/local/bin/ollama").is_file())
+        self.assertTrue(os.access(self.target / "usr/local/bin/ollama", os.X_OK))
+        self.assertTrue((self.target / "usr/local/lib/ollama/llama-server").is_file())
+        self.assertFalse((self.target / "usr/local/lib/ollama/cuda_v12").exists())
+        self.assertFalse((self.target / "usr/local/lib/ollama/cuda_v13").exists())
+        self.assertIn("Ollama runtime installed", result.stdout)
+        self._ollama_tarball(digest="0" * 64)
+        result = self._source('source "$1"\ninstall_ollama_runtime "$2" "$PULPO_DEV_BUNDLE_DIR"')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("digest mismatch", result.stdout + result.stderr)
+        (self.bundle / "ollama-linux-amd64.tar.zst").unlink()
+        result = self._source('source "$1"\ninstall_ollama_runtime "$2" "$PULPO_DEV_BUNDLE_DIR"')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing from the dev bundle", result.stdout + result.stderr)
+
+    def test_dev_setup_writes_ollama_service(self):
+        result = self._source('source "$1"\nwrite_ollama_service "$2" testuser')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        unit = self.target / "etc/systemd/system/ollama.service"
+        text = unit.read_text(encoding="utf-8")
+        self.assertEqual(stat.S_IMODE(unit.stat().st_mode), 0o644)
+        self.assertIn("User=testuser", text)
+        self.assertIn("OLLAMA_HOST=127.0.0.1:11434", text)
+        self.assertIn("HOME=/home/testuser", text)
+        self.assertIn("ExecStart=/usr/local/bin/ollama serve", text)
+        self.assertIn("WantedBy=multi-user.target", text)
+        self.assertNotIn("pull", text)
+
+    def test_ollama_service_enabled_check(self):
+        result = self._source('source "$1"\nverify_service_enabled "$2" ollama')
+        self.assertNotEqual(result.returncode, 0)
+        wants = self.target / "etc/systemd/system/multi-user.target.wants"
+        wants.mkdir(parents=True)
+        (wants / "ollama.service").symlink_to("../../ollama.service")
+        result = self._source('source "$1"\nverify_service_enabled "$2" ollama')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("service enabled in target: ollama", result.stdout)
+
+    def test_ollama_pull_helper_is_installed_not_run(self):
+        # The helper is installed by the dev step and never run
+        # by it: the model is pulled by hand on the installed
+        # system, never at install time.
+        result = self._source('source "$1"\ninstall_ollama_pull_helper "$2"')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        helper = self.target / "usr/share/pulpo-installer/ollama-pull-model.sh"
+        self.assertEqual(stat.S_IMODE(helper.stat().st_mode), 0o755)
+        text = helper.read_text(encoding="utf-8")
+        self.assertIn("qwen2.5-coder:3b", text)
+        self.assertIn(
+            "f72c60cabf6237b07f6e632b2c48d533cef25eda2efbd34bed21c5e9c01e6225", text
+        )
+        self.assertIn('"$OLLAMA_BIN" list', text)
+        self.assertIn("127.0.0.1:11434", text)
+        self.assertIn("never runs", text)
+        self.assertIn('install_ollama_pull_helper "$target"', _read(self.SCRIPT))
+
+
+
 class VerifyCleanIsoTests(unittest.TestCase):
     SCRIPT = INSTALLER / "verify-clean-iso.sh"
 
@@ -2853,7 +2978,10 @@ class VerifyCleanIsoTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
 
     def _listing(self, name, extra=(), bundle_debs=("xrdp_0.9.24_amd64.deb",
-                      "openssh-server_1_amd64.deb", "tailscale_1.104.7_amd64.deb")):
+                      "openssh-server_1_amd64.deb", "tailscale_1.104.7_amd64.deb",
+                      "git_1_amd64.deb", "vim_1_amd64.deb", "htop_1_amd64.deb",
+                      "tmux_1_amd64.deb", "nmap_1_amd64.deb",
+                      "net-tools_1_amd64.deb")):
         # A minimal `unsquashfs -l` listing (squashfs-root/ prefixed,
         # as the script normalises). The base image carries an
         # sshd-keygen@.service.d fragment — included here to prove
@@ -2878,6 +3006,10 @@ class VerifyCleanIsoTests(unittest.TestCase):
                 lines.append(
                     f"squashfs-root/usr/share/pulpo-installer/dev-bundle/{deb}"
                 )
+            lines += [
+                "squashfs-root/usr/share/pulpo-installer/dev-bundle/ollama-linux-amd64.tar.zst",
+                "squashfs-root/usr/share/pulpo-installer/dev-bundle/ollama-manifest.txt",
+            ]
         lines += list(extra)
         path = self.root / f"{name}.list"
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -2920,6 +3052,23 @@ class VerifyCleanIsoTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("missing the tailscale .deb", result.stdout)
 
+    def test_dev_listing_missing_a_tool_deb_fails_dev(self):
+        # A dev listing with the remote-access .debs but no git
+        # must fail the dev gate naming git, not pass on the
+        # strength of the original three.
+        listing = self._listing(
+            "dev", bundle_debs=("xrdp_0.9.24_amd64.deb",
+                                 "openssh-server_1_amd64.deb",
+                                 "tailscale_1.104.7_amd64.deb",
+                                 "vim_1_amd64.deb",
+                                 "htop_1_amd64.deb",
+                                 "tmux_1_amd64.deb",
+                                 "nmap_1_amd64.deb",
+                                 "net-tools_1_amd64.deb"))
+        result = self._run("--dev", listing)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("missing the git .deb", result.stdout)
+
     def test_sshd_binary_fails_both_modes(self):
         # The sshd-keygen fragment in the base listing must NOT
         # trip this; the real binary must, in both modes.
@@ -2937,6 +3086,23 @@ class VerifyCleanIsoTests(unittest.TestCase):
             result = self._run(mode, listing)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("/etc/skel", result.stdout)
+
+    def test_ollama_binary_in_live_rootfs_fails_both_modes(self):
+        listing = self._listing(
+            "dev", extra=("squashfs-root/usr/local/bin/ollama",))
+        for mode in ("--clean", "--dev"):
+            result = self._run(mode, listing)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("usr/local/bin/ollama", result.stdout)
+
+    def test_dev_listing_missing_ollama_tarball_fails_dev(self):
+        listing = self._listing("dev")
+        lines = [line for line in listing.read_text(encoding="utf-8").splitlines()
+                 if "ollama-linux-amd64.tar.zst" not in line]
+        listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        result = self._run("--dev", listing)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Ollama runtime tarball", result.stdout)
 
     def test_missing_control_center_bundle_fails(self):
         listing = self.root / "nobundle.list"
@@ -2988,8 +3154,13 @@ class VerifyCleanIsoTests(unittest.TestCase):
             bundle = rootfs / "usr/share/pulpo-installer/dev-bundle"
             bundle.mkdir(parents=True)
             for deb in ("xrdp_0.9.24_amd64.deb", "openssh-server_1_amd64.deb",
-                        "tailscale_1.104.7_amd64.deb"):
+                        "tailscale_1.104.7_amd64.deb",
+                        "git_1_amd64.deb", "vim_1_amd64.deb",
+                        "htop_1_amd64.deb", "tmux_1_amd64.deb",
+                        "nmap_1_amd64.deb", "net-tools_1_amd64.deb"):
                 (bundle / deb).write_bytes(b"")
+            (bundle / "ollama-linux-amd64.tar.zst").write_bytes(b"")
+            (bundle / "ollama-manifest.txt").write_bytes(b"")
         (rootfs / "etc/calamares/settings.conf").write_text(settings, encoding="utf-8")
         squashfs = self.root / f"{name}.squashfs"
         result = subprocess.run(
