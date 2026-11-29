@@ -35,6 +35,19 @@
 #      installed system is reachable over SSH for testing;
 #   6. creates /var/lib/pulpo/evidence (0755, owned by the user),
 #      the local evidence dir the dev config points at.
+#   7. installs the Ollama runtime from the dev bundle
+#      (ollama-linux-amd64.tar.zst, stashed by the build,
+#      never unpacked into the live image): extracts it into
+#      the target's /usr/local, prunes the CUDA GPU libs
+#      (cuda_v12/cuda_v13 — never used on a CPU-only
+#      install), writes and enables a systemd service that
+#      runs ollama serve as the target's UID-1000 user on
+#      loopback only (127.0.0.1:11434, models in that user's
+#      ~/.ollama), and installs the model-pull helper
+#      /usr/share/pulpo-installer/ollama-pull-model.sh. The
+#      model is NOT pulled at install time: the helper pulls
+#      qwen2.5-coder:3b on demand and verifies its installed
+#      digest.
 #
 # NEVER baked in, here or by the build: no Tailscale auth key or
 # any credential, no password, no installer account, no private
@@ -71,6 +84,12 @@
 #     already seeded a key, and appending blindly would hide it.
 #   - No UID-1000 user in the target: fail. The users module
 #     must have created the first user before this step runs.
+#   - Ollama bundle file or manifest missing, digest
+#     mismatch, zstd missing, or the extracted runtime
+#     missing bin/ollama or lib/ollama/llama-server: fail.
+#     The service is not enabled unless the runtime is
+#     verified in the target, and the .wants symlink is the
+#     gate for the enable step (same pattern as xrdp/ssh).
 #   - /proc, /sys or /dev are not mounted in the target: bind-
 #     mount the missing ones before the chroot and unmount
 #     exactly what this script mounted afterwards — never
@@ -86,10 +105,13 @@
 # tests set it to the current user). The script is safe to
 # source — its side effects live in main(), so tests can source
 # it and call require_dev_marker / bundle_debs / install_ssh_key
-# / create_evidence_dir directly on a fake bundle and target
-# root (no chroot, no root needed for those paths). The chroot +
-# dpkg part is covered by static assertions and by the install
-# test.
+# / create_evidence_dir / install_ollama_runtime /
+# write_ollama_service / verify_service_enabled /
+# install_ollama_pull_helper directly on a fake bundle and
+# target root (no chroot, no root needed for those paths).
+# The chroot + dpkg part (install_dev_debs, enable_dev_services,
+# enable_ollama_service) is covered by static assertions and by
+# the install test.
 set -u
 
 # The hatch SSH PUBLIC key only — verified against the dev VM's
@@ -104,6 +126,15 @@ DEV_CONFIG="${PULPO_DEV_CONFIG:-/usr/share/pulpo-installer/dev-customer-config.j
 CONFIG_INSTALL="${PULPO_CONFIG_INSTALL_SCRIPT:-/usr/share/pulpo-installer/calamares/pulpo-config-install.sh}"
 # Where the bundle .debs are staged inside the target for the install.
 TARGET_STAGING="/tmp/pulpo-dev-install"
+
+# Ollama runtime (dev bundle only): the tarball the build
+# stashed, and the model the on-demand helper pulls. The
+# model digest is the one verified on the Dev VM and Beta
+# (2026-11-29); the helper refuses any other digest.
+OLLAMA_TAR_NAME="ollama-linux-amd64.tar.zst"
+OLLAMA_MANIFEST_NAME="ollama-manifest.txt"
+OLLAMA_MODEL="qwen2.5-coder:3b"
+OLLAMA_MODEL_DIGEST="f72c60cabf6237b07f6e632b2c48d533cef25eda2efbd34bed21c5e9c01e6225"
 
 # The user the config import runs as (passed through to
 # pulpo-config-install.sh as PULPO_IMPORT_USER). Calamares runs
@@ -407,6 +438,160 @@ create_evidence_dir() {
     return 0
 }
 
+# install_ollama_runtime <target> <bundle-dir>: extract the
+# stashed Ollama runtime tarball into the target's /usr/local,
+# prune the CUDA GPU libs, and verify the runtime. The tarball
+# digest is checked against the bundle manifest the build
+# wrote; any mismatch, missing file, missing zstd, or missing
+# runtime binary fails loudly. Returns non-zero on failure.
+install_ollama_runtime() {
+    local target="$1" bundle="$2"
+    local tarball="$bundle/$OLLAMA_TAR_NAME"
+    local manifest="$bundle/$OLLAMA_MANIFEST_NAME"
+    [ -f "$tarball" ] || { log "Ollama runtime missing from the dev bundle: $tarball" >&2; return 1; }
+    [ -f "$manifest" ] || { log "Ollama manifest missing from the dev bundle: $manifest" >&2; return 1; }
+    command -v zstd >/dev/null 2>&1 || { log "zstd missing in the live session; cannot extract the Ollama runtime" >&2; return 1; }
+    local expected actual
+    expected=$(grep '^sha256: ' "$manifest" | awk '{print $2}' || true)
+    [ -n "$expected" ] || { log "Ollama manifest has no sha256 line: $manifest" >&2; return 1; }
+    actual=$(sha256sum "$tarball" | awk '{print $1}')
+    if [ "$actual" != "$expected" ]; then
+        log "ERROR: Ollama runtime digest mismatch (manifest $expected, got $actual)" >&2
+        return 1
+    fi
+    mkdir -p "$target/usr/local" || { log "cannot create /usr/local in target" >&2; return 1; }
+    log "extracting the Ollama runtime into the target /usr/local"
+    zstd -dc "$tarball" | tar -xf - -C "$target/usr/local" \
+        || { log "ERROR: failed to extract the Ollama runtime into the target" >&2; return 1; }
+    # CPU-only install: the CUDA GPU libs (~2.5G) are never
+    # used here; prune them so the installed runtime stays
+    # small (~121M). Pruning is loud but never fatal when a
+    # dir is already absent.
+    local cuda
+    for cuda in cuda_v12 cuda_v13; do
+        if [ -d "$target/usr/local/lib/ollama/$cuda" ]; then
+            rm -rf "$target/usr/local/lib/ollama/$cuda" \
+                || { log "ERROR: cannot prune $cuda from the Ollama runtime" >&2; return 1; }
+            log "pruned unused Ollama GPU libs: $cuda"
+        fi
+    done
+    [ -x "$target/usr/local/bin/ollama" ] \
+        || { log "ERROR: /usr/local/bin/ollama missing or not executable in the target" >&2; return 1; }
+    [ -f "$target/usr/local/lib/ollama/llama-server" ] \
+        || { log "ERROR: /usr/local/lib/ollama/llama-server missing in the target" >&2; return 1; }
+    log "Ollama runtime installed in the target (digest verified, CUDA libs pruned)"
+    return 0
+}
+
+# write_ollama_service <target> <user>: write the ollama
+# systemd unit into the target. The service runs ollama serve
+# as the target user on loopback only; models live in that
+# user's ~/.ollama. No model is pulled, no network is opened
+# beyond loopback, no credential is involved.
+write_ollama_service() {
+    local target="$1" user="$2"
+    local unit="$target/etc/systemd/system/ollama.service"
+    mkdir -p "$(dirname "$unit")" || { log "cannot create $unit dir in target" >&2; return 1; }
+    cat > "$unit" <<EOF
+[Unit]
+Description=Ollama local inference server (dev/test)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$user
+Environment=OLLAMA_HOST=127.0.0.1:11434
+Environment=HOME=/home/$user
+ExecStart=/usr/local/bin/ollama serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    chmod 0644 "$unit" || { log "cannot chmod $unit" >&2; return 1; }
+    log "Ollama service written: /etc/systemd/system/ollama.service (user $user, loopback only)"
+    return 0
+}
+
+# verify_service_enabled <target> <service>: 0 when the
+# multi-user.target.wants symlink for the service exists in
+# the target; non-zero (and logs why) otherwise.
+verify_service_enabled() {
+    local target="$1" svc="$2"
+    local link="$target/etc/systemd/system/multi-user.target.wants/$svc.service"
+    if [ -L "$link" ] || [ -e "$link" ]; then
+        log "service enabled in target: $svc"
+        return 0
+    fi
+    log "ERROR: $svc not enabled in target ($link missing)" >&2
+    return 1
+}
+
+# enable_ollama_service <target>: enable ollama in the
+# target (systemctl enable in a chroot, which only writes
+# the .wants symlink — no running systemd is needed). The
+# symlink is the gate: enable may fail while the symlink
+# already exists, which is fine — only a missing symlink
+# afterwards fails the step.
+enable_ollama_service() {
+    local target="$1"
+    _mount_if_missing "$target" /proc proc || return 1
+    _mount_if_missing "$target" /sys sys || { _unmount_ours "$target"; return 1; }
+    _mount_if_missing "$target" /dev dev || { _unmount_ours "$target"; return 1; }
+    chroot "$target" systemctl enable ollama 2>&1 | _tee || true
+    _unmount_ours "$target"
+    verify_service_enabled "$target" ollama
+}
+
+# install_ollama_pull_helper <target>: install the on-demand
+# model-pull helper into the target at
+# /usr/share/pulpo-installer/ollama-pull-model.sh (0755).
+# The helper is NEVER run at install time: run it by hand on
+# the installed system to pull qwen2.5-coder:3b, verify its
+# installed digest, and list models.
+install_ollama_pull_helper() {
+    local target="$1"
+    local helper="$target/usr/share/pulpo-installer/ollama-pull-model.sh"
+    mkdir -p "$(dirname "$helper")" || { log "cannot create $helper dir in target" >&2; return 1; }
+    cat > "$helper" <<'HELPER_EOF'
+#!/bin/bash
+# ollama-pull-model.sh — pull the pinned model on a dev install, on demand.
+#
+# Run by hand on the installed system, as the user ollama runs as:
+#   /usr/share/pulpo-installer/ollama-pull-model.sh
+# It pulls qwen2.5-coder:3b, verifies the installed digest against
+# the pinned value, and lists the installed models. It never runs
+# at install time and never touches Pulpo state, permits, or
+# credentials. Requires the ollama service to be running
+# (127.0.0.1:11434); start it first with `systemctl start ollama`.
+set -u
+MODEL="qwen2.5-coder:3b"
+EXPECTED_DIGEST="f72c60cabf6237b07f6e632b2c48d533cef25eda2efbd34bed21c5e9c01e6225"
+OLLAMA_BIN="/usr/local/bin/ollama"
+if ! curl -sf -m 5 http://127.0.0.1:11434/api/version >/dev/null 2>&1; then
+    echo "ERROR: ollama is not answering on 127.0.0.1:11434 — start it first: systemctl start ollama" >&2
+    exit 1
+fi
+echo "pulling $MODEL (on demand; this downloads ~1.9 GB)"
+"$OLLAMA_BIN" pull "$MODEL" || { echo "ERROR: ollama pull failed" >&2; exit 1; }
+ACTUAL_DIGEST=$(curl -s -m 5 http://127.0.0.1:11434/api/tags | python3 -c "import json,sys; models=json.load(sys.stdin).get('models', []); print(next((m['digest'] for m in models if m.get('name') == '$MODEL'), ''))")
+if [ -z "$ACTUAL_DIGEST" ]; then
+    echo "ERROR: $MODEL not listed after pull" >&2
+    exit 1
+fi
+if [ "$ACTUAL_DIGEST" != "$EXPECTED_DIGEST" ]; then
+    echo "ERROR: installed digest mismatch (expected $EXPECTED_DIGEST, got $ACTUAL_DIGEST)" >&2
+    exit 1
+fi
+echo "digest verified: $ACTUAL_DIGEST"
+"$OLLAMA_BIN" list
+HELPER_EOF
+    chmod 0755 "$helper" || { log "cannot chmod $helper" >&2; return 1; }
+    log "Ollama model-pull helper installed: /usr/share/pulpo-installer/ollama-pull-model.sh (run by hand; model NOT pulled at install time)"
+    return 0
+}
+
 main() {
     [ $# -ge 1 ] || { log "usage: $0 <target-root>" >&2; return 2; }
     local target="$1"
@@ -439,6 +624,22 @@ main() {
         log "ERROR: failed to enable xrdp/ssh in the target" >&2
         return 1
     }
+    install_ollama_runtime "$target" "$BUNDLE_DIR" || {
+        log "ERROR: failed to install the Ollama runtime into the target" >&2
+        return 1
+    }
+    write_ollama_service "$target" "$user" || {
+        log "ERROR: failed to write the Ollama service in the target" >&2
+        return 1
+    }
+    enable_ollama_service "$target" || {
+        log "ERROR: failed to enable ollama in the target" >&2
+        return 1
+    }
+    install_ollama_pull_helper "$target" || {
+        log "ERROR: failed to install the Ollama model-pull helper" >&2
+        return 1
+    }
     install_dev_config "$target" || {
         log "ERROR: failed to install the dev customer config" >&2
         return 1
@@ -451,8 +652,9 @@ main() {
         log "ERROR: failed to create the evidence dir" >&2
         return 1
     }
-    log "dev setup complete: xrdp + openssh-server + tailscale installed, xrdp/ssh enabled, dev config applied, SSH key + evidence dir in place"
+    log "dev setup complete: xrdp + openssh-server + tailscale installed, xrdp/ssh enabled, Ollama runtime installed + ollama service enabled (loopback only), dev config applied, SSH key + evidence dir in place"
     log "NOTE: tailscale is installed but NOT joined — run 'tailscale up' with a human-supplied auth key. No credential is baked into this image."
+    log "NOTE: the Ollama model is NOT installed — run /usr/share/pulpo-installer/ollama-pull-model.sh by hand on the installed system to pull qwen2.5-coder:3b (digest-verified)."
     return 0
 }
 

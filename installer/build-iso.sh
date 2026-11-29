@@ -1065,6 +1065,19 @@ echo "  [4g] GIS suppressed (skel marker + autostart Hidden=true)"
 #     the same apt-get download pattern fetches it (proven
 #     2026-11-17: tailscale 1.104.7 from pkgs.tailscale.com, after
 #     step 3 repopulates the /tmp/apt-state lists).
+#     The Ollama runtime is stashed the same way: the build
+#     fetches ollama-linux-amd64.tar.zst (current Ollama ships
+#     .tar.zst, not .tgz — the .tgz URL 404s) into the dev
+#     bundle, verifies it (zstd integrity + tar listing must
+#     hold bin/ollama and lib/ollama/llama-server), and writes
+#     ollama-manifest.txt (URL, SHA-256, bytes, fetch date).
+#     It is NEVER unpacked into the live image — dev-setup.sh
+#     extracts it into the TARGET at install time and prunes
+#     the CUDA GPU libs (cuda_v12/cuda_v13, ~2.5G, never used
+#     on a CPU-only install). The model is NOT in the bundle
+#     and is NOT pulled at install time; the installed helper
+#     /usr/share/pulpo-installer/ollama-pull-model.sh pulls
+#     qwen2.5-coder:3b on demand and digest-checks it.
 #     NEVER baked in: no Tailscale auth key or any credential, no
 #     password, no installer account, no private key. The only key
 #     material is the hatch SSH PUBLIC key, written by dev-setup.sh
@@ -1111,6 +1124,39 @@ DEV_EXPECTED_COUNT=$(echo $DEV_BUNDLE_DEBS | wc -w)
 [ "$DEV_BUNDLE_COUNT" -eq "$DEV_EXPECTED_COUNT" ] \
   || { echo "dev bundle holds $DEV_BUNDLE_COUNT .debs, expected $DEV_EXPECTED_COUNT" >&2; exit 1; }
 echo "  [4h] dev bundle: $DEV_BUNDLE_COUNT .debs (xrdp + openssh-server + tailscale closures)"
+# Ollama runtime, stashed not unpacked: fetch the current
+# .tar.zst into the dev bundle, verify it, and record the
+# manifest. The .deb count gate above counts *.deb only, so
+# the tarball and manifest do not disturb it. Any failure
+# here fails the build loudly — a dev image must never ship
+# without a verified Ollama runtime in the bundle.
+OLLAMA_URL="https://ollama.com/download/ollama-linux-amd64.tar.zst"
+OLLAMA_TAR="$DEV_BUNDLE/ollama-linux-amd64.tar.zst"
+OLLAMA_MANIFEST="$DEV_BUNDLE/ollama-manifest.txt"
+command -v curl >/dev/null 2>&1 || { echo "cannot fetch Ollama: curl missing" >&2; exit 1; }
+command -v zstd >/dev/null 2>&1 || { echo "cannot verify Ollama: zstd missing" >&2; exit 1; }
+command -v sha256sum >/dev/null 2>&1 || { echo "cannot verify Ollama: sha256sum missing" >&2; exit 1; }
+echo "  [4h] fetching Ollama runtime: $OLLAMA_URL"
+curl --fail --show-error --location "$OLLAMA_URL" -o "$OLLAMA_TAR" \
+  || { echo "failed to download the Ollama runtime" >&2; exit 1; }
+[ -s "$OLLAMA_TAR" ] || { echo "downloaded Ollama runtime is empty" >&2; exit 1; }
+zstd --test "$OLLAMA_TAR" \
+  || { echo "Ollama runtime failed the zstd integrity check" >&2; exit 1; }
+OLLAMA_TAR_LIST=$(zstd -dc "$OLLAMA_TAR" | tar -tf - 2>/dev/null | sed 's|^\./||' || true)
+printf '%s\n' "$OLLAMA_TAR_LIST" | grep -qx "bin/ollama" \
+  || { echo "Ollama runtime tarball has no bin/ollama" >&2; exit 1; }
+printf '%s\n' "$OLLAMA_TAR_LIST" | grep -qx "lib/ollama/llama-server" \
+  || { echo "Ollama runtime tarball has no lib/ollama/llama-server" >&2; exit 1; }
+OLLAMA_SHA256=$(sha256sum "$OLLAMA_TAR" | awk '{print $1}')
+OLLAMA_BYTES=$(stat -c%s "$OLLAMA_TAR")
+{
+  printf 'url: %s\n' "$OLLAMA_URL"
+  printf 'sha256: %s\n' "$OLLAMA_SHA256"
+  printf 'bytes: %s\n' "$OLLAMA_BYTES"
+  printf 'fetched_utc: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} > "$OLLAMA_MANIFEST"
+chmod 0644 "$OLLAMA_TAR" "$OLLAMA_MANIFEST"
+echo "  [4h] Ollama runtime stashed: $OLLAMA_BYTES bytes, sha256 $OLLAMA_SHA256"
 # The dev Calamares step + dev customer config + dev settings variant.
 cp "$REPO_ROOT/installer/calamares/dev-setup.sh" \
    "$ROOTFS/usr/share/pulpo-installer/calamares/dev-setup.sh"
@@ -1151,7 +1197,9 @@ for f in usr/share/pulpo-installer/calamares/dev-setup.sh \
          usr/share/pulpo-installer/dev-customer-config.json \
          etc/calamares/settings.conf \
          etc/calamares/settings-dev.conf \
-         usr/share/pulpo-installer/DEV-BUILD; do
+         usr/share/pulpo-installer/DEV-BUILD \
+         usr/share/pulpo-installer/dev-bundle/ollama-linux-amd64.tar.zst \
+         usr/share/pulpo-installer/dev-bundle/ollama-manifest.txt; do
   [ -f "$ROOTFS/$f" ] || { echo "dev file missing: $f" >&2; exit 1; }
 done
 [ -x "$ROOTFS/usr/share/pulpo-installer/calamares/dev-setup.sh" ] \

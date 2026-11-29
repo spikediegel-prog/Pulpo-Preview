@@ -45,6 +45,12 @@
 #     is installed into the TARGET user's home at install time
 #     by dev-setup.sh, never baked into skel, not even on a
 #     dev build.
+#   - no Ollama runtime unpacked in the live rootfs
+#     (usr/local/bin/ollama, usr/local/lib/ollama/llama-server).
+#     The runtime ships as a tarball in the dev bundle and is
+#     extracted into the TARGET at install time by
+#     dev-setup.sh; it must never be unpacked into the live
+#     session, not even on a dev build.
 #   - the Control Center release bundle survived into the image:
 #     release.json, publisher.gpg, ubuntu_release.py,
 #     check_ubuntu_deb.py, and at least one .deb under
@@ -200,6 +206,14 @@ for bin in usr/sbin/sshd usr/sbin/xrdp usr/sbin/xrdp-sesman usr/bin/xrdp; do
         fail "remote-access binary unpacked in the live rootfs: $bin"
     fi
 done
+# No Ollama runtime unpacked in the live rootfs, even on a
+# dev build: the runtime ships as a tarball in the dev bundle
+# and is extracted into the target at install time.
+for bin in usr/local/bin/ollama usr/local/lib/ollama/llama-server; do
+    if _has "$bin"; then
+        fail "Ollama runtime unpacked in the live rootfs: $bin"
+    fi
+done
 # No SSH key baked into skel, in either mode: dev-setup.sh
 # installs the key into the TARGET user's home at install time.
 if _has_prefix "etc/skel/.ssh/"; then
@@ -270,6 +284,10 @@ else
             grep -q "^usr/share/pulpo-installer/dev-bundle/${pkg}_[^/]*\.deb$" "$LISTING" 2>/dev/null \
                 || fail "dev-bundle/ is missing the $pkg .deb"
         done
+        grep -q "^usr/share/pulpo-installer/dev-bundle/ollama-linux-amd64\.tar\.zst$" "$LISTING" 2>/dev/null \
+            || fail "dev-bundle/ is missing the Ollama runtime tarball"
+        grep -q "^usr/share/pulpo-installer/dev-bundle/ollama-manifest.txt$" "$LISTING" 2>/dev/null \
+            || fail "dev-bundle/ is missing the Ollama manifest"
     else
         fail "dev-bundle/ missing on a dev build"
     fi
