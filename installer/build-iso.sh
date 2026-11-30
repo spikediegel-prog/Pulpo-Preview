@@ -1321,11 +1321,24 @@ iso_root, work, new_sq, new_size = sys.argv[1:5]
 new_size = int(new_size)
 work = pathlib.Path(work)
 
+def _hash_file(path, algo):
+    # Stream the file in 8 MiB blocks: the squashfs is ~6 GB and
+    # this build VM has 5.8 GiB RAM, so read_bytes() on it is
+    # OOM-killed (build #39 died here, line 1363).
+    h = hashlib.new(algo)
+    with open(path, "rb") as f:
+        while True:
+            block = f.read(8 * 1024 * 1024)
+            if not block:
+                break
+            h.update(block)
+    return h.hexdigest()
+
 def md5(path):
-    return hashlib.md5(pathlib.Path(path).read_bytes()).hexdigest()
+    return _hash_file(path, "md5")
 
 def sha256(path):
-    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+    return _hash_file(path, "sha256")
 
 # filesystem.size: the installed-size record for the whole live
 # system, updated by the build's delta (see step 5).
