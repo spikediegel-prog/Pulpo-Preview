@@ -222,7 +222,16 @@ restore_import_ownership() {
 # decided (like restore_import_ownership itself), so a failed
 # import never leaves loosened files behind. No-op when there
 # is nothing recorded, or when not root (non-root runs never
-# handed anything over).
+# handed anything over). A recorded entry that is GONE at restore
+# time is not a failure: the Control Center import deliberately
+# removes Ubuntu's stock netplan files (etc/netplan/01- and
+# lib/netplan/00-network-manager-all.yaml) once Pulpo's own file
+# exists and generate validates, so they cannot regenerate the
+# catch-all profiles that race it (Public Beta 2026-11-21). That
+# removal is the import's intended end state, and a missing file
+# cannot be loosened - so restore logs it and carries on. Entries
+# that are still there are restored exactly as recorded, and a
+# chown/chmod failure on one of those still fails the import.
 restore_lib_netplan() {
     [ "$AS_ROOT" -eq 1 ] || return 0
     [ -n "$LIB_NETPLAN_STATE" ] || return 0
@@ -230,7 +239,7 @@ restore_lib_netplan() {
     while IFS= read -r line; do
         [ -n "$line" ] || continue
         read -r mode uid gid path <<< "$line"
-        [ -e "$path" ] || fail "lib/netplan entry vanished during the import: $path"
+        if [ ! -e "$path" ]; then log "lib/netplan entry removed by the import, skipping restore: $path"; continue; fi
         chown "$uid:$gid" "$path" \
             || fail "could not restore ownership of $path"
         chmod "$mode" "$path" \

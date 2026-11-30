@@ -1324,6 +1324,63 @@ class PulpoConfigScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("OWNERSHIP-OK", result.stdout)
 
+    def test_import_restore_tolerates_stock_file_removed_by_import(self):
+        """Run 10: the Control Center import deliberately removes
+        Ubuntu's stock netplan files (lib/netplan/00-... among
+        them) once Pulpo's file exists, so restore must NOT fail
+        when a recorded entry is gone at restore time. The Beta
+        #39 install died on exactly this: the import applied,
+        "then restore failed the whole install because the stock\n"
+        "file it had recorded was removed by the import itself.\n"
+        "The remaining recorded entries must still be restored\n"
+        "exactly, and the removal must be logged.\n"
+        """
+        import shutil
+        if not shutil.which("fakeroot"):
+            self.skipTest("fakeroot not installed")
+        import getpass
+        user = getpass.getuser()
+        check = (
+            "set -u\n"
+            'source "$1"\n'
+            'TARGET="$2"\n'
+            'IMPORT_USER="$3"\n'
+            'LOGFILE="$TARGET/ownership-check.log"\n'
+            'touch "$LOGFILE"\n'
+            "resolve_import_ids\n"
+            'mkdir -p "$TARGET/lib/netplan"\n'
+            'chmod 755 "$TARGET/lib/netplan"\n'
+            'touch "$TARGET/lib/netplan/00-network-manager-all.yaml" '
+            '"$TARGET/lib/netplan/01-extra.yaml"\n'
+            'chmod 600 "$TARGET/lib/netplan/00-network-manager-all.yaml" '
+            '"$TARGET/lib/netplan/01-extra.yaml"\n'
+            "prepare_import_dirs\n"
+            "# Simulate the import writing, then removing the stock\n"
+            "# file the way the real Control Center import does.\n"
+            'touch "$TARGET/etc/systemd/timesyncd.conf" '
+            '"$TARGET/etc/netplan/60-pulpo.yaml"\n'
+            'chown "$IMPORT_UID:$IMPORT_GID" '
+            '"$TARGET/etc/systemd/timesyncd.conf" "$TARGET/etc/netplan/60-pulpo.yaml"\n'
+            'rm "$TARGET/lib/netplan/00-network-manager-all.yaml"\n'
+            "restore_import_ownership\n"
+            '[ "$(stat -c %u "$TARGET/etc/netplan/60-pulpo.yaml")" = "0" ] '
+            '|| { echo "restore did not return 60-pulpo.yaml to root"; exit 1; }\n'
+            '[ "$(stat -c %a "$TARGET/lib/netplan/01-extra.yaml")" = "600" ] '
+            '|| { echo "restore did not return 01-extra.yaml mode 600"; exit 1; }\n'
+            '[ "$(stat -c %u "$TARGET/lib/netplan/01-extra.yaml")" = "0" ] '
+            '|| { echo "restore did not return 01-extra.yaml to root"; exit 1; }\n'
+            'grep -q "removed by the import" "$LOGFILE" '
+            '|| { echo "restore did not log the removed entry"; exit 1; }\n'
+            'echo OWNERSHIP-OK\n'
+        )
+        result = subprocess.run(
+            ["fakeroot", "bash", "-c", check, "ownership-check",
+             str(self.SCRIPT), str(self.target), user],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("OWNERSHIP-OK", result.stdout)
+
 
 class RemoveLivePackagesTests(unittest.TestCase):
     SCRIPT = CALAMARES / "remove-live-packages.sh"
