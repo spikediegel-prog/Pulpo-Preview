@@ -574,6 +574,8 @@ Evidence reports.
 ## Optional GPU hash benchmark
 
 The optional CUDA/ROCm helper benchmarks audit-record SHA-256 recomputation.
-It is not connected to normal kernel verification; CPU verification and all
-governance decisions remain authoritative. RX 7900 XT setup and benchmark
-interpretation are documented in [GPU acceleration](docs/GPU_ACCELERATION.md).
+It is connected to normal kernel verification only as an opt-in injected
+`GpuAuditVerifier` (default: no verifier, CPU-only verification); CPU
+verification and all governance decisions remain authoritative. RX 7900 XT
+setup and benchmark interpretation are documented in
+[GPU acceleration](docs/GPU_ACCELERATION.md).

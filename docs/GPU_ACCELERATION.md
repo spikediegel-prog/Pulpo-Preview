@@ -1,8 +1,9 @@
 # GPU audit hashing
 
 The optional GPU helper and benchmark accelerate independent SHA-256
-recomputation for canonical audit-record bodies. They are not currently wired
-into `GovernanceKernel.verify_audit()`, which remains on the normal CPU path.
+recomputation for canonical audit-record bodies. The GPU path is wired
+into `GovernanceKernel.verify_audit()` only as an opt-in injected
+`GpuAuditVerifier` (default: no verifier, CPU-only verification).
 Within the standalone GPU helper, the CPU checks chain linkage, delta-root
 linkage, and the final result. GPU output must match the CPU reference before
 benchmark timings are accepted. Permit, policy, authority, replay, and durable

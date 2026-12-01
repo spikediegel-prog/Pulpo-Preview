@@ -23,6 +23,7 @@ from .authority import (
     PolicyVeto,
 )
 from .audit_parallel import AuditVerificationEngine, audit_row_has_valid_types
+from .gpu_acceleration import GpuAuditVerifier
 from .ceremony import CeremonyEvidence, CeremonyTrust, CeremonyVerifier
 from .state import (
     AUDIT_SIGNATURE_ALGORITHMS,
@@ -410,6 +411,7 @@ class GovernanceKernel:
         clock: Callable[[], int] | None = None,
         state: KernelState | None = None,
         audit_verification_engine: AuditVerificationEngine | None = None,
+        gpu_audit_verifier: GpuAuditVerifier | None = None,
         ceremony_verifier: CeremonyVerifier | None = None,
         policy_envelope: PolicyEnvelope | None = None,
         policy_envelope_v2: PolicyEnvelopeV2 | None = None,
@@ -443,6 +445,7 @@ class GovernanceKernel:
         self._clock = clock or time.time_ns
         self._state = state if state is not None else InMemoryKernelState()
         self._audit_verification_engine = audit_verification_engine
+        self._gpu_audit_verifier = gpu_audit_verifier
         self._policy_envelope: PolicyEnvelope | None = None
         # Envelope schema v2 (signer-custody decision, 2026-11-27): a
         # policy that pins a dual-control trust lives in the v2 era. Its
@@ -1999,11 +2002,30 @@ class GovernanceKernel:
         # of a signer-configured chain. (A signed chain opened
         # keyless with an engine is likewise unkeyed at this layer;
         # the report remains the check that sees signatures.)
+        #
+        # The same exclusion binds the GPU verifier: it recomputes
+        # digests only and cannot check signatures, so a
+        # signer-configured chain must never enter the GPU path. The
+        # GPU is an accelerator, never an authority — the CPU still
+        # checks every chain link and compares every stored hash
+        # inside verify_records, and any GPU failure (missing torch,
+        # no device, device mismatch, or any other runtime failure
+        # of the accelerator) falls back here to the CPU report,
+        # which remains the authoritative verification and fails
+        # closed on malformed records. The helper itself keeps its
+        # fail-hard behaviour; the fallback lives at this boundary,
+        # so a GPU failure can never change the verdict.
         engine = self._audit_verification_engine
         raw_reader = getattr(self._state, "audit_verification_rows", None)
         signer = getattr(self._state, "audit_signer", None)
         if engine is not None and callable(raw_reader) and signer is None:
             return engine.verify_rows(raw_reader())
+        if signer is None and self._gpu_audit_verifier is not None:
+            try:
+                if self._gpu_audit_verifier.available():
+                    return self._gpu_audit_verifier.verify_records(self.audit)
+            except Exception:
+                pass
         return bool(self.verify_audit_report()["ok"])
 
     def directive_status(self, directive_id: str, version: int, directive_hash: str) -> str:
