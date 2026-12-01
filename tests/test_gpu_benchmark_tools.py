@@ -9,9 +9,10 @@ from scripts.aggregate_gpu_benchmarks import aggregate_payloads
 from scripts.benchmark_gpu import resolve_output_paths
 
 
-def payload(cpu, gpu, speedup, *, size=1000, backend="rocm"):
+def payload(cpu, gpu, speedup, *, size=1000, backend="rocm",
+              schema="pulpo.gpu-performance-benchmark.v2"):
     return {
-        "schema": "pulpo.gpu-performance-benchmark.v2",
+        "schema": schema,
         "metadata": {
             "gpu_name": "AMD Radeon RX 7900 XT",
             "gpu_backend": backend,
@@ -46,6 +47,30 @@ class GpuBenchmarkToolsTests(unittest.TestCase):
     def test_aggregate_rejects_mixed_gpu_backends(self):
         with self.assertRaisesRegex(ValueError, "gpu_backend"):
             aggregate_payloads([payload(10, 11, 0.9), payload(10, 11, 0.9, backend="cuda")])
+
+    def test_aggregate_accepts_current_benchmark_schema_v4(self):
+        # scripts/benchmark_gpu.py writes v4; the aggregator used to
+        # accept v2 only and refused current benchmark output.
+        result = aggregate_payloads([
+            payload(10, 11, 0.91, schema="pulpo.gpu-performance-benchmark.v4"),
+            payload(12, 12, 1.00, schema="pulpo.gpu-performance-benchmark.v4"),
+        ])
+        row = result["results"][0]
+        self.assertEqual(2, row["run_count"])
+        self.assertEqual(11, row["cpu_median_of_run_medians_ms"])
+
+    def test_aggregate_accepts_mixed_v2_and_v4(self):
+        result = aggregate_payloads([
+            payload(10, 11, 0.91),
+            payload(12, 12, 1.00, schema="pulpo.gpu-performance-benchmark.v4"),
+        ])
+        self.assertEqual(2, result["results"][0]["run_count"])
+
+    def test_aggregate_rejects_unknown_schema(self):
+        with self.assertRaisesRegex(ValueError, "v2 or v4"):
+            aggregate_payloads([
+                payload(10, 11, 0.91, schema="pulpo.gpu-performance-benchmark.v9"),
+            ])
 
     def test_benchmark_output_paths_are_unique_and_existing_files_are_protected(self):
         parser = argparse.ArgumentParser()

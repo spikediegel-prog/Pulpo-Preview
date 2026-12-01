@@ -15,8 +15,13 @@ def aggregate_payloads(payloads: list[dict[str, Any]]) -> dict[str, Any]:
     if not payloads:
         raise ValueError("provide at least one benchmark JSON file")
     for payload in payloads:
-        if payload.get("schema") != "pulpo.gpu-performance-benchmark.v2":
-            raise ValueError("all inputs must use pulpo.gpu-performance-benchmark.v2")
+        if payload.get("schema") not in {
+            "pulpo.gpu-performance-benchmark.v2",
+            "pulpo.gpu-performance-benchmark.v4",
+        }:
+            raise ValueError(
+                "all inputs must use pulpo.gpu-performance-benchmark.v2 or v4"
+            )
 
     metadata_keys = ("gpu_name", "gpu_backend", "gpu_implementation", "torch_version", "torch_hip_version")
     first = payloads[0]["metadata"]
