@@ -5,8 +5,9 @@ of canonical audit-record bodies. CPU-side chain linkage, delta-root linkage,
 and the final governance decision remain authoritative.
 
 This module intentionally has no hard dependency on PyTorch. Importing Pulpo
-without the optional GPU extra continues to work normally. These helpers are
-not wired into GovernanceKernel.verify_audit(), which remains CPU-only.
+without the optional GPU extra continues to work normally. The GPU path is
+wired into GovernanceKernel.verify_audit() only as an opt-in injected
+``GpuAuditVerifier`` (default: no verifier, CPU-only verification).
 """
 
 from __future__ import annotations
@@ -304,3 +305,44 @@ def verify_audit_gpu(
         previous = record["hash"]
 
     return True
+
+
+class GpuAuditVerifier:
+    """Opt-in GPU audit verification adapter for ``GovernanceKernel``.
+
+    The GPU recomputes record digests only; the CPU still checks every
+    chain link and compares every stored hash (see ``verify_audit_gpu``).
+    Availability probing never raises: :meth:`available` is False when
+    PyTorch is missing or no matching GPU runtime exists. :meth:`verify_records`
+    keeps the helpers' fail-hard behaviour and raises ``RuntimeError`` in
+    those cases; the kernel catches that at its boundary and falls back to
+    the CPU report, which remains the authoritative verification.
+    """
+
+    def __init__(self, device: str = "auto", implementation: str = "triton") -> None:
+        if device not in {"auto", "cuda", "rocm"}:
+            raise ValueError("device must be auto, cuda, or rocm")
+        if implementation not in {"triton", "torch"}:
+            raise ValueError("implementation must be triton or torch")
+        self.device = device
+        self.implementation = implementation
+        self._available: bool | None = None
+
+    def available(self) -> bool:
+        if self._available is None:
+            try:
+                import torch
+            except ImportError:
+                self._available = False
+            else:
+                if not torch.cuda.is_available():
+                    self._available = False
+                else:
+                    backend = "rocm" if getattr(torch.version, "hip", None) else "cuda"
+                    self._available = self.device == "auto" or self.device == backend
+        return self._available
+
+    def verify_records(self, records: Iterable[dict[str, Any]]) -> bool:
+        return verify_audit_gpu(
+            records, device=self.device, implementation=self.implementation
+        )

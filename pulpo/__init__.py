@@ -27,6 +27,7 @@ from .ceremony import (
     P256CeremonyVerifier,
 )
 from .commerce import SQLiteBudgetAccount
+from .gpu_acceleration import GpuAuditVerifier
 from .kernel import (
     AgentGrant,
     AuthorityTrustError,
@@ -101,6 +102,7 @@ __all__ = [
     "Ed25519CeremonyVerifier",
     "EvidenceSnapshot",
     "GovernanceKernel",
+    "GpuAuditVerifier",
     "GovernedTargetReconciliation",
     "InMemoryKernelState",
     "Intent",

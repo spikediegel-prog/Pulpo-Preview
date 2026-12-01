@@ -1,0 +1,183 @@
+"""GPU audit verification wiring: kernel injection, fallback, signer exclusion.
+
+The GPU is an accelerator, never an authority. These tests pin the wiring
+contract in ``GovernanceKernel.verify_audit()``:
+
+- an injected verifier is used for unsigned chains (and only those);
+- a signer-configured chain never enters the GPU path;
+- a missing GPU or any GPU runtime failure falls back to the CPU report,
+  which remains the authoritative verification and fails closed.
+
+The real GPU helper's CPU-side linkage checks are exercised without
+hardware by running ``verify_audit_gpu`` with its digest step replaced by
+the CPU reference implementation. No test here needs PyTorch or a GPU.
+"""
+
+import sys
+import unittest
+from unittest.mock import patch
+
+from pulpo import GovernanceKernel, Policy
+from pulpo.audit_parallel import AuditVerificationEngine
+from pulpo.gpu_acceleration import (
+    GpuAuditVerifier,
+    cpu_record_digests,
+    verify_audit_gpu,
+)
+from pulpo.state import AuditSigner, InMemoryKernelState, SQLiteKernelState
+
+# TEST secret only: keys nothing real, exists so the suite is reproducible.
+HMAC_SECRET = bytes.fromhex("33" * 32)
+
+
+def _chain_state(count=3, *, signer=None):
+    state = InMemoryKernelState(audit_signer=signer)
+    for index in range(count):
+        state.append("probe", {"v": index}, 1_000_000 + index)
+    return state
+
+
+def _kernel(state, **kwargs):
+    return GovernanceKernel(Policy(frozenset({"read"}), 0), state=state, **kwargs)
+
+
+class _ReferenceGpuVerifier:
+    """Test double: the real GPU helper's checks, CPU-computed digests.
+
+    Delegates to ``verify_audit_gpu`` with the digest step replaced by the
+    CPU reference, so the helper's chain-linkage and hash-comparison logic
+    is exercised exactly as the GPU path would exercise it — without a GPU.
+    """
+
+    def __init__(self, *, available=True, error=None):
+        self._available = available
+        self._error = error
+        self.calls = []
+
+    def available(self):
+        return self._available
+
+    def verify_records(self, records):
+        self.calls.append(list(records))
+        if self._error is not None:
+            raise self._error
+        with patch(
+            "pulpo.gpu_acceleration.gpu_record_digests", cpu_record_digests
+        ):
+            return verify_audit_gpu(records)
+
+
+class GpuAuditVerifierUnitTests(unittest.TestCase):
+    def test_invalid_device_and_implementation_rejected_at_construction(self):
+        with self.assertRaises(ValueError):
+            GpuAuditVerifier(device="metal")
+        with self.assertRaises(ValueError):
+            GpuAuditVerifier(implementation="opencl")
+
+    def test_available_is_false_without_torch(self):
+        # Simulate a machine without PyTorch, whatever this host has.
+        with patch.dict(sys.modules, {"torch": None}):
+            self.assertFalse(GpuAuditVerifier().available())
+
+    def test_verify_records_raises_without_torch(self):
+        state = _chain_state(2)
+        with patch.dict(sys.modules, {"torch": None}):
+            verifier = GpuAuditVerifier()
+            self.assertFalse(verifier.available())
+            with self.assertRaisesRegex(RuntimeError, "PyTorch"):
+                verifier.verify_records(state.audit)
+
+    def test_verify_records_empty_chain_needs_no_gpu(self):
+        # The helper returns True for an empty chain before touching the GPU.
+        with patch.dict(sys.modules, {"torch": None}):
+            self.assertTrue(GpuAuditVerifier().verify_records([]))
+
+
+class KernelGpuWiringTests(unittest.TestCase):
+    def test_gpu_verifier_used_for_unsigned_chain(self):
+        state = _chain_state(3)
+        verifier = _ReferenceGpuVerifier()
+        kernel = _kernel(state, gpu_audit_verifier=verifier)
+        # Construction runs a boot verification; clear it so the count
+        # below measures only the explicit verify_audit() call.
+        verifier.calls.clear()
+        self.assertTrue(kernel.verify_audit())
+        self.assertEqual(1, len(verifier.calls))
+        self.assertEqual(3, len(verifier.calls[0]))
+
+    def test_tampered_stored_hash_rejected_via_gpu(self):
+        state = _chain_state(3)
+        verifier = _ReferenceGpuVerifier()
+        kernel = _kernel(state, gpu_audit_verifier=verifier)
+        verifier.calls.clear()
+        kernel.audit[1]["hash"] = "f" * 64
+        self.assertFalse(kernel.verify_audit())
+        self.assertEqual(1, len(verifier.calls))
+
+    def test_tampered_payload_rejected_via_gpu(self):
+        state = _chain_state(3)
+        verifier = _ReferenceGpuVerifier()
+        kernel = _kernel(state, gpu_audit_verifier=verifier)
+        kernel.audit[1]["payload"]["v"] = 999
+        self.assertFalse(kernel.verify_audit())
+
+    def test_broken_chain_link_rejected_via_gpu(self):
+        state = _chain_state(3)
+        verifier = _ReferenceGpuVerifier()
+        kernel = _kernel(state, gpu_audit_verifier=verifier)
+        kernel.audit[2]["previous_hash"] = "0" * 64
+        self.assertFalse(kernel.verify_audit())
+
+    def test_gpu_unavailable_falls_back_to_cpu_report(self):
+        state = _chain_state(3)
+        verifier = _ReferenceGpuVerifier(available=False)
+        kernel = _kernel(state, gpu_audit_verifier=verifier)
+        self.assertTrue(kernel.verify_audit())
+        self.assertEqual([], verifier.calls)
+
+    def test_gpu_runtime_error_falls_back_to_cpu_report(self):
+        state = _chain_state(3)
+        verifier = _ReferenceGpuVerifier(error=RuntimeError("no GPU here"))
+        kernel = _kernel(state, gpu_audit_verifier=verifier)
+        # The boot verification at construction already fell back to CPU;
+        # clear it so the count below measures only the explicit call.
+        verifier.calls.clear()
+        self.assertTrue(kernel.verify_audit())
+        self.assertEqual(1, len(verifier.calls))
+
+    def test_gpu_error_on_tampered_chain_falls_back_to_cpu_verdict(self):
+        state = _chain_state(3)
+        verifier = _ReferenceGpuVerifier(error=RuntimeError("no GPU here"))
+        kernel = _kernel(state, gpu_audit_verifier=verifier)
+        kernel.audit[0]["hash"] = "f" * 64
+        self.assertFalse(kernel.verify_audit())
+
+    def test_default_kernel_verifies_on_cpu_without_verifier(self):
+        state = _chain_state(3)
+        kernel = _kernel(state)
+        self.assertTrue(kernel.verify_audit())
+
+    def test_signer_chain_never_enters_gpu_path(self):
+        state = _chain_state(3, signer=AuditSigner(HMAC_SECRET))
+        verifier = _ReferenceGpuVerifier()
+        kernel = _kernel(state, gpu_audit_verifier=verifier)
+        self.assertTrue(kernel.verify_audit())
+        self.assertEqual([], verifier.calls)
+
+    def test_engine_path_takes_precedence_over_gpu(self):
+        state = SQLiteKernelState(":memory:")
+        self.addCleanup(state._connection.close)
+        state.append("probe", {"v": 1}, 1)
+        verifier = _ReferenceGpuVerifier()
+        with AuditVerificationEngine(workers=0, cache_size=0) as engine:
+            kernel = _kernel(
+                state,
+                audit_verification_engine=engine,
+                gpu_audit_verifier=verifier,
+            )
+            self.assertTrue(kernel.verify_audit())
+        self.assertEqual([], verifier.calls)
+
+
+if __name__ == "__main__":
+    unittest.main()
