@@ -23,8 +23,12 @@ not permission — moving data can never grant it.
   `ae54e6d`); this branch adds only the P3 port and wiring.
 * Branch: `psat/p3-transport`. Live Dev -> Beta run PASS 7/7
   (see `docs/psat-p3-live-run-log-beta-2026-12-03.md`).
-  Pushed and PR opened 2026-12-04 after the rebase onto
-  merged PR #177; Mike merges himself.
+  Local only — not pushed, no PR (Mike: "No, leave it local",
+  2026-12-04 10:48 MST). An earlier version of this line claimed
+  the branch was pushed and a PR opened; that was wrong
+  (corrected 2026-12-04 — `git ls-remote origin
+  psat/p3-transport` returns no remote branch). Mike merges
+  himself, when he says so.
 * mTLS (2026-12-04, commit `2102577`, local only): the named
   gap is closed in-repo — `pulpo/psat/mtls.py`
   (`MTLSTCPReceiver`, `mtls_send_frames`, `send_bundle_mtls`):
@@ -34,6 +38,39 @@ not permission — moving data can never grant it.
   (see `docs/psat-mtls-live-run-log-beta-2026-12-04.md`).
   Tests: `tests/test_psat_mtls.py`, 15 tests (unit +
   loopback, all five PoC negatives).
+
+## Boundary (Mike, 2026-12-04 — DECISION)
+
+P3 is internal to Pulpo's data flow. PSAT takes over at the
+application layer, when the agent is built. Full record:
+`docs/psat-p3-boundary-decision-2026-12-04.md`.
+
+* **Handoff point, named:** internal P3 flow ends → application
+  layer builds the agent → PSAT seals and transports. Nothing
+  before that point is PSAT; nothing after that point is raw P3.
+* **The handoff is a function, not a buffer:**
+  `pulpo.psat.handoff.take_over` receives the built agent
+  (artifact, intent, state, scope, destination, permit reference)
+  and puts it into a PSAT frame — sealed bundle + handoff receipt
+  (hashes only), or a named refusal (`handoff_invalid`,
+  `handoff_seal_failed`) with evidence. An unframed agent can
+  never leave the function: the unsealed agent exists only as the
+  function's own locals during the one call. The function spends
+  nothing and checks no permit; the destination kernel's permit
+  check at execution is unchanged.
+* **P3 may not** seal, sign, permit, authorize, execute, or carry
+  authority. **PSAT may not** reach inside the internal P3 flow.
+  The bridge (`pulpo/psat/p3_transport.py`) is the single place
+  PSAT touches P3 framing: it owns all frame encoding
+  (`encode_frames`, `pack_bundle_bytes`); `pulpo/psat/mtls.py`
+  writes only bytes the bridge encoded. `MTLSTCPReceiver` is a
+  declared exception — a TLS terminator subclassing P3's
+  `TCPReceiver`, adding only the TLS socket and the roster check,
+  with all framing/ingress inherited from P3 untouched.
+* **What does not change:** the P3 wire format (reconstructed P3
+  candidate wire format; not the lost October 8 implementation —
+  interop Unknown), PSAT wire v1.1, the kernel permit check at the
+  destination.
 
 ## What was ported, and where
 

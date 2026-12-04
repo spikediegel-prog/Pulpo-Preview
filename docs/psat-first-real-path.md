@@ -106,6 +106,22 @@ table at the destination, never trusted from the wire.
 - No cold reproduction by a third party; no independent check of
   this Preview port (the v1.1 checks were of the PoC harness).
 
+## PSAT take-over (Mike, 2026-12-04 — DECISION)
+
+P3 is internal to Pulpo's data flow; PSAT takes over at the
+application layer, when the agent is built. The PSAT side of the
+handoff is `pulpo.psat.handoff.take_over`: it receives the built
+agent (artifact, intent, state, scope, destination, permit
+reference) and puts it into a PSAT frame — sealed bundle +
+handoff receipt (hashes only), or a named refusal
+(`handoff_invalid`, `handoff_seal_failed`) with evidence. The
+unsealed agent exists only as the function's own locals during
+the one call, so an unframed agent can never leave it. The
+function spends nothing and checks no permit; it is the governed
+entry to `OriginNode.wrap`, which stays as the sealing mechanism.
+Full record: `docs/psat-p3-boundary-decision-2026-12-04.md`.
+Tests: `tests/test_psat_handoff.py`, 11 tests.
+
 ## Independent review — changes applied (2026-12-03)
 
 Review `docs/psat-first-real-path-REVIEW.md` (verdict: APPROVE

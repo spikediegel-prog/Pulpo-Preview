@@ -67,6 +67,8 @@ __all__ = [
     "P3TransportError",
     "DEFAULT_MAX_PAYLOAD",
     "pack_bundle",
+    "pack_bundle_bytes",
+    "encode_frames",
     "unpack_frames",
     "send_bundle",
     "read_bundle",
@@ -132,6 +134,34 @@ def pack_bundle(bundle: dict, *, stream_id: int, sequence_start: int = 0,
         frames.append(Frame(stream_id, sequence, wire[offset:offset + max_payload]))
         sequence += 1
     return frames
+
+
+def encode_frames(frames: list[Frame]) -> list[bytes]:
+    """Encode P3 frames to wire bytes, one chunk per frame.
+
+    The bridge owns all frame encoding: no other PSAT module calls
+    ``encode_frame`` directly (boundary decision 2026-12-04 — the
+    mTLS sender used to). The wire layout lives here and in
+    ``pulpo.p3`` only; callers write the returned bytes, they do
+    not frame. One chunk per frame so a sender can drain between
+    writes, exactly as ``send_frames`` does.
+    """
+    if any(type(f) is not Frame for f in frames):
+        raise P3TransportError("exact transport Frame required")
+    return [encode_frame(f) for f in frames]
+
+
+def pack_bundle_bytes(bundle: dict, *, stream_id: int, sequence_start: int = 0,
+                      max_payload: int = DEFAULT_MAX_PAYLOAD) -> bytes:
+    """Pack one PSAT bundle into P3 frames and encode them to bytes.
+
+    ``pack_bundle`` plus ``encode_frames``: the whole framed
+    bundle as one byte string, for a sender that writes bytes
+    (the mTLS sender) rather than frames.
+    """
+    return b"".join(encode_frames(pack_bundle(
+        bundle, stream_id=stream_id, sequence_start=sequence_start,
+        max_payload=max_payload)))
 
 
 def unpack_frames(frames: list[Frame]) -> tuple[list[dict], dict]:

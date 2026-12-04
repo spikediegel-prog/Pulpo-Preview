@@ -59,9 +59,11 @@ import hashlib
 import math
 import ssl
 
-from pulpo.p3.framing import HEADER, encode_frame
+from pulpo.p3.framing import HEADER
 from pulpo.p3.tcp import TCPReceiver
-from pulpo.psat.p3_transport import DEFAULT_MAX_PAYLOAD, pack_bundle
+from pulpo.psat.p3_transport import (
+    DEFAULT_MAX_PAYLOAD, encode_frames, pack_bundle,
+)
 
 __all__ = [
     "MTLSError",
@@ -292,8 +294,11 @@ async def mtls_send_frames(host: str, port: int, frames, *,
     try:
         verify_peer_fingerprint(writer.get_extra_info("ssl_object"),
                                 allowed, role="client")
-        for frame in frames:
-            writer.write(encode_frame(frame))
+        # Framing lives in the bridge, not here: encode_frames turns
+        # the frames into wire bytes; this module only writes bytes
+        # over the verified TLS session (boundary 2026-12-04).
+        for chunk in encode_frames(frames):
+            writer.write(chunk)
             await asyncio.wait_for(writer.drain(), timeout)
     finally:
         writer.close()
