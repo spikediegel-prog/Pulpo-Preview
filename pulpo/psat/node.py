@@ -560,8 +560,34 @@ class DestinationNode:
         # failure as a refusal record instead of letting a raw
         # exception propagate; the evidence is about what happened,
         # not about authority.
+        #
+        # Two-store crash window (item 6): the kernel consume and
+        # the replay spend cannot share one transaction — the
+        # kernel state backend is the kernel's own (abstract here,
+        # in-memory in the fixture) and the replay store is a
+        # separate SQLite file PSAT owns. The anchor-write
+        # sub-window IS closed: spend() raises StoreUnprovenError
+        # only after the DB commit landed, so the spend is in the
+        # DB and only the checkpoint is stale, by exactly this
+        # spend. recover_anchor() re-proves that (it refuses
+        # anything but exactly-one-append-ahead) and rewrites the
+        # checkpoint, and execution then proceeds with the spend
+        # durable. Any other spend failure — the DB commit itself
+        # never landed — cannot be recovered in-process: the
+        # kernel permit stays burned, nothing executes, and a
+        # retry is refused by the kernel itself (its own spent
+        # record is the backstop against double execution). See
+        # docs/psat-two-store-crash-window-2026-12-04.md.
         try:
             self.replay.spend(permit["permit_id"], envelope_id, routing["nonce"], GovernedClock.wall_ns())
+        except StoreUnprovenError:
+            if not self.replay.recover_anchor():
+                raise self._refuse(
+                    "replay_spend_failed",
+                    "kernel permit consumed but PSAT replay spend failed "
+                    "(recovery checkpoint anchor write failed and the "
+                    "anchor could not be re-proven); nothing executed",
+                    envelope_id)
         except Exception as e:
             raise self._refuse(
                 "replay_spend_failed",
