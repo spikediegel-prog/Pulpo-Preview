@@ -1,0 +1,221 @@
+"""PSAT over P3: carry a PSAT envelope inside P3 frames.
+
+The PSAT envelope is the payload inside P3 frames, never the other
+way round. The P3 frame digest (SHA-256 over the frame payload) is
+an accident check only — it never substitutes for the PSAT
+hash + signature, which still run in full at the destination
+(CRC, then hash, then signature, in that order).
+
+What travels in one P3 stream:
+
+* one PSAT bundle: the sealed canonical body bytes (``body_bytes``,
+  from which the destination rebuilds the exact PSAT fragments with
+  ``fragment_envelope``) plus the envelope dict that arrived
+  alongside them (transit seal, ``_intent``, ``_artifact_name``).
+  Both are packed into one container; the container is length
+  prefixed and chunked across P3 frames at ``max_payload``.
+* nothing else: no PSAT wire change (wire v1.1 unchanged), no
+  change to the kernel integration, no new authority. A P3
+  ``DeliveryReceipt`` is not a permit, not an execution ACK, and
+  not evidence of anything governed.
+
+The two buffers stay separate: P3 frames wait in the receiver's
+``BoundedIngress`` handoff; PSAT fragments wait in the
+destination's ``ValidationBuffer``. The two digests stay
+separate: a frame whose P3 digest fails never reaches the PSAT
+buffer, and a frame whose P3 digest passes is still fully
+re-validated by PSAT (a tampered body inside a correctly
+re-encoded P3 frame is refused by PSAT, not by P3).
+
+One stream carries one bundle at a time, in frame order. A
+bundle that never completes (dropped frame, closed connection,
+timeout) is never delivered: ``deliver_over_p3`` raises
+``P3TransportError`` and the destination's ``deliver`` is never
+called, so no permit is spent. Retransmission is the host's
+explicit decision — P3 sends no retry — and retransmitting the
+same frames for the same envelope/permit is safe: the first
+successful delivery + execute spends once, a second delivery
+of the same envelope is refused as a replay.
+"""
+import base64
+import binascii
+import json
+import struct
+
+from pulpo.p3.flow import BoundedIngress  # noqa: F401  (re-exported: the P3 buffer)
+from pulpo.p3.framing import (
+    Frame, FrameDecoder, FrameError, MAX_PAYLOAD, encode_frame,
+)
+from pulpo.p3.tcp import TCPReceiver, TCPSettings, send_frames
+from pulpo.psat.canonical import canonical_bytes
+from pulpo.psat.envelope import fragment_envelope
+
+__all__ = [
+    "P3TransportError",
+    "pack_bundle",
+    "unpack_frames",
+    "send_bundle",
+    "deliver_over_p3",
+    "BoundedIngress",
+    "Frame",
+    "FrameDecoder",
+    "FrameError",
+    "TCPReceiver",
+    "TCPSettings",
+    "send_frames",
+    "MAX_PAYLOAD",
+    "encode_frame",
+]
+
+_CONTAINER_VERSION = 1
+_LENGTH_PREFIX = struct.Struct("!Q")  # total container bytes
+
+
+class P3TransportError(ValueError):
+    """The P3 carriage failed: incomplete, out-of-order, or malformed.
+
+    Raised before the destination's ``deliver`` is ever called, so
+    a transport failure can never spend a permit.
+    """
+
+
+def pack_bundle(bundle: dict, *, stream_id: int, sequence_start: int = 0,
+                max_payload: int = MAX_PAYLOAD) -> list[Frame]:
+    """Pack one PSAT bundle into P3 frames.
+
+    ``bundle`` is a ``wrap_one`` bundle (``envelope`` /
+    ``body_bytes`` / ``fragments`` / ``permit``). Only
+    ``envelope`` and ``body_bytes`` travel: the fragments are
+    rebuilt exactly at the destination from ``body_bytes``.
+    """
+    if type(max_payload) is not int or not 1 <= max_payload <= MAX_PAYLOAD:
+        raise P3TransportError("max_payload must be within (0, MAX_PAYLOAD]")
+    if type(sequence_start) is not int or sequence_start < 0:
+        raise P3TransportError("sequence_start must be a non-negative int")
+    envelope = bundle["envelope"]
+    body_bytes = bundle["body_bytes"]
+    container = canonical_bytes({
+        "version": _CONTAINER_VERSION,
+        "body_b64": base64.b64encode(body_bytes).decode("ascii"),
+        "envelope": envelope,
+    })
+    wire = _LENGTH_PREFIX.pack(len(container)) + container
+    frames = []
+    sequence = sequence_start
+    for offset in range(0, len(wire), max_payload):
+        frames.append(Frame(stream_id, sequence, wire[offset:offset + max_payload]))
+        sequence += 1
+    return frames
+
+
+def unpack_frames(frames: list[Frame]) -> tuple[list[dict], dict]:
+    """Unpack P3 frames into (PSAT fragments, envelope dict).
+
+    Validates one stream, contiguous sequences starting at the
+    first frame's sequence, the length prefix, and the container
+    shape. Returns the fragments rebuilt from the sealed body
+    bytes and the envelope dict exactly as packed. Raises
+    ``P3TransportError`` on any mismatch — before any PSAT
+    validation runs.
+    """
+    if not frames:
+        raise P3TransportError("no frames for this bundle")
+    if any(type(f) is not Frame for f in frames):
+        raise P3TransportError("exact transport Frame required")
+    stream_id = frames[0].stream_id
+    if any(f.stream_id != stream_id for f in frames):
+        raise P3TransportError("frames span more than one stream")
+    expected = frames[0].sequence
+    for f in frames:
+        if f.sequence != expected:
+            raise P3TransportError("frame sequences are not contiguous")
+        expected += 1
+    wire = b"".join(f.payload for f in frames)
+    if len(wire) < _LENGTH_PREFIX.size:
+        raise P3TransportError("bundle truncated before its length prefix")
+    (total,) = _LENGTH_PREFIX.unpack_from(wire)
+    container = wire[_LENGTH_PREFIX.size:]
+    if len(container) != total:
+        raise P3TransportError(
+            f"bundle length mismatch: prefix says {total}, got {len(container)}")
+    try:
+        packed = json.loads(container.decode("utf-8"))
+    except Exception as e:
+        raise P3TransportError(f"bundle container is not valid JSON: {e}") from e
+    if not isinstance(packed, dict) or packed.get("version") != _CONTAINER_VERSION:
+        raise P3TransportError("unsupported bundle container version")
+    try:
+        body_bytes = base64.b64decode(packed["body_b64"], validate=True)
+    except (KeyError, TypeError, ValueError, binascii.Error) as e:
+        raise P3TransportError(f"bundle body is not valid base64: {e}") from e
+    envelope = packed.get("envelope")
+    if not isinstance(envelope, dict):
+        raise P3TransportError("bundle container has no envelope dict")
+    routing = envelope.get("routing")
+    if not isinstance(routing, dict) or not isinstance(
+            routing.get("envelope_id"), str):
+        raise P3TransportError("bundle envelope has no routing envelope_id")
+    fragments = fragment_envelope(body_bytes, routing["envelope_id"])
+    return fragments, envelope
+
+
+async def send_bundle(host: str, port: int, bundle: dict, *,
+                      stream_id: int, sequence_start: int = 0,
+                      max_payload: int = MAX_PAYLOAD,
+                      timeout: float = 5.0) -> None:
+    """One explicit send of one bundle, no retry.
+
+    ``drain()`` is local I/O, not remote acceptance; no receipt,
+    permit, or execution result is implied.
+    """
+    frames = pack_bundle(bundle, stream_id=stream_id,
+                         sequence_start=sequence_start,
+                         max_payload=max_payload)
+    await send_frames(host, port, frames, timeout=timeout)
+
+
+async def deliver_over_p3(receiver: TCPReceiver, destination, *,
+                          timeout: float = 5.0) -> dict:
+    """Receive one bundle from a ``TCPReceiver`` and deliver it.
+
+    Reads frames until the length-prefixed bundle is complete,
+    then unpacks it and calls ``destination.deliver(fragments,
+    envelope, close=True)`` exactly once. Any transport failure
+    — timeout, closed receiver, out-of-order or truncated frames —
+    raises ``P3TransportError`` and ``deliver`` is never called,
+    so no permit is spent and no receipt is issued. The
+    ``timeout`` bounds the whole bundle, not each frame, so a
+    slow-drip peer cannot hold the loop open one frame at a time.
+    """
+    import time
+
+    deadline = time.monotonic() + timeout
+    frames: list[Frame] = []
+    total: int | None = None
+    collected = 0
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise P3TransportError("bundle incomplete before timeout")
+        try:
+            frame = await receiver.wait_for_frame(remaining)
+        except (TimeoutError, RuntimeError) as e:
+            raise P3TransportError(
+                f"bundle incomplete: {type(e).__name__}: {e}") from e
+        if total is None:
+            if len(frame.payload) < _LENGTH_PREFIX.size:
+                raise P3TransportError(
+                    "first frame truncated before its length prefix")
+            (total,) = _LENGTH_PREFIX.unpack_from(frame.payload)
+            if total <= 0:
+                raise P3TransportError("bundle length prefix is not positive")
+        elif frame.stream_id != frames[0].stream_id or \
+                frame.sequence != frames[-1].sequence + 1:
+            raise P3TransportError(
+                "bundle frames are not contiguous on one stream")
+        frames.append(frame)
+        collected += len(frame.payload)
+        if collected >= _LENGTH_PREFIX.size + total:
+            break
+    fragments, envelope = unpack_frames(frames)
+    return destination.deliver(fragments, envelope, close=True)
