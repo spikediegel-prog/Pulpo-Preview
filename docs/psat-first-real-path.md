@@ -57,10 +57,17 @@ table at the destination, never trusted from the wire.
 
 ## What it proves (Verified, by test)
 
-- `tests/test_psat_direct_path.py`: **19 passed**. Direct-path
+- `tests/test_psat_direct_path.py`: **22 passed** (19 original + 3
+  for the review changes: kernel/policy identity, pin enforcement,
+  named replay-spend refusal). Direct-path
   deliver + execute spends the kernel permit exactly once (a second
   `consume` returns False), the kernel audit chain verifies, the
   PSAT replay store records the spend, PSAT evidence verifies.
+- CI: the tests need `cryptography` (`pulpo[authority]`), so they
+  skip in the zero-dependency `unit-tests` job (repo convention,
+  as in `tests/test_authority_crypto.py`) and run in the dedicated
+  `psat` job in `.github/workflows/ci.yml`, which installs
+  `.[authority]` and is part of the `test` admission gate.
 - Replay after execute refuses (`replay`); tamper refuses with the
   named check (`crc`, `hash`, `signature`, `fragment_rejected`);
   missing fragment never executes; no registry permit refuses
@@ -145,7 +152,7 @@ Per `AGENTS.md` (required change record):
    never permission. No second router, executor, ledger, memory
    system, audit source, or authority plane is added: the kernel
    audit chain remains the one canonical evidence source.
-4. **Success and adversarial evidence:** 19 new tests pass (listed
+4. **Success and adversarial evidence:** 22 new tests pass (listed
    above); 28 existing kernel/service tests pass. Adversarial
    review below.
 5. **Boundary the evidence does not prove:** everything under

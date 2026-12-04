@@ -11,22 +11,34 @@ in a live run); execution here is simulated and data-only — the
 hello-agent artifact is never exec()'d, nothing is written, no
 money moves, no network effect. The only real effects are the
 kernel permit being spent once and evidence being written.
+
+``cryptography`` is an optional dependency (``pulpo[authority]``),
+so this module follows the repo's established pattern
+(``tests/test_authority_crypto.py``): it imports cleanly without
+it and the tests skip, and CI runs them in the ``psat`` job in
+``.github/workflows/ci.yml``, which installs ``.[authority]``.
 """
+import importlib.util
 import tempfile
 import unittest
 
 from pulpo.kernel import GovernanceKernel
-from pulpo.psat.drift import GovernedClock
-from pulpo.psat.fixture import (
-    ARTIFACT_NAME, INTENT, KERNEL_INTENT, SCOPE, STATE,
-    deliver_and_execute, make_world, wrap_one,
-)
-from pulpo.psat.node import DestinationNode, Refusal
-from pulpo.psat.policy import (
-    HANDLER_ID, HANDLER_VERSION, KERNEL_COMMIT, DestinationPolicy,
-)
+
+CRYPTOGRAPHY_AVAILABLE = importlib.util.find_spec("cryptography") is not None
+
+if CRYPTOGRAPHY_AVAILABLE:
+    from pulpo.psat.drift import GovernedClock
+    from pulpo.psat.fixture import (
+        ARTIFACT_NAME, INTENT, KERNEL_INTENT, SCOPE, STATE,
+        deliver_and_execute, make_world, wrap_one,
+    )
+    from pulpo.psat.node import DestinationNode, Refusal
+    from pulpo.psat.policy import (
+        HANDLER_ID, HANDLER_VERSION, KERNEL_COMMIT, DestinationPolicy,
+    )
 
 
+@unittest.skipUnless(CRYPTOGRAPHY_AVAILABLE, "install pulpo[authority]")
 class PsatDirectPathTests(unittest.TestCase):
     def setUp(self):
         self.world = make_world(tempfile.mkdtemp())
