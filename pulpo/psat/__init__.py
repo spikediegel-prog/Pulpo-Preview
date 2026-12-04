@@ -1,0 +1,29 @@
+"""Pulpo Secure Agent Transport — first real path (Preview).
+
+PSAT wire v1.1, ported from the private PSAT repo
+(spikediegel-prog/PSAT, commit cff1e1ca), with the destination
+backed by Preview's real ``GovernanceKernel``. One direct path,
+origin -> destination, no relay, LAN Scope A only. See
+``docs/psat-first-real-path.md``.
+"""
+from pulpo.psat.artifact_store import ArtifactStore
+from pulpo.psat.buffer import ValidationBuffer
+from pulpo.psat.drift import DriftMonitor, GovernedClock
+from pulpo.psat.envelope import EnvelopeError, make_intent
+from pulpo.psat.keys import NodeKey
+from pulpo.psat.node import DestinationNode, LocalChannel, OriginNode, Refusal
+from pulpo.psat.policy import (
+    HANDLER_ID, HANDLER_VERSION, KERNEL_COMMIT, DestinationPolicy,
+    IntentRecomputeError, PermitRefused, pinned_handler_table,
+    recompute_intent,
+)
+from pulpo.psat.store import ReplayStore
+
+__all__ = [
+    "ArtifactStore", "ValidationBuffer", "DriftMonitor", "GovernedClock",
+    "EnvelopeError", "make_intent", "NodeKey", "DestinationNode",
+    "LocalChannel", "OriginNode", "Refusal", "ReplayStore",
+    "DestinationPolicy", "PermitRefused", "IntentRecomputeError",
+    "recompute_intent", "pinned_handler_table",
+    "HANDLER_ID", "HANDLER_VERSION", "KERNEL_COMMIT",
+]
