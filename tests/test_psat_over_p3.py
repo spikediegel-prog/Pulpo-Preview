@@ -307,6 +307,12 @@ class PsatOverP3Tests(unittest.IsolatedAsyncioTestCase):
         token, _intent = w["policy"].kernel_permit(
             bundle["permit"]["permit_id"])
         self.assertTrue(w["kernel"].consume(token, KERNEL_INTENT))
+        # Close the flood connection: every other test in this file
+        # closes its writer, and an unclosed StreamWriter is
+        # collected at GC time as an unraisable exception, which
+        # `-W error` turns into a failure (flaky by GC timing).
+        writer.close()
+        await writer.wait_closed()
 
 
 if __name__ == "__main__":
