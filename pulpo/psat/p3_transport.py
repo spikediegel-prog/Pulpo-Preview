@@ -231,7 +231,7 @@ async def read_bundle(receiver: TCPReceiver, *,
 
 
 async def deliver_over_p3(receiver: TCPReceiver, destination, *,
-                          timeout: float = 5.0) -> dict:
+                          timeout: float = 5.0, gate=None) -> dict:
     """Receive one bundle from a ``TCPReceiver`` and deliver it.
 
     Reads frames until the length-prefixed bundle is complete,
@@ -242,6 +242,16 @@ async def deliver_over_p3(receiver: TCPReceiver, destination, *,
     so no permit is spent and no receipt is issued. The
     ``timeout`` bounds the whole bundle, not each frame, so a
     slow-drip peer cannot hold the loop open one frame at a time.
+
+    ``gate`` is the router enforcement point
+    (``pulpo.psat.router.RouterGate``). When given, the unpacked
+    envelope is inspected first and ``deliver`` runs only on a
+    pass; a gate drop raises ``RouterRefusal`` and delivers
+    nothing. The governed deployment always passes a gate —
+    use ``gated_deliver_over_p3`` for that path, which requires
+    one. An ungated call is for destination-isolation tests
+    only. A gate drop drains nothing: the bundle was fully
+    read, so the handoff holds only later bundles' frames.
 
     On a transport failure the receiver handoff is drained of
     whatever frames of the failed bundle are still queued, so a
@@ -260,6 +270,8 @@ async def deliver_over_p3(receiver: TCPReceiver, destination, *,
     except P3TransportError:
         _drain_handoff(receiver)
         raise
+    if gate is not None:
+        gate.inspect(envelope)
     return destination.deliver(fragments, envelope, close=True)
 
 

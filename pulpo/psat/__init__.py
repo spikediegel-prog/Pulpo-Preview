@@ -20,6 +20,9 @@ from pulpo.psat.envelope import EnvelopeError, make_intent
 from pulpo.psat.keys import NodeKey
 from pulpo.psat.node import DestinationNode, LocalChannel, OriginNode, Refusal
 from pulpo.psat.relay import RelayNode, relay_once, verify_courier_receipt
+from pulpo.psat.router import (
+    RouterGate, RouterRefusal, gated_deliver_over_p3,
+)
 from pulpo.psat.policy import (
     HANDLER_ID, HANDLER_VERSION, KERNEL_COMMIT, DestinationPolicy,
     IntentRecomputeError, PermitRefused, pinned_handler_table,
@@ -39,4 +42,5 @@ __all__ = [
     "NodeKeyStore", "TrustAnchor", "CustodyError",
     "propose_trust_change", "apply_trust_change", "revoke_key",
     "sign_change", "TRUST_CHANGE_SCHEMA",
+    "RouterGate", "RouterRefusal", "gated_deliver_over_p3",
 ]
