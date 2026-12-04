@@ -16,9 +16,16 @@ What these tests prove, in order:
   by PSAT, not by P3;
 * a dropped P3 bundle spends no permit, and retransmitting the
   same frames for the same envelope/permit then succeeds once;
+* a failed bundle's leftover frames are drained, so the next
+  fresh bundle still delivers (a stale bundle cannot poison
+  the receiver);
+* the default frame size fits a default receiver: a 100 KiB
+  bundle packed with defaults chunks into frames a default
+  receiver accepts;
 * P3 backpressure never delivers anything to PSAT.
 """
 import asyncio
+import base64
 import importlib.util
 import tempfile
 import unittest
@@ -35,8 +42,8 @@ if CRYPTOGRAPHY_AVAILABLE:
     )
     from pulpo.psat.node import Refusal
     from pulpo.psat.p3_transport import (
-        P3TransportError, deliver_over_p3, pack_bundle, send_bundle,
-        unpack_frames,
+        DEFAULT_MAX_PAYLOAD, P3TransportError, deliver_over_p3,
+        pack_bundle, send_bundle, send_frames, unpack_frames,
     )
 
 
@@ -96,6 +103,32 @@ class PsatOverP3Tests(unittest.IsolatedAsyncioTestCase):
             pack_bundle(bundle, stream_id=1, max_payload=0)
         with self.assertRaises(P3TransportError):
             pack_bundle(bundle, stream_id=1, max_payload=2**20 + 1)
+
+    async def test_default_max_payload_fits_default_receiver(self):
+        # Review §4b: the bridge used to default to 1 MiB frames
+        # while a default receiver rejects anything over 64 KiB,
+        # so a >64 KiB bundle failed at a default receiver even
+        # though both sides used defaults. The default is now
+        # 65_536, the same as TCPSettings' default.
+        self.assertEqual(65_536, DEFAULT_MAX_PAYLOAD)
+        self.assertEqual(TCPSettings().max_payload, DEFAULT_MAX_PAYLOAD)
+        body = b"x" * 100_000
+        bundle = {"envelope": {"routing": {"envelope_id": "env-large-1"}},
+                  "body_bytes": body}
+        frames = pack_bundle(bundle, stream_id=9)
+        self.assertGreater(len(frames), 1)
+        self.assertTrue(all(len(f.payload) <= 65_536 for f in frames))
+        fragments, envelope = unpack_frames(frames)
+        self.assertEqual(bundle["envelope"], envelope)
+        self.assertEqual(body, b"".join(
+            base64.b64decode(f["data_b64"]) for f in fragments))
+        # And a default receiver accepts every one of them.
+        await send_frames(*self.address, frames)
+        await asyncio.sleep(0.2)
+        snap = self.receiver.snapshot()
+        self.assertEqual(len(frames), snap["received"])
+        self.assertEqual(0, snap["invalid"])
+        self.assertEqual(len(frames), snap["pending_frames"])
 
     # -- happy path over real TCP -----------------------------------------
     async def test_tcp_loopback_deliver_and_execute_spends_once(self):
@@ -205,6 +238,47 @@ class PsatOverP3Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(executed["result"]["executed"])
         token, _intent = w["policy"].kernel_permit(
             bundle["permit"]["permit_id"])
+        self.assertFalse(w["kernel"].consume(token, KERNEL_INTENT))
+
+    # -- stale frames must not poison the next delivery -------------------------
+    async def test_failed_bundle_does_not_poison_next_delivery(self):
+        # Review §4c: leftover frames of a failed bundle stayed
+        # queued, and the next fresh valid bundle then failed as
+        # "not contiguous on one stream". A failed deliver now
+        # drains the handoff, so the next delivery succeeds.
+        w = self.world
+        bundle = wrap_one(w)
+        frames = pack_bundle(bundle, stream_id=5, max_payload=256)
+        self.assertGreater(len(frames), 2)
+        poisoned = [frames[0]] + [
+            Frame(6, f.sequence, f.payload) for f in frames[1:]]
+        _reader, writer = await asyncio.open_connection(*self.address)
+        writer.write(b"".join(encode_frame(f) for f in poisoned))
+        await writer.drain()
+        writer.close()
+        await asyncio.sleep(0.3)
+        self.assertEqual(len(frames),
+                         self.receiver.snapshot()["pending_frames"])
+        with self.assertRaises(P3TransportError):
+            await deliver_over_p3(self.receiver, w["dest"], timeout=2.0)
+        # Nothing delivered, nothing spent, handoff drained.
+        self.assertEqual([], w["dest"].receipts)
+        self.assertFalse(
+            w["replay"].is_spent(bundle["permit"]["permit_id"]))
+        self.assertEqual(0, self.receiver.snapshot()["pending_frames"])
+        token, _intent = w["policy"].kernel_permit(
+            bundle["permit"]["permit_id"])
+        self.assertTrue(w["kernel"].consume(token, KERNEL_INTENT))
+        # A fresh valid bundle now delivers and executes once.
+        fresh = wrap_one(w)
+        await send_bundle(*self.address, fresh, stream_id=5, max_payload=256)
+        out = await deliver_over_p3(self.receiver, w["dest"])
+        executed = w["dest"].execute(
+            fresh["envelope"]["routing"]["envelope_id"])
+        self.assertEqual("RECEIPT", out["receipt"]["kind"])
+        self.assertTrue(executed["result"]["executed"])
+        token, _intent = w["policy"].kernel_permit(
+            fresh["permit"]["permit_id"])
         self.assertFalse(w["kernel"].consume(token, KERNEL_INTENT))
 
     # -- P3 backpressure never delivers -------------------------------------------

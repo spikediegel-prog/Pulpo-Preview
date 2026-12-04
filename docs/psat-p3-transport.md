@@ -137,7 +137,7 @@ seal, `_intent`, `_artifact_name`).
    router, executor, ledger, memory system, audit source, or
    authority plane was added.
 4. **Exact success and adversarial evidence.** See
-   "Evidence" below: 21 new tests pass (11 P3, 10 PSAT-over-
+   "Evidence" below: 23 new tests pass (11 P3, 12 PSAT-over-
    P3), and the pre-existing suites re-run green
    (22 PSAT direct-path + 12 kernel + 16 service-boundary =
    50). Adversarial cases covered: oversized/truncated/bad-
@@ -146,7 +146,8 @@ seal, `_intent`, `_artifact_name`).
    header, slow partial headers + connection limit, flood
    queue exhaustion, P3 digest tamper, PSAT seal tamper
    inside a valid P3 frame, replay over P3, expired permit
-   over P3, dropped bundle + retransmit, P3 backpressure.
+   over P3, dropped bundle + retransmit, failed-bundle drain
+   so the next delivery succeeds, P3 backpressure.
 5. **Boundary the evidence does not prove.** Loopback only.
    No LAN run, no mTLS, no authentication/encryption on the
    wire (P3 has none by design — header fields and the frame
@@ -232,29 +233,49 @@ Run locally on this branch with the PSAT venv
 
 * `tests/test_p3.py` — 11 passed (7 parser/flow/batching,
   4 live loopback incl. `send_frames` round-trip).
-* `tests/test_psat_over_p3.py` — 10 passed (pack/unpack
+* `tests/test_psat_over_p3.py` — 12 passed (pack/unpack
   round-trip + execute-once, noncontiguous-sequence refusal,
-  bad `max_payload` refusal, TCP loopback deliver+execute,
+  bad `max_payload` refusal, default frame size fits a
+  default receiver, TCP loopback deliver+execute,
   replay refusal, P3 digest tamper, PSAT tamper inside a
   valid P3 frame, expired permit, drop-then-retransmit,
+  failed-bundle drain so the next delivery succeeds,
   backpressure-never-delivers).
 * Re-run, unchanged: `tests/test_psat_direct_path.py`
   (22) + `tests/test_kernel.py` (12) +
   `tests/test_service_boundary.py` (16) — 50 passed.
 
-Total on this branch for the touched area: 71 passed,
+Total on this branch for the touched area: 73 passed,
 0 failed.
+
+## Independent review changes (docs/psat-p3-transport-REVIEW.md)
+
+Verdict APPROVE WITH CHANGES; all three required changes
+applied on this branch, no other behaviour changed:
+
+1. CI: `tests/test_psat_over_p3` added to the `psat` job in
+   `.github/workflows/ci.yml` (unittest run + compileall),
+   so the over-P3 tests execute in CI instead of nowhere.
+2. `max_payload` defaults reconciled by lowering the bridge
+   default: `send_bundle` / `pack_bundle` now default to
+   `DEFAULT_MAX_PAYLOAD` = 65_536, the same as a default
+   `TCPReceiver` (`TCPSettings.max_payload`) — a sender using
+   defaults fits a receiver using defaults. The 1 MiB
+   `MAX_PAYLOAD` stays the absolute protocol ceiling for an
+   explicitly configured larger receiver; an explicit sender
+   value must still be ≤ the receiver's own `max_payload`.
+3. Stale frames drained on failure: `deliver_over_p3` now
+   drains the receiver handoff whenever it raises
+   `P3TransportError`, so a failed bundle's leftover frames
+   cannot poison the next delivery. A refusal from
+   `destination.deliver` itself drains nothing (its frames
+   were already consumed). Covered by
+   `test_failed_bundle_does_not_poison_next_delivery`.
 
 ## Deliberately left out / not verified
 
 * No push, no PR, no merge, no deploy, no live (LAN/VM)
   run — local build + tests only, per the authorisation.
-* No CI change: `tests/test_p3.py` is stdlib-only so the
-  existing zero-dependency unit-tests job discovers it;
-  `tests/test_psat_over_p3.py` follows the `skipUnless
-  cryptography` pattern, but the `psat` CI job currently
-  runs only `tests.test_psat_direct_path`. Wiring the new
-  module into that job is a follow-up.
 * `batching.py` ported verbatim but not wired into the PSAT
   path and not enabled by `TCPReceiver` (upstream's own
   boundary).

@@ -36,6 +36,19 @@ explicit decision — P3 sends no retry — and retransmitting the
 same frames for the same envelope/permit is safe: the first
 successful delivery + execute spends once, a second delivery
 of the same envelope is refused as a replay.
+
+Frame size: the bridge default (``DEFAULT_MAX_PAYLOAD``,
+65_536 bytes) matches a default ``TCPReceiver``
+(``TCPSettings`` defaults ``max_payload`` to 65_536), so a
+sender using defaults fits a receiver using defaults. An
+explicit ``max_payload`` must still be no larger than the
+receiving end's own ``max_payload``, or the receiver rejects
+the oversized frame. A failed ``deliver_over_p3`` drains
+whatever frames of the failed bundle are still queued in the
+receiver handoff, so a stale bundle cannot poison the next
+delivery; the host must not send a fresh bundle until the
+failed call has returned, and a sender still transmitting the
+failed bundle when the drain runs can re-poison the handoff.
 """
 import base64
 import binascii
@@ -52,6 +65,7 @@ from pulpo.psat.envelope import fragment_envelope
 
 __all__ = [
     "P3TransportError",
+    "DEFAULT_MAX_PAYLOAD",
     "pack_bundle",
     "unpack_frames",
     "send_bundle",
@@ -67,6 +81,13 @@ __all__ = [
     "encode_frame",
 ]
 
+# Default frame size for the bridge. Must stay <= a default
+# TCPReceiver's max_payload (TCPSettings defaults to 65_536):
+# a sender using defaults must fit a receiver using defaults.
+# MAX_PAYLOAD (1 MiB) remains the absolute protocol ceiling,
+# for an explicitly configured larger receiver only.
+DEFAULT_MAX_PAYLOAD = 65_536
+
 _CONTAINER_VERSION = 1
 _LENGTH_PREFIX = struct.Struct("!Q")  # total container bytes
 
@@ -80,13 +101,17 @@ class P3TransportError(ValueError):
 
 
 def pack_bundle(bundle: dict, *, stream_id: int, sequence_start: int = 0,
-                max_payload: int = MAX_PAYLOAD) -> list[Frame]:
+                max_payload: int = DEFAULT_MAX_PAYLOAD) -> list[Frame]:
     """Pack one PSAT bundle into P3 frames.
 
     ``bundle`` is a ``wrap_one`` bundle (``envelope`` /
     ``body_bytes`` / ``fragments`` / ``permit``). Only
     ``envelope`` and ``body_bytes`` travel: the fragments are
     rebuilt exactly at the destination from ``body_bytes``.
+
+    The default ``max_payload`` (65_536) matches a default
+    ``TCPReceiver``; an explicit value must be no larger than
+    the receiving end's own ``max_payload``.
     """
     if type(max_payload) is not int or not 1 <= max_payload <= MAX_PAYLOAD:
         raise P3TransportError("max_payload must be within (0, MAX_PAYLOAD]")
@@ -161,12 +186,15 @@ def unpack_frames(frames: list[Frame]) -> tuple[list[dict], dict]:
 
 async def send_bundle(host: str, port: int, bundle: dict, *,
                       stream_id: int, sequence_start: int = 0,
-                      max_payload: int = MAX_PAYLOAD,
+                      max_payload: int = DEFAULT_MAX_PAYLOAD,
                       timeout: float = 5.0) -> None:
     """One explicit send of one bundle, no retry.
 
     ``drain()`` is local I/O, not remote acceptance; no receipt,
-    permit, or execution result is implied.
+    permit, or execution result is implied. The default
+    ``max_payload`` (65_536) matches a default ``TCPReceiver``;
+    an explicit value must be no larger than the receiving
+    end's own ``max_payload``.
     """
     frames = pack_bundle(bundle, stream_id=stream_id,
                          sequence_start=sequence_start,
@@ -186,7 +214,42 @@ async def deliver_over_p3(receiver: TCPReceiver, destination, *,
     so no permit is spent and no receipt is issued. The
     ``timeout`` bounds the whole bundle, not each frame, so a
     slow-drip peer cannot hold the loop open one frame at a time.
+
+    On a transport failure the receiver handoff is drained of
+    whatever frames of the failed bundle are still queued, so a
+    stale bundle cannot poison the next delivery. The drain
+    removes only frames already queued when the failure is
+    raised; a refusal from ``destination.deliver`` itself is not
+    a transport failure and drains nothing (its frames were
+    already consumed, and anything still queued belongs to a
+    later bundle). The host must not send a fresh bundle until
+    the failed call has returned.
     """
+    import time
+
+    try:
+        fragments, envelope = await _read_bundle(receiver, timeout)
+    except P3TransportError:
+        _drain_handoff(receiver)
+        raise
+    return destination.deliver(fragments, envelope, close=True)
+
+
+def _drain_handoff(receiver: TCPReceiver) -> int:
+    """Drop frames still queued in the receiver handoff.
+
+    Non-blocking: only frames already queued are removed. Used
+    on the ``deliver_over_p3`` transport-failure path so the
+    next delivery starts from an empty handoff.
+    """
+    drained = 0
+    while receiver.take_for_existing_router() is not None:
+        drained += 1
+    return drained
+
+
+async def _read_bundle(receiver: TCPReceiver, timeout: float):
+    """Read one length-prefixed bundle's frames and unpack them."""
     import time
 
     deadline = time.monotonic() + timeout
@@ -217,5 +280,4 @@ async def deliver_over_p3(receiver: TCPReceiver, destination, *,
         collected += len(frame.payload)
         if collected >= _LENGTH_PREFIX.size + total:
             break
-    fragments, envelope = unpack_frames(frames)
-    return destination.deliver(fragments, envelope, close=True)
+    return unpack_frames(frames)
