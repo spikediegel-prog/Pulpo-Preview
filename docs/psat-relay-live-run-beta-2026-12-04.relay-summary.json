@@ -1,0 +1,91 @@
+{
+  "relay_id": "node-r1",
+  "receipts": 3,
+  "forward_counts": {
+    "b1a9a9588d464f12a7230619c2c518b9": 2,
+    "4f815e3d43fe49afa1c15d12db1faddf": 1
+  },
+  "buffer_records_held": 0,
+  "receiver_snapshot": {
+    "received": 4,
+    "invalid": 0,
+    "truncated": 0,
+    "timed_out": 0,
+    "capacity_rejected": 0,
+    "connections_rejected": 0,
+    "io_errors": 0,
+    "internal_faults": 0,
+    "discarded_on_close": 0,
+    "tls_fingerprint_rejected": 0,
+    "pending_frames": 0,
+    "retained_payload_bytes": 0,
+    "active_connections": 0,
+    "closed": true
+  },
+  "last_peer_tls_version": "TLSv1.3",
+  "results": [
+    {
+      "attempt": 1,
+      "outcome": "forwarded",
+      "envelope_id": "b1a9a9588d464f12a7230619c2c518b9",
+      "courier_receipt": {
+        "kind": "COURIER_RECEIPT",
+        "envelope_id": "b1a9a9588d464f12a7230619c2c518b9",
+        "courier_node_id": "node-r1",
+        "courier_fingerprint": "f1f817315f1af28dabbe99637a371850c2634ba5be3b04954d92c7025a3f0a71",
+        "received_at_ns": 1796411832080331308,
+        "forwarded_at_ns": 1796411832080669927,
+        "from_node_id": "node-a",
+        "to_node_id": "node-b",
+        "body_hash": "3e036a0eeb1af2252d533e082fb6b1ce543f3e2a1d15118fc1427f7e8459bd5d",
+        "hop_index": 1,
+        "signature": "1ee8ee53c34cd0771d57a30f468f283299f967cf0c364f0ce88cfd0dbe16a79662c2c03f800bd31d5d489e347b84809615e0522259b0f556c654fd965576f20e"
+      },
+      "tls_version": "TLSv1.3"
+    },
+    {
+      "attempt": 2,
+      "outcome": "forwarded",
+      "envelope_id": "b1a9a9588d464f12a7230619c2c518b9",
+      "courier_receipt": {
+        "kind": "COURIER_RECEIPT",
+        "envelope_id": "b1a9a9588d464f12a7230619c2c518b9",
+        "courier_node_id": "node-r1",
+        "courier_fingerprint": "f1f817315f1af28dabbe99637a371850c2634ba5be3b04954d92c7025a3f0a71",
+        "received_at_ns": 1796411834086379087,
+        "forwarded_at_ns": 1796411834086733605,
+        "from_node_id": "node-a",
+        "to_node_id": "node-b",
+        "body_hash": "3e036a0eeb1af2252d533e082fb6b1ce543f3e2a1d15118fc1427f7e8459bd5d",
+        "hop_index": 2,
+        "signature": "5e02aecf984fac8de7f49c6f1149a718b9a09b1d728c6253c0ec139bc997250d5bc1b05fcfd233eaf93345b2342e6d1fd826401b61d7b848b0145477543f6401"
+      },
+      "tls_version": "TLSv1.3"
+    },
+    {
+      "attempt": 3,
+      "outcome": "refusal:hash",
+      "reason": "hash: SHA-256 mismatch: computed fa1d772b89f1eca1..., sealed 0000000000000000...",
+      "tls_version": "TLSv1.3"
+    },
+    {
+      "attempt": 4,
+      "outcome": "forwarded",
+      "envelope_id": "4f815e3d43fe49afa1c15d12db1faddf",
+      "courier_receipt": {
+        "kind": "COURIER_RECEIPT",
+        "envelope_id": "4f815e3d43fe49afa1c15d12db1faddf",
+        "courier_node_id": "node-r1",
+        "courier_fingerprint": "f1f817315f1af28dabbe99637a371850c2634ba5be3b04954d92c7025a3f0a71",
+        "received_at_ns": 1796411838098800198,
+        "forwarded_at_ns": 1796411838099133397,
+        "from_node_id": "node-a",
+        "to_node_id": "node-b",
+        "body_hash": "90bd14e7425524c5328564efe492b6f39d366715291071203c674d17c5b160ac",
+        "hop_index": 1,
+        "signature": "5f6cee71249b9823dbc2834b96676bd36d308417aacbb1f12df0d2e202ee8fec3b68843a1012345f529d6c48d317c7c60a816fb6a28165d656dc1699d26a5a03"
+      },
+      "tls_version": "TLSv1.3"
+    }
+  ]
+}
