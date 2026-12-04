@@ -143,13 +143,21 @@ kernel audit and destination evidence verify, gate counts
 pass 4 / drop 1, TLSv1.3 throughout. That proves the harness
 wiring; it does not prove the two-VM path.
 
-Full Dev → Beta run: to be filled when it lands. The live mTLS
-harness now runs the full wired path (take-over framing, gated
-delivery), so the run proves the integration live, not just in
-tests. Expected shape: the same 7-step plan as
-`docs/psat-mtls-live-run-log-beta-2026-12-04.md` (happy, replay,
-PSAT tamper, expired, P3-digest tamper, drop-half, retransmit),
-plus gate counts in the destination summary.
+Full Dev → Beta run: **PASS 7/7, 2026-12-04 13:14:20–13:16:00
+MST** — log `docs/psat-integration-live-run-log-beta-2026-12-04.md`,
+summary `docs/psat-integration-live-run-beta-2026-12-04.summary.json`,
+serve log `docs/psat-integration-live-run-beta-2026-12-04.serve.jsonl`,
+sender log `docs/psat-integration-live-run-beta-2026-12-04.origin-send.json`.
+Same 7-step plan as the mTLS run, through the full wired path
+(`take_over` framing → mTLS P3 → `gated_deliver_over_p3` with a
+`RouterGate`): happy delivered + executed, replay refused,
+PSAT tamper refused `hash`, expired permit dropped by the router
+gate (`router_permit_expired`), P3-digest tamper and drop-half as
+transport errors, retransmit delivered + executed. Receipts 2,
+kernel audit and destination evidence verify, gate counts pass 4
+/ drop 1, TLSv1.3 throughout, receiver snapshot `received` 22 /
+`invalid` 1 / `pending_frames` 0. First run, no aborted attempts.
+The integration is proven live, not just in tests.
 
 ## What remains (decisions, not code)
 

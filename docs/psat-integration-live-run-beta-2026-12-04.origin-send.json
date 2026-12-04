@@ -1,0 +1,11 @@
+{
+  "steps": [
+    "1 happy: sent",
+    "2 replay: sent",
+    "3 tamper: sent",
+    "4 expired: sent",
+    "5 p3-digest-tamper: sent",
+    "6 drop (6/12 frames): sent",
+    "7 retransmit: sent"
+  ]
+}
