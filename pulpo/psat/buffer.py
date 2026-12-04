@@ -12,6 +12,21 @@ envelope, total bytes. A full buffer refuses new work; it never
 evicts live work. Incomplete after transit timeout: dropped and
 tombstoned with the reason. The buffer cannot spend a permit, write
 to the canonical chain, or execute; acceptance there is provisional.
+
+Lifetime semantics (fix 2026-12-04, ValidationBuffer cap finding):
+the cap bounds *concurrent unprocessed* envelopes, not lifetime
+deliveries. A record's job ends at reassembly: the destination
+releases a completed record once the envelope is reassembled
+(``DestinationNode.deliver``), and the cap counts only live
+(incomplete, untombstoned) records. A completed record left in
+the buffer by a direct buffer user never blocks new work, but
+its bytes stay held until that user releases it. Tombstoned
+records are kept deliberately — a refused envelope stays refused
+on re-presentation — so they are not counted either, but they
+are also not released by the destination. Replay defence does
+NOT live here: it lives in the replay store and the kernel
+permit spend, which are consulted after reassembly. Releasing a
+completed record therefore cannot let a replay execute.
 """
 import time
 
@@ -58,6 +73,17 @@ class ValidationBuffer:
         self.dropped_log: list[dict] = []  # {envelope_id, index, check, reason}
         self.bytes_held = 0
 
+    @property
+    def live_envelopes(self) -> int:
+        """Envelopes currently being reassembled: incomplete and
+        not tombstoned. This is what the cap bounds — never
+        lifetime deliveries. A completed record is finished work
+        (released by the destination after reassembly); a
+        tombstoned record is dead work (kept so a refused envelope
+        stays refused). Neither is in flight."""
+        return sum(1 for rec in self.records.values()
+                   if not rec.complete and not rec.tombstoned)
+
     def _drop(self, envelope_id, index, check, reason):
         self.dropped_log.append({"envelope_id": envelope_id, "fragment_index": index,
                                  "check": check, "reason": reason})
@@ -77,8 +103,11 @@ class ValidationBuffer:
         except EnvelopeError as e:
             self._drop(env_id, idx, e.check, e.reason)
             return None
-        # 2. Bounds: never evict live work.
-        if env_id not in self.records and len(self.records) >= self.max_envelopes:
+        # 2. Bounds: never evict live work. The cap counts live
+        # (incomplete, untombstoned) envelopes only — a completed
+        # record is finished work and a tombstoned record is dead
+        # work, so neither blocks new deliveries.
+        if env_id not in self.records and self.live_envelopes >= self.max_envelopes:
             raise BufferFullError(f"validation buffer full ({self.max_envelopes} envelopes in flight)")
         if frag["total_fragments"] > self.max_fragments_per_envelope:
             self._drop(env_id, idx, "fragment_count", "too many fragments for one envelope")
@@ -120,14 +149,17 @@ class ValidationBuffer:
         verified and forwarded: the courier keeps no per-envelope
         state after the forward, so a completed record must not
         occupy the buffer for the rest of the process lifetime.
-        Releasing live (incomplete) work is refused — callers
-        release only after a terminal verify/forward outcome —
-        so this never evicts work still in flight. Returns True
-        if a record was released. The destination does NOT call
-        this: its buffer keeps completed records for the life of
-        the process (a known product finding — the 5th distinct
-        envelope is refused buffer_full until restart), which is
-        not changed here.
+        The destination does the same after reassembly (see
+        ``DestinationNode.deliver``): the buffer's job ends when
+        the envelope is reassembled, and delivery state from then
+        on lives in the destination's delivered bundle, receipt,
+        evidence log, and replay store. Releasing a completed
+        record cannot let a replay execute — replay is refused by
+        the replay store and the kernel spend, never by the
+        buffer. Releasing live (incomplete) work is refused —
+        callers release only after a terminal verify/forward
+        outcome — so this never evicts work still in flight.
+        Returns True if a record was released.
         """
         rec = self.records.get(envelope_id)
         if rec is None:

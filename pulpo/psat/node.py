@@ -426,11 +426,25 @@ class DestinationNode:
         if record.tombstoned:
             raise self._refuse("fragment_tombstoned", record.tombstoned, env_id)
         if not close:
+            # A complete record with no CLOSE is finished work the
+            # buffer will never reassemble from; release() refuses
+            # live incomplete records, so this only frees completed
+            # ones. A retry re-buffers its fragments fresh.
+            self.buffer.release(env_id)
             raise self._refuse("close_missing", "CLOSE not received; reassembly not attempted", env_id)
         if not record.complete:
             missing = [i for i, ok in enumerate(record.bitmap) if not ok]
             raise self._refuse("fragment_missing", f"fragments missing: {missing}", env_id)
         body_bytes = record.reassemble()
+        # The buffer's job ends at reassembly: release the completed
+        # record now, so the cap bounds concurrent unprocessed
+        # envelopes, not lifetime deliveries (buffer.py). Replay
+        # defence does not live in the buffer — the replay store
+        # and the kernel spend refuse replays below — so releasing
+        # here cannot let a replay execute. Capture the expected
+        # whole hash first; the record is gone after this line.
+        whole_expected = record.whole_payload_hash
+        self.buffer.release(env_id)
         # 2. A revoked key is refused by name before the seal is
         #    verified: the pin is already gone from the roster, so
         #    without this the refusal would read "roster" and hide
@@ -457,7 +471,7 @@ class DestinationNode:
             raise self._refuse(e.check, e.reason, env_id, sha256_hex(body_bytes))
         # 3. Whole-payload hash before the kernel sees anything.
         whole = sha256_hex(body_bytes)
-        if whole != record.whole_payload_hash:
+        if whole != whole_expected:
             raise self._refuse("whole_hash", "reassembled whole hash does not match fragment record", env_id, whole)
         if whole != envelope["transit"]["hash"]:
             raise self._refuse("whole_hash", "reassembled whole hash does not match transit seal", env_id, whole)
