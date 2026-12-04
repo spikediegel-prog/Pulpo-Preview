@@ -1,0 +1,1 @@
+{"artifact":"hello-agent-v1","effect":"record","message":"Hello from the authorized agent. This file is data, not code — execution is a simulated, recorded effect, never exec() of artifact bytes.","version":1}
