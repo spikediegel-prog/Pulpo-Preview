@@ -10,6 +10,7 @@ receipts receipt only, never a node, never executes). See
 """
 from pulpo.psat.artifact_store import ArtifactStore
 from pulpo.psat.buffer import ValidationBuffer
+from pulpo.psat.clock import ClockDiscipline
 from pulpo.psat.drift import DriftMonitor, GovernedClock
 from pulpo.psat.envelope import EnvelopeError, make_intent
 from pulpo.psat.keys import NodeKey
@@ -24,6 +25,7 @@ from pulpo.psat.store import ReplayStore
 
 __all__ = [
     "ArtifactStore", "ValidationBuffer", "DriftMonitor", "GovernedClock",
+    "ClockDiscipline",
     "EnvelopeError", "make_intent", "NodeKey", "DestinationNode",
     "LocalChannel", "OriginNode", "Refusal", "ReplayStore",
     "DestinationPolicy", "PermitRefused", "IntentRecomputeError",

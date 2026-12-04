@@ -26,6 +26,7 @@ import shutil
 from pulpo.kernel import GovernanceKernel, Intent, Policy
 from pulpo.psat.artifact_store import ArtifactStore
 from pulpo.psat.canonical import sha256_hex
+from pulpo.psat.clock import ClockDiscipline
 from pulpo.psat.drift import DriftMonitor, GovernedClock
 from pulpo.psat.envelope import intent_hash, make_intent
 from pulpo.psat.keys import NodeKey
@@ -44,7 +45,16 @@ SCOPE = {"action": "record", "resource": "node:node-b", "cost_ceiling": 10}
 STATE = {"counter": 0, "mode": "idle"}
 
 
-def make_world(base_dir: str):
+def make_world(base_dir: str, *, wall_clock=None):
+    """Build a test world.
+
+    ``wall_clock`` is an optional callable returning ns (default
+    the real wall clock), injected into the destination's clock
+    discipline — tests step it to prove the step-back behavior.
+    The discipline is persisted in the replay store, and the
+    destination kernel reads it too, so the kernel's own expiry
+    check sees the same effective now as the PSAT gate.
+    """
     if os.path.exists(base_dir):
         shutil.rmtree(base_dir)
     os.makedirs(os.path.join(base_dir, "artifacts"), exist_ok=True)
@@ -63,12 +73,18 @@ def make_world(base_dir: str):
     }
     origin = OriginNode("node-a", origin_key)
     replay = ReplayStore(os.path.join(base_dir, "replay.db"))
+    # G1: the destination's clock discipline — effective now is
+    # max(wall, persisted high-water mark). The kernel reads the
+    # same disciplined clock, so its own expiry check cannot be
+    # re-validated by a step-back either.
+    clock = ClockDiscipline(store=replay, wall_clock=wall_clock)
     # The real destination kernel: one policy, one action, 60 s TTL
     # to match the PSAT permit TTL. Secret is fresh per world.
     kernel = GovernanceKernel(
         Policy(frozenset({"record"}), 10,
                permit_ttl_ns=DEFAULT_PERMIT_TTL_NS),
-        secret=secrets.token_bytes(32))
+        secret=secrets.token_bytes(32),
+        clock=clock.now_ns)
     # Destination policy: permit registry + pinned handler table,
     # built at destination setup from local pinned data (the
     # artifact the destination holds + the handler it pins). The
@@ -80,14 +96,14 @@ def make_world(base_dir: str):
             ARTIFACT_NAME, sha256_hex(artifact_bytes), INTENT, KERNEL_INTENT))
     dest = DestinationNode("node-b", dest_key, roster, replay, store,
                            runtime_state=dict(STATE), drift=DriftMonitor(),
-                           policy=policy, kernel=kernel)
+                           policy=policy, kernel=kernel, clock=clock)
     channel = LocalChannel(delay_ms=1.0)
     return {
         "origin": origin, "dest": dest, "replay": replay,
         "store": store, "channel": channel, "roster": roster,
         "artifact_bytes": artifact_bytes, "base_dir": base_dir,
         "origin_key": origin_key, "dest_key": dest_key,
-        "policy": policy, "kernel": kernel,
+        "policy": policy, "kernel": kernel, "clock": clock,
     }
 
 

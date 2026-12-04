@@ -94,12 +94,19 @@ class GovernedClock:
     no *remote* clock is load-bearing; freshness also rides on
     nonce/sequence). It is NOT enforced on monotonic time — the
     earlier docstring claiming durations are monotonic was wrong
-    for expiry, and stepping the destination wall clock back can
-    re-validate an expired permit. That is a known, documented
-    limitation; clock discipline / NTS is still open. Monotonic
-    time IS used for fragment reassembly timeout and transit
-    durations; wall time is used for ordering / logging and for
-    permit expiry.
+    for expiry.
+
+    The step-back hole that left open — stepping the destination
+    wall clock back could re-validate an expired permit — is now
+    closed by the clock discipline (``pulpo.psat.clock``): the
+    destination reads effective now = max(wall, persisted
+    high-water mark), never the raw wall clock, for permit
+    decisions. ``GovernedClock`` remains the raw wall source
+    the discipline wraps (and the origin's clock, which the
+    destination never trusts for expiry). Monotonic time IS used
+    for fragment reassembly timeout and transit durations; wall
+    time is used for ordering / logging, and disciplined wall
+    time for permit expiry.
     """
 
     @staticmethod

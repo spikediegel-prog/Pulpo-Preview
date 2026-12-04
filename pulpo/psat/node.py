@@ -42,6 +42,7 @@ from pulpo.psat import flags
 from pulpo.psat.artifact_store import ArtifactStore
 from pulpo.psat.buffer import BufferFullError, ValidationBuffer
 from pulpo.psat.canonical import canonical_bytes, hash_obj, sha256_hex
+from pulpo.psat.clock import ClockDiscipline
 from pulpo.psat.crc32c import crc32c
 from pulpo.psat.drift import DriftMonitor, GovernedClock
 from pulpo.psat.envelope import (
@@ -172,7 +173,8 @@ class DestinationNode:
                  runtime_state: dict, buffer: ValidationBuffer | None = None,
                  drift: DriftMonitor | None = None,
                  policy: DestinationPolicy | None = None,
-                 kernel: GovernanceKernel | None = None):
+                 kernel: GovernanceKernel | None = None,
+                 clock: ClockDiscipline | None = None):
         self.node_id = node_id
         self.key = key
         self.roster = roster  # node_id -> (public_hex, fingerprint)
@@ -181,6 +183,12 @@ class DestinationNode:
         self.runtime_state = runtime_state
         self.buffer = buffer or ValidationBuffer()
         self.drift = drift or DriftMonitor()
+        # G1: permit-expiry decisions read effective now from the
+        # clock discipline (max(wall, persisted high-water mark)),
+        # never the raw wall clock — a step-back cannot
+        # re-validate an expired permit. Without one, the
+        # discipline runs memory-only on the raw wall clock.
+        self.clock = clock or ClockDiscipline()
         if policy is None:
             # Fail-closed: a destination without a permit policy has
             # no authority to grant, so it must not exist.
@@ -210,7 +218,7 @@ class DestinationNode:
         self.evidence.append({
             "kind": "refusal", "refusal_id": uuid.uuid4().hex,
             "envelope_id": envelope_id, "failed_check": check, "reason": reason,
-            "payload_hash": payload_hash, "at_ns": GovernedClock.wall_ns(),
+            "payload_hash": payload_hash, "at_ns": self.clock.now_ns(),
         })
         return Refusal(check, reason, envelope_id, payload_hash)
 
@@ -226,7 +234,7 @@ class DestinationNode:
             raise self._refuse("abort_fingerprint", "abort fingerprint mismatch", abort.get("envelope_id", ""))
         if not NodeKey.verify(pub_hex, unsigned, abort["signature"]):
             raise self._refuse("abort_signature", "forged ABORT: signature invalid", abort.get("envelope_id", ""))
-        self.replay.revoke(abort["permit_id"], abort["reason"], GovernedClock.wall_ns())
+        self.replay.revoke(abort["permit_id"], abort["reason"], self.clock.now_ns())
         # Revocation is local and immediate in the permit policy too:
         # a revoked permit is refused by authorize() even if the
         # replay store were ever rebuilt without the revocation.
@@ -234,7 +242,7 @@ class DestinationNode:
         self.evidence.append({
             "kind": "abort", "envelope_id": abort["envelope_id"],
             "permit_id": abort["permit_id"], "reason": abort["reason"],
-            "at_ns": GovernedClock.wall_ns(),
+            "at_ns": self.clock.now_ns(),
         })
         return {"aborted": True, "reason": abort["reason"]}
 
@@ -295,7 +303,7 @@ class DestinationNode:
                 handler_version=core["handler_version"],
                 destination_node_id=self.node_id,
                 scope=permit_ref["scope"],
-                now_ns=GovernedClock.wall_ns())
+                now_ns=self.clock.now_ns())
         except PermitRefused as e:
             raise self._refuse(e.check, e.reason, envelope_id, payload_hash)
         # G3 (independent check): the reference's expires_at_ns is
@@ -313,7 +321,7 @@ class DestinationNode:
                 "permit_expired",
                 "permit reference expiry does not match destination registry expiry",
                 envelope_id, payload_hash)
-        if GovernedClock.wall_ns() > ref_expires:
+        if self.clock.now_ns() > ref_expires:
             raise self._refuse(
                 "permit_expired",
                 "permit reference expired against destination clock",
@@ -479,7 +487,7 @@ class DestinationNode:
         receipt = {
             "kind": "RECEIPT", "envelope_id": env_id, "permit_id": permit["permit_id"],
             "nonce": routing["nonce"], "delivered_to": self.node_id,
-            "received_at_ns": GovernedClock.wall_ns(),
+            "received_at_ns": self.clock.now_ns(),
             "issuer_fingerprint": self.key.fingerprint,
         }
         receipt["signature"] = self.key.sign(
@@ -579,7 +587,7 @@ class DestinationNode:
         # record is the backstop against double execution). See
         # docs/psat-two-store-crash-window-2026-12-04.md.
         try:
-            self.replay.spend(permit["permit_id"], envelope_id, routing["nonce"], GovernedClock.wall_ns())
+            self.replay.spend(permit["permit_id"], envelope_id, routing["nonce"], self.clock.now_ns())
         except StoreUnprovenError:
             if not self.replay.recover_anchor():
                 raise self._refuse(
@@ -601,7 +609,7 @@ class DestinationNode:
             "kind": "execution", "execution_id": uuid.uuid4().hex,
             "envelope_id": envelope_id, "permit_id": permit["permit_id"],
             "intent_hash": envelope["core"]["intent_hash"],
-            "result": result, "at_ns": GovernedClock.wall_ns(),
+            "result": result, "at_ns": self.clock.now_ns(),
         })
         del self._delivered[envelope_id]
         return {"execution_evidence": evidence, "result": result}

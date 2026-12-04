@@ -71,6 +71,9 @@ CREATE TABLE IF NOT EXISTS ledger (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     permit_id TEXT NOT NULL, envelope_id TEXT NOT NULL, nonce TEXT NOT NULL,
     spent_at_ns INTEGER NOT NULL, prev_hash TEXT NOT NULL, record_hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS clock_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    high_water_mark_ns INTEGER NOT NULL);
 """
 
 ANCHOR_VERSION = 1
@@ -345,6 +348,31 @@ class ReplayStore:
         row = self.conn.execute(
             "SELECT record_hash FROM ledger ORDER BY seq DESC LIMIT 1").fetchone()
         return row[0] if row else "0" * 64
+
+    # -- clock discipline mark (G1) ------------------------------------
+    def get_clock_mark(self) -> int:
+        """The persisted high-water mark, or 0 if none was ever
+        written. The mark is freshness state, not spend state:
+        it is deliberately NOT covered by the anchor (see
+        ``pulpo.psat.clock`` for why a rolled-back mark cannot
+        re-validate a live permit)."""
+        row = self.conn.execute(
+            "SELECT high_water_mark_ns FROM clock_state WHERE id=1").fetchone()
+        return row[0] if row else 0
+
+    def set_clock_mark(self, mark_ns: int):
+        """Persist a high-water mark. Monotonic by construction:
+        a mark that is not ahead of the stored one is a no-op,
+        so no caller — and no clock step — can move the
+        persisted mark backward."""
+        if type(mark_ns) is not int or mark_ns < 0:
+            raise ValueError("clock mark must be a non-negative int")
+        self.conn.execute(
+            "INSERT INTO clock_state (id, high_water_mark_ns) VALUES (1, ?) "
+            "ON CONFLICT(id) DO UPDATE SET high_water_mark_ns=excluded.high_water_mark_ns "
+            "WHERE excluded.high_water_mark_ns > clock_state.high_water_mark_ns",
+            (mark_ns,))
+        self.conn.commit()
 
     # -- writes --------------------------------------------------------
     def spend(self, permit_id: str, envelope_id: str, nonce: str, spent_at_ns: int):
