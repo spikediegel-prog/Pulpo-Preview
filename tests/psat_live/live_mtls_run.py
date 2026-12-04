@@ -19,6 +19,14 @@ session end to end. Both ends verify against one fresh run CA
 key never leaves Dev; Beta holds only ca.crt + its own server
 cert/key + the client certificate (public, for the roster).
 
+The governed path, end to end: the origin builds the agent
+and ``take_over`` frames it (``pulpo.psat.handoff``); the
+frames travel over mTLS; the destination serves them through
+``gated_deliver_over_p3`` with a ``RouterGate`` built from
+the destination policy; only then does the destination
+deliver and the kernel execute. No ungated delivery runs
+here.
+
 Subcommands:
   origin-init --run-dir DIR
       Generate the origin key; write origin_key.json (0600, private)
@@ -71,9 +79,13 @@ from pulpo.psat.mtls import (
     fingerprint_of_pem_file, send_bundle_mtls,
     verify_peer_fingerprint,
 )
+from pulpo.psat.handoff import take_over
 from pulpo.psat.node import DestinationNode, OriginNode, Refusal
 from pulpo.psat.p3_transport import (
-    P3TransportError, deliver_over_p3, pack_bundle,
+    P3TransportError, pack_bundle,
+)
+from pulpo.psat.router import (
+    RouterGate, RouterRefusal, gated_deliver_over_p3,
 )
 from pulpo.p3.framing import encode_frame
 from pulpo.p3.tcp import TCPSettings
@@ -200,6 +212,12 @@ async def cmd_dest_run(args):
          f"permits={sorted(manifest['permits'])}")
     _log(f"manifest written: {args.run_dir}/dest_manifest.json")
 
+    # The governed path: every bundle passes the router gate
+    # (built from the destination policy) before delivery.
+    # An ungated deliver is a test-only path, never used here.
+    gate = RouterGate(policy)
+    _log(f"router gate built: pinned destination={gate.pinned_destination}")
+
     client_fp = fingerprint_of_pem_file(args.client_cert)
     server_ctx = build_server_context(ca_cert=args.ca, cert=args.cert,
                                       key=args.key)
@@ -219,8 +237,8 @@ async def cmd_dest_run(args):
         for attempt in range(1, args.attempts + 1):
             _log(f"attempt {attempt}/{args.attempts}: waiting for a bundle")
             try:
-                out = await deliver_over_p3(receiver, dest,
-                                            timeout=args.attempt_timeout)
+                out = await gated_deliver_over_p3(
+                    receiver, dest, gate, timeout=args.attempt_timeout)
                 env_id = out["envelope_id"]
                 executed = dest.execute(env_id)
                 rec = {"attempt": attempt, "outcome": "delivered+executed",
@@ -234,6 +252,12 @@ async def cmd_dest_run(args):
                      f"envelope={env_id[:12]}... "
                      f"artifact_bytes={rec['artifact_bytes']} "
                      f"tls={rec['tls_version']}")
+            except RouterRefusal as e:
+                rec = {"attempt": attempt,
+                       "outcome": f"refusal:router_{e.check}",
+                       "reason": str(e),
+                       "tls_version": receiver.last_peer_tls_version}
+                _log(f"attempt {attempt}: ROUTER DROP check={e.check}")
             except Refusal as e:
                 rec = {"attempt": attempt, "outcome": f"refusal:{e.check}",
                        "reason": str(e),
@@ -265,6 +289,8 @@ async def cmd_dest_run(args):
         "receiver_snapshot": receiver.snapshot(),
         "last_peer_tls_version": receiver.last_peer_tls_version,
         "roster_client_fp": client_fp,
+        "router_gate_counts": gate.counts,
+        "router_gate_evidence_ok": gate.evidence.verify(),
         "results": results,
     }
     _write_public(os.path.join(args.run_dir, "dest_summary.json"), summary)
@@ -304,6 +330,10 @@ async def cmd_origin_send(args):
     origin = OriginNode("node-a", origin_key)
 
     def wrap_for(name, **overrides):
+        # The application layer builds the agent; PSAT takes over
+        # with take_over, which puts it into a PSAT frame. The
+        # raw origin.wrap is never called directly on this path:
+        # an unframed agent cannot leave take_over.
         p = manifest["permits"][name]
         kw = {"artifact_bytes": artifact_bytes,
               "artifact_name": manifest["artifact_name"],
@@ -317,7 +347,10 @@ async def cmd_origin_send(args):
               "handler_id": manifest["handler_id"],
               "handler_version": manifest["handler_version"]}
         kw.update(overrides)
-        return origin.wrap(**kw)
+        out = take_over(origin, **kw)
+        _log(f"take_over {name}: handoff={out['receipt']['handoff_id'][:12]}... "
+             f"envelope={out['receipt']['envelope_id'][:12]}...")
+        return out["bundle"]
 
     ctx = build_client_context(ca_cert=args.ca, cert=args.cert,
                                key=args.key)

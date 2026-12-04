@@ -10,6 +10,7 @@ receipts receipt only, never a node, never executes). See
 """
 from pulpo.psat.artifact_store import ArtifactStore
 from pulpo.psat.buffer import ValidationBuffer
+from pulpo.psat.handoff import take_over
 from pulpo.psat.clock import ClockDiscipline
 from pulpo.psat.custody import (
     TRUST_CHANGE_SCHEMA, CustodyError, NodeKeyStore, TrustAnchor,
@@ -43,4 +44,5 @@ __all__ = [
     "propose_trust_change", "apply_trust_change", "revoke_key",
     "sign_change", "TRUST_CHANGE_SCHEMA",
     "RouterGate", "RouterRefusal", "gated_deliver_over_p3",
+    "take_over",
 ]
