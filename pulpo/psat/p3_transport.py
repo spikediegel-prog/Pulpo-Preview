@@ -61,7 +61,7 @@ from pulpo.p3.framing import (
 )
 from pulpo.p3.tcp import TCPReceiver, TCPSettings, send_frames
 from pulpo.psat.canonical import canonical_bytes
-from pulpo.psat.envelope import fragment_envelope
+from pulpo.psat.envelope import fragment_bytes, fragment_envelope
 
 __all__ = [
     "P3TransportError",
@@ -69,6 +69,7 @@ __all__ = [
     "pack_bundle",
     "unpack_frames",
     "send_bundle",
+    "read_bundle",
     "deliver_over_p3",
     "BoundedIngress",
     "Frame",
@@ -200,6 +201,33 @@ async def send_bundle(host: str, port: int, bundle: dict, *,
                          sequence_start=sequence_start,
                          max_payload=max_payload)
     await send_frames(host, port, frames, timeout=timeout)
+
+
+async def read_bundle(receiver: TCPReceiver, *,
+                    timeout: float = 5.0) -> tuple[list[dict], dict, bytes]:
+    """Read one bundle from a ``TCPReceiver`` without delivering it.
+
+    Returns ``(fragments, envelope, body_bytes)``: the PSAT
+    fragments rebuilt from the sealed body bytes, the envelope
+    dict exactly as packed, and the sealed body bytes
+    themselves (reassembled from the fragments, in order).
+    Nothing is validated here beyond the P3 carriage —
+    fragment, seal and permit checks belong to the caller
+    (the destination's ``deliver`` or the relay's ``forward``).
+
+    A transport failure raises ``P3TransportError`` and the
+    receiver handoff is drained, exactly as ``deliver_over_p3``
+    does, so a stale partial bundle cannot poison the next
+    read. This is the relay's read half: a courier reads,
+    verifies, and forwards; it never delivers.
+    """
+    try:
+        fragments, envelope = await _read_bundle(receiver, timeout)
+    except P3TransportError:
+        _drain_handoff(receiver)
+        raise
+    body_bytes = b"".join(fragment_bytes(f) for f in fragments)
+    return fragments, envelope, body_bytes
 
 
 async def deliver_over_p3(receiver: TCPReceiver, destination, *,

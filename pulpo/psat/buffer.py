@@ -113,6 +113,31 @@ class ValidationBuffer:
         self.bytes_held += len(data)
         return rec
 
+    def release(self, envelope_id: str) -> bool:
+        """Drop a finished record and free its bytes.
+
+        A courier (relay) releases an envelope once it has been
+        verified and forwarded: the courier keeps no per-envelope
+        state after the forward, so a completed record must not
+        occupy the buffer for the rest of the process lifetime.
+        Releasing live (incomplete) work is refused — callers
+        release only after a terminal verify/forward outcome —
+        so this never evicts work still in flight. Returns True
+        if a record was released. The destination does NOT call
+        this: its buffer keeps completed records for the life of
+        the process (a known product finding — the 5th distinct
+        envelope is refused buffer_full until restart), which is
+        not changed here.
+        """
+        rec = self.records.get(envelope_id)
+        if rec is None:
+            return False
+        if not rec.complete and not rec.tombstoned:
+            return False
+        self.bytes_held -= sum(len(c) for c in rec.chunks.values())
+        del self.records[envelope_id]
+        return True
+
     def tombstone(self, envelope_id: str, reason: str):
         rec = self.records.get(envelope_id)
         if rec:
