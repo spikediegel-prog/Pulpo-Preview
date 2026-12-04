@@ -25,6 +25,15 @@ not permission — moving data can never grant it.
   (see `docs/psat-p3-live-run-log-beta-2026-12-03.md`).
   Pushed and PR opened 2026-12-04 after the rebase onto
   merged PR #177; Mike merges himself.
+* mTLS (2026-12-04, commit `2102577`, local only): the named
+  gap is closed in-repo — `pulpo/psat/mtls.py`
+  (`MTLSTCPReceiver`, `mtls_send_frames`, `send_bundle_mtls`):
+  TLSv1.3 only, client certificate required, roster of
+  SHA-256 fingerprints only, no P3 or PSAT wire change. Live
+  Dev -> Beta run PASS 7/7 over the real transport, no proxy
+  (see `docs/psat-mtls-live-run-log-beta-2026-12-04.md`).
+  Tests: `tests/test_psat_mtls.py`, 15 tests (unit +
+  loopback, all five PoC negatives).
 
 ## What was ported, and where
 
@@ -157,12 +166,18 @@ seal, `_intent`, `_artifact_name`).
    inside a valid P3 frame, replay over P3, expired permit
    over P3, dropped bundle + retransmit, failed-bundle drain
    so the next delivery succeeds, P3 backpressure.
-5. **Boundary the evidence does not prove.** Loopback only.
-   No LAN run, no mTLS, no authentication/encryption on the
-   wire (P3 has none by design — header fields and the frame
-   digest are unauthenticated; the PSAT signature is the
-   only authentication, and it authenticates origin only).
-   Per-connection/handoff limits are not an OS-wide
+5. **Boundary the evidence does not prove.** Loopback only
+   for the mTLS negatives (wrong CA, wrong fingerprint,
+   expired cert, no client cert, tampered cert — all
+   loopback-tested in `tests/test_psat_mtls.py`; not re-proven
+   live). The live LAN run proves the happy-path mTLS
+   transport (TLSv1.3 every attempt, fingerprint roster both
+   ways — see `docs/psat-mtls-live-run-log-beta-2026-12-04.md`),
+   but no authentication/encryption claim beyond that run:
+   P3 itself still has none by design (header fields and the
+   frame digest are unauthenticated; the PSAT signature is
+   the only authentication, and it authenticates origin
+   only). Per-connection/handoff limits are not an OS-wide
    memory/socket resource proof. One stream carries one
    bundle at a time; interleaved bundles on one stream are
    refused, not multiplexed. No deployment/permission
@@ -291,4 +306,7 @@ applied on this branch, no other behaviour changed:
 * Upstream benchmarks, examples, and the SENTRY integration
   test were not ported (see "Probe vs repo differences").
 * No LAN behaviour, latency, or throughput measurement; no
-  mTLS; no deployment isolation proof.
+  deployment isolation proof. mTLS is now in-repo and live-run
+  (see the note in "Source" and
+  `docs/psat-mtls-live-run-log-beta-2026-12-04.md`); the mTLS
+  negatives remain loopback-tested only.

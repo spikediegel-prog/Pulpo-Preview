@@ -1,0 +1,112 @@
+{
+  "receipts": 2,
+  "replay_spent": {
+    "happy": true,
+    "tamper": false,
+    "drop": true,
+    "spare": false,
+    "expired": false
+  },
+  "kernel_audit_ok": true,
+  "evidence_ok": true,
+  "receiver_snapshot": {
+    "received": 22,
+    "invalid": 1,
+    "truncated": 0,
+    "timed_out": 0,
+    "capacity_rejected": 0,
+    "connections_rejected": 0,
+    "io_errors": 0,
+    "internal_faults": 0,
+    "discarded_on_close": 0,
+    "tls_fingerprint_rejected": 0,
+    "pending_frames": 0,
+    "retained_payload_bytes": 0,
+    "active_connections": 0,
+    "closed": true
+  },
+  "last_peer_tls_version": "TLSv1.3",
+  "roster_client_fp": "43e7cc65bd5ec4810a630b1ea535374f65c3fb319b7752ce591708bf2f519674",
+  "results": [
+    {
+      "attempt": 1,
+      "outcome": "delivered+executed",
+      "envelope_id": "541eb4f632c24ff1b808029a5caaa084",
+      "receipt": "RECEIPT",
+      "executed": true,
+      "artifact_bytes": 211,
+      "tls_version": "TLSv1.3"
+    },
+    {
+      "attempt": 2,
+      "outcome": "refusal:replay",
+      "reason": "replay: permit already spent or nonce already used",
+      "tls_version": "TLSv1.3"
+    },
+    {
+      "attempt": 3,
+      "outcome": "refusal:hash",
+      "reason": "hash: SHA-256 mismatch: computed 68dbe3b76bd4fb33..., sealed 0000000000000000...",
+      "tls_version": "TLSv1.3"
+    },
+    {
+      "attempt": 4,
+      "outcome": "refusal:permit_expired",
+      "reason": "permit_expired: permit expired",
+      "tls_version": "TLSv1.3"
+    },
+    {
+      "attempt": 5,
+      "outcome": "transport_error",
+      "reason": "bundle incomplete: TimeoutError: ",
+      "snapshot": {
+        "received": 4,
+        "invalid": 1,
+        "truncated": 0,
+        "timed_out": 0,
+        "capacity_rejected": 0,
+        "connections_rejected": 0,
+        "io_errors": 0,
+        "internal_faults": 0,
+        "discarded_on_close": 0,
+        "tls_fingerprint_rejected": 0,
+        "pending_frames": 0,
+        "retained_payload_bytes": 0,
+        "active_connections": 0,
+        "closed": false
+      },
+      "tls_version": "TLSv1.3"
+    },
+    {
+      "attempt": 6,
+      "outcome": "transport_error",
+      "reason": "bundle incomplete: TimeoutError: ",
+      "snapshot": {
+        "received": 10,
+        "invalid": 1,
+        "truncated": 0,
+        "timed_out": 0,
+        "capacity_rejected": 0,
+        "connections_rejected": 0,
+        "io_errors": 0,
+        "internal_faults": 0,
+        "discarded_on_close": 0,
+        "tls_fingerprint_rejected": 0,
+        "pending_frames": 0,
+        "retained_payload_bytes": 0,
+        "active_connections": 0,
+        "closed": false
+      },
+      "tls_version": "TLSv1.3"
+    },
+    {
+      "attempt": 7,
+      "outcome": "delivered+executed",
+      "envelope_id": "66e33dc529444ae7a715f0a12da00bfc",
+      "receipt": "RECEIPT",
+      "executed": true,
+      "artifact_bytes": 211,
+      "tls_version": "TLSv1.3"
+    }
+  ]
+}
