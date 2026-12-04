@@ -93,7 +93,12 @@ def make_world(base_dir: str, *, wall_clock=None):
         destination_node_id="node-b",
         kernel=kernel,
         pinned_intents=pinned_handler_table(
-            ARTIFACT_NAME, sha256_hex(artifact_bytes), INTENT, KERNEL_INTENT))
+            ARTIFACT_NAME, sha256_hex(artifact_bytes), INTENT, KERNEL_INTENT),
+        # Q3 custody: the pinned publics live in the policy.
+        # The node seeds from the same roster at construction
+        # and the two must agree; the roster dict itself is
+        # never the source of truth after setup.
+        pinned_keys=dict(roster))
     dest = DestinationNode("node-b", dest_key, roster, replay, store,
                            runtime_state=dict(STATE), drift=DriftMonitor(),
                            policy=policy, kernel=kernel, clock=clock)

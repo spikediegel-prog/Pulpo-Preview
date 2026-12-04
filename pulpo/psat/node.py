@@ -37,6 +37,7 @@ envelope_id, failed check and hashes), and executes nothing.
 """
 import time
 import uuid
+from types import MappingProxyType
 
 from pulpo.psat import flags
 from pulpo.psat.artifact_store import ArtifactStore
@@ -177,7 +178,6 @@ class DestinationNode:
                  clock: ClockDiscipline | None = None):
         self.node_id = node_id
         self.key = key
-        self.roster = roster  # node_id -> (public_hex, fingerprint)
         self.replay = replay_store
         self.artifacts = artifact_store
         self.runtime_state = runtime_state
@@ -208,9 +208,28 @@ class DestinationNode:
             raise TypeError(
                 "DestinationNode kernel must be the policy kernel "
                 "(policy.kernel is not kernel)")
+        # Q3 custody: seed initial trust at setup from the passed
+        # roster when the policy holds no pinned keys yet; if the
+        # policy already pins keys, the roster must agree exactly.
+        # After setup the roster is read-only (see the `roster`
+        # property): trust changes go through pulpo.psat.custody.
+        self.policy.seed_pinned_keys(roster)
         self.evidence = EvidenceLog()
         self.receipts: list[dict] = []
         self._delivered: dict[str, dict] = {}  # envelope_id -> verified bundle
+
+    @property
+    def roster(self):
+        """Read-only view of the policy's pinned keys.
+
+        The single source of truth is
+        ``DestinationPolicy.pinned_keys``; this view is a
+        mapping proxy, so a roster edit raises TypeError
+        instead of silently forking trust. Initial trust is
+        seeded at setup (see ``__init__``); every later
+        change is a custody ceremony in ``pulpo.psat.custody``.
+        """
+        return MappingProxyType(self.policy.pinned_keys)
 
     # -- refusal -------------------------------------------------------
     def _refuse(self, check: str, reason: str, envelope_id: str = "", payload_hash: str = "") -> Refusal:
@@ -412,7 +431,21 @@ class DestinationNode:
             missing = [i for i, ok in enumerate(record.bitmap) if not ok]
             raise self._refuse("fragment_missing", f"fragments missing: {missing}", env_id)
         body_bytes = record.reassemble()
-        # 2. Transit seal first, in check order CRC, then hash, then
+        # 2. A revoked key is refused by name before the seal is
+        #    verified: the pin is already gone from the roster, so
+        #    without this the refusal would read "roster" and hide
+        #    that the key was trusted and then revoked. The claimed
+        #    fingerprint is untrusted here — it only selects the
+        #    tombstone; the seal still verifies below. (Policy
+        #    checks — store integrity at step 0, key revocation
+        #    here — run before the wire seal checks; the wire
+        #    check order CRC, hash, signature is unchanged.)
+        if envelope["transit"].get("signer_fingerprint") in \
+                self.policy.revoked_key_fingerprints:
+            raise self._refuse(
+                "key_revoked", "signer key revoked locally", env_id,
+                sha256_hex(body_bytes))
+        # Transit seal first, in check order CRC, then hash, then
         #    signature — so the v2 attacker table holds exactly:
         #    edit payload, leave CRC -> CRC fails; recompute CRC ->
         #    hash fails; recompute CRC+hash -> signature fails.
@@ -525,6 +558,14 @@ class DestinationNode:
             raise self._refuse("replay_store_unproven",
                                f"replay store integrity unproven: {self.replay.unproven_reason}",
                                envelope_id)
+        # A key revoked between deliver and execute refuses here
+        # too: the envelope was sealed while the key was trusted,
+        # but trust has since been removed, and execution must
+        # not proceed on revoked trust.
+        if envelope["transit"].get("signer_fingerprint") in \
+                self.policy.revoked_key_fingerprints:
+            raise self._refuse(
+                "key_revoked", "signer key revoked locally", envelope_id)
         # Kernel second check: re-run the destination-local
         # authorization fresh (catches revocation / expiry between
         # deliver and execute) and re-verify the recomputed intent.

@@ -11,6 +11,10 @@ receipts receipt only, never a node, never executes). See
 from pulpo.psat.artifact_store import ArtifactStore
 from pulpo.psat.buffer import ValidationBuffer
 from pulpo.psat.clock import ClockDiscipline
+from pulpo.psat.custody import (
+    TRUST_CHANGE_SCHEMA, CustodyError, NodeKeyStore, TrustAnchor,
+    apply_trust_change, propose_trust_change, revoke_key, sign_change,
+)
 from pulpo.psat.drift import DriftMonitor, GovernedClock
 from pulpo.psat.envelope import EnvelopeError, make_intent
 from pulpo.psat.keys import NodeKey
@@ -32,4 +36,7 @@ __all__ = [
     "recompute_intent", "pinned_handler_table",
     "HANDLER_ID", "HANDLER_VERSION", "KERNEL_COMMIT",
     "RelayNode", "relay_once", "verify_courier_receipt",
+    "NodeKeyStore", "TrustAnchor", "CustodyError",
+    "propose_trust_change", "apply_trust_change", "revoke_key",
+    "sign_change", "TRUST_CHANGE_SCHEMA",
 ]
