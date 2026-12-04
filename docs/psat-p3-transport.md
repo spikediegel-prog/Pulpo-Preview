@@ -9,13 +9,22 @@ not permission — moving data can never grant it.
   `06f07e9002489ee544d07399ba2f2d83955cc26a` ("P3 is how Pulpo
   moves data between its own parts. It's plumbing, not permission
   — moving data can never grant it.").
-* Base: Preview `origin/main` `83fc1fb` (PR #176 merge).
-* PSAT code: cherry-picked from `psat/first-real-direct-path`
-  (`06804c1`, `e4ee41a`, `c545f1c`; new hashes `6e6232e`,
-  `22942ed`, `fcf84b6` — content identical). PSAT wire v1.1
-  unchanged; no change to the kernel integration.
-* Branch: `psat/p3-transport`, local only. No push, no PR, no
-  deploy, no live run in this step.
+* Base: Preview `origin/main` `ae54e6d` (PR #177 merge, PSAT first
+  real path). Rebased 2026-12-04: the three PSAT cherry-pick
+  commits dropped as already applied in main; the P3 commits
+  (`a8612c0`, `92366bd`, `61b45ce`) rebased cleanly with no
+  conflicts, tree byte-identical to the pre-rebase branch.
+  `KERNEL_COMMIT` (`83fc1fbb`, in `pulpo/psat/policy.py`) was
+  NOT re-pinned: it pins the `GovernanceKernel` code, and
+  `pulpo/kernel.py` is byte-identical between `83fc1fb` and
+  `ae54e6d` (the merge only adds PSAT files plus an empty
+  trigger commit), so the pinned handler is unchanged.
+* PSAT code: now in main via merged PR #177 (merge commit
+  `ae54e6d`); this branch adds only the P3 port and wiring.
+* Branch: `psat/p3-transport`. Live Dev -> Beta run PASS 7/7
+  (see `docs/psat-p3-live-run-log-beta-2026-12-03.md`).
+  Pushed and PR opened 2026-12-04 after the rebase onto
+  merged PR #177; Mike merges himself.
 
 ## What was ported, and where
 
