@@ -1,10 +1,13 @@
 # PSAT integration to Preview — the full governed path
 
-Branch `psat/p3-transport`, local only (Mike: "No, leave it local",
-2026-12-04 10:48 MST; nothing pushed, no PR, no merge). Base:
+Branch `psat/p3-transport`, pushed 2026-12-04 to
+`spikediegel-prog/Pulpo-Preview-Private` (Mike: "lets fix both
+problems and push", 2026-12-04 15:32 MST — this supersedes "No,
+leave it local", 2026-12-04 10:48 MST). No PR, no merge. Base:
 Preview `origin/main` `ae54e6d` (PR #177 merged — PSAT first real
 path is in main; this branch adds the P3 port, the transport
-pieces, and the wiring below).
+pieces, and the wiring below). The pushed head SHA is recorded
+in the push report; Iron records the pinned SHA at intake.
 
 ## Where this goes (Mike, 2026-12-04 13:11 MST)
 
@@ -16,11 +19,11 @@ pull the diff off of to put it into the production model of Pulpo:
 to canonical Pulpo1.0.** Nothing here goes straight into the
 production model; Austin takes the diff, reviews it, and applies
 it to Pulpo 1.0 himself. That is the only route in. The repo
-README stating this is drafted at
-`~/workspace/pulpo-preview-private-README.md` (outside this
-branch — it is not part of the public Preview tree) and goes at
-the private repo's root when it is pushed, only when Mike says so.
-Nothing has been pushed yet.
+README at the private repo's root is the draft that was at
+`~/workspace/pulpo-preview-private-README.md`, with only its
+DRAFT-status header removed (it said "not yet pushed", which
+stopped being true at push time); all substantive content is
+identical to the draft Iron read.
 
 ## The path, in order
 
@@ -88,8 +91,10 @@ or moved.
   `refusal:router_<check>` and gate counts in the summary.
 * `take_over` is exported from `pulpo.psat`.
 * The CI `psat` job (`.github/workflows/ci.yml`) now runs all
-  ten PSAT test modules (it ran two before the boundary work,
-  nine after it); the integration module was added here.
+  eleven PSAT test modules (it ran two before the boundary work,
+  nine after it, ten after the integration module was added);
+  the buffer-lifetime module was added here, closing the gap
+  found by Iron's F3 (see the group→file map below).
 * `tests/test_psat_integration.py` (4 tests) proves the wired
   path in-process over loopback: take-over → mTLS → gate →
   kernel, plus a gate drop (misaddressed, spends nothing), a
@@ -100,12 +105,37 @@ or moved.
 ## Evidence (tests, local)
 
 Python 3.12.3 / pytest 9.2.0, from the repo root, and the CI
-path (`python -W error -m unittest`, all ten PSAT modules):
+path (`python -W error -m unittest`, all eleven PSAT modules):
 
 * PSAT suite: 146 tests, all passing (22 direct-path, 12 over-P3,
   15 mTLS, 15 relay, 6 crash-window, 8 clock, 31 custody,
   16 router, 11 handoff, 4 integration, 6 buffer-lifetime).
-* P3 suite: 14 tests, all passing. PSAT + P3: 160.
+* Group→file map (Iron F3 — verified 2026-12-04 by
+  `pytest --collect-only`, counts per file, not from memory):
+  the eleven groups map 1:1 to eleven test files; no two
+  groups share a file. The record previously said the CI `psat`
+  job ran "all ten" modules — that was wrong: there are eleven
+  PSAT test modules, and the CI job ran only ten of them,
+  omitting `test_psat_buffer_lifetime`. The CI job now runs
+  all eleven (buffer-lifetime added 2026-12-04).
+
+  | Group | File | Tests |
+  |---|---|---:|
+  | direct-path | `tests/test_psat_direct_path.py` | 22 |
+  | over-P3 | `tests/test_psat_over_p3.py` | 12 |
+  | mTLS | `tests/test_psat_mtls.py` | 15 |
+  | relay | `tests/test_psat_relay.py` | 15 |
+  | crash-window | `tests/test_psat_crash_window.py` | 6 |
+  | clock | `tests/test_psat_clock.py` | 8 |
+  | custody | `tests/test_psat_custody.py` | 31 |
+  | router | `tests/test_psat_router.py` | 16 |
+  | handoff | `tests/test_psat_handoff.py` | 11 |
+  | integration | `tests/test_psat_integration.py` | 4 |
+  | buffer-lifetime | `tests/test_psat_buffer_lifetime.py` | 6 |
+  | **PSAT total** | | **146** |
+
+* P3 suite: 14 tests, all passing (`tests/test_p3.py`, 14).
+  PSAT + P3: 160.
 * With kernel (12) + service-boundary (16): 188 passed.
 * ValidationBuffer cap fix (2026-12-04): the latency run found a
   destination capped at 4 distinct envelopes in its lifetime.
@@ -167,10 +197,12 @@ The integration is proven live, not just in tests.
   tombstone-retention bound; whether `take_over` becomes the
   *only* sealing entry (a caller can still call `OriginNode.wrap`
   directly today — the function guarantees only its own outputs);
-  PSAT repo push go-ahead + import rewrite + P3/kernel decisions;
-  push of this branch to the private repo
-  (`spikediegel-prog/Pulpo-Preview-Private`) — nothing pushed
-  yet; push only when Mike says so.
+  PSAT repo push go-ahead + import rewrite + P3/kernel decisions.
+  Push of this branch to the private repo
+  (`spikediegel-prog/Pulpo-Preview-Private`) is DONE (2026-12-04,
+  Mike: "lets fix both problems and push"); Iron's read access
+  to the private repo is still an open step for Mike/Austin
+  (Iron could not resolve the repo under his credentials).
 * **Scope B (inter-site):** blocked — Dev and Beta share one
   LAN; no genuine second site exists. Tailscale was assessed and
   rejected (LAN-in-a-tunnel, not inter-site). Needs a real second
@@ -190,10 +222,28 @@ The integration is proven live, not just in tests.
 
 ## Claim classification
 
-**Verified:** the wired path in tests (integration suite, 4/4);
+**Correction (2026-12-04, Iron F1):** the previous version of
+this block contradicted the body of this document. The body
+reported the full-path live run as PASS 7/7, 2026-12-04
+13:14:20–13:16:00 MST, with four named artifacts, and concluded
+"the integration is proven live" — while this block said the
+full-path live run was "pending at the time of writing" and
+graded the wired path "Verified … per their own suites and
+live logs". Both cannot be current. The run DID happen (see
+"Live run" above); the block was stale. It is corrected below.
+Nothing in this record is graded "Verified" by its author:
+only the builder has checked this tree so far, and under
+canonical `AGENTS.md` the independent checker's grades are
+the checker's to give. Iron re-grades every claim in his
+review; this block states only what the builder can state.
+
+**Recorded:** the wired path in tests (integration suite, 4/4);
 the take-over function (11 tests); mTLS, relay, gate, custody,
-clock, crash-window behavior per their own suites and live logs.
-**Recorded:** the live-run results cited above (prior runs) —
-the full-path live run is pending at the time of writing.
+clock, crash-window behavior per their own suites; the live-run
+results cited above, including the full-path Dev → Beta run
+PASS 7/7, 2026-12-04 13:14:20–13:16:00 MST, with its four
+artifacts (log, summary JSON, serve JSONL, origin-send JSON).
+**Verified:** nothing in this record — no claim here has been
+independently checked yet.
 **Unknown:** interop with the lost October 8 P3 implementation;
 Scope B behavior; third-party reproduction.

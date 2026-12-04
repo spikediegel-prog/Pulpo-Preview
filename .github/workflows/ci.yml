@@ -88,9 +88,9 @@ jobs:
           python -m pip install --upgrade 'pip==26.2.2'
           python -m pip install '.[authority]'
       - name: Run PSAT tests
-        run: python -W error -m unittest tests.test_psat_direct_path tests.test_psat_over_p3 tests.test_psat_mtls tests.test_psat_relay tests.test_psat_router tests.test_psat_clock tests.test_psat_custody tests.test_psat_crash_window tests.test_psat_handoff tests.test_psat_integration -v
+        run: python -W error -m unittest tests.test_psat_direct_path tests.test_psat_over_p3 tests.test_psat_mtls tests.test_psat_relay tests.test_psat_router tests.test_psat_clock tests.test_psat_custody tests.test_psat_crash_window tests.test_psat_handoff tests.test_psat_integration tests.test_psat_buffer_lifetime -v
       - name: Compile PSAT sources
-        run: python -m compileall -q pulpo/psat tests/test_psat_direct_path.py tests/test_psat_over_p3.py tests/test_psat_mtls.py tests/test_psat_relay.py tests/test_psat_router.py tests/test_psat_clock.py tests/test_psat_custody.py tests/test_psat_crash_window.py tests/test_psat_handoff.py tests/test_psat_integration.py
+        run: python -m compileall -q pulpo/psat tests/test_psat_direct_path.py tests/test_psat_over_p3.py tests/test_psat_mtls.py tests/test_psat_relay.py tests/test_psat_router.py tests/test_psat_clock.py tests/test_psat_custody.py tests/test_psat_crash_window.py tests/test_psat_handoff.py tests/test_psat_integration.py tests/test_psat_buffer_lifetime.py
 
   authority-service:
     runs-on: ubuntu-latest
