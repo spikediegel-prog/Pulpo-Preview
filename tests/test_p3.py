@@ -93,6 +93,50 @@ class ParserSecurityTests(unittest.TestCase):
         with self.assertRaises(FrameError):
             Frame(1, 1, b'x' * (MAX_PAYLOAD + 1))
 
+    def test_batching_fixed_holds_small_burst_until_max_wait(self):
+        # Decision record docs/psat-batching-decision-2026-12-04.md:
+        # a PSAT bundle is a burst of 1-6 frames, far below the default
+        # batch_size of 16, so 'fixed' mode holds every bundle for the
+        # full max_wait (20 ms) before releasing it. Pinned on the fake
+        # clock: no wall-time flakiness.
+        for n_frames in (1, 6):
+            handoff = BatchHandoff(BatchSettings(mode='fixed'))
+            for i in range(n_frames):
+                handoff.offer(Frame(1, i, b'y' * 64), now_ns=0)
+            self.assertIsNone(handoff.drain_if_due(
+                now_ns=19_999_999, downstream_ready=True))
+            batch = handoff.drain_if_due(
+                now_ns=20_000_000, downstream_ready=True)
+            self.assertEqual('max_wait', batch.reason)
+            self.assertEqual(n_frames, len(batch.frames))
+            self.assertEqual(0, handoff.close())
+
+    def test_batching_idle_releases_burst_after_idle_gap(self):
+        # Same decision record: 'idle' mode releases a burst only
+        # idle_gap (2 ms) after its last frame arrives.
+        handoff = BatchHandoff(BatchSettings(mode='idle'))
+        for i in range(6):
+            handoff.offer(Frame(1, i, b'y' * 64), now_ns=0)
+        self.assertIsNone(handoff.drain_if_due(
+            now_ns=1_999_999, downstream_ready=True))
+        batch = handoff.drain_if_due(
+            now_ns=2_000_000, downstream_ready=True)
+        self.assertEqual('idle', batch.reason)
+        self.assertEqual(6, len(batch.frames))
+        self.assertEqual(0, handoff.close())
+
+    def test_batching_default_budget_rejects_second_large_frame(self):
+        # Decision record: BatchHandoff's default max_bytes (65536)
+        # cannot hold one PSAT bundle whose container exceeds 64 KiB
+        # (a 65536-byte body packs to an ~87523-byte container in two
+        # frames); the second offer raises BackpressureError.
+        handoff = BatchHandoff(BatchSettings())
+        handoff.offer(Frame(1, 0, b'y' * 65536), now_ns=0)
+        with self.assertRaises(BackpressureError):
+            handoff.offer(Frame(1, 1, b'y' * 21987), now_ns=0)
+        self.assertEqual(65536, handoff.snapshot()['retained_payload_bytes'])
+        self.assertEqual(1, handoff.close())
+
     def test_batching_idle_and_size_drain(self):
         handoff = BatchHandoff(BatchSettings(
             mode='idle', batch_size=2, max_frames=4, max_bytes=1024,
