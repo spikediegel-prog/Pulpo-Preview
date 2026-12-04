@@ -192,6 +192,14 @@ class DestinationNode:
             # simulated kernel is not an acceptable substitute here.
             raise TypeError("DestinationNode requires a GovernanceKernel (wire v1.1, Preview)")
         self.kernel = kernel
+        if policy.kernel is not kernel:
+            # Review F6: the node and its policy must hold the SAME
+            # kernel object — tokens are minted on policy.kernel
+            # and consumed on node.kernel. A mismatch is a silent
+            # misconfiguration; refuse it at construction, fail-closed.
+            raise TypeError(
+                "DestinationNode kernel must be the policy kernel "
+                "(policy.kernel is not kernel)")
         self.evidence = EvidenceLog()
         self.receipts: list[dict] = []
         self._delivered: dict[str, dict] = {}  # envelope_id -> verified bundle
@@ -546,7 +554,20 @@ class DestinationNode:
         # Spend the PSAT replay record atomically, then execute
         # (simulated effect — the artifact is data, not arbitrary
         # code; see docs/psat-first-real-path.md).
-        self.replay.spend(permit["permit_id"], envelope_id, routing["nonce"], GovernedClock.wall_ns())
+        # Review F4: if the replay spend fails AFTER the kernel
+        # token was consumed, the kernel permit is already burned
+        # and nothing executes — fail-closed either way. Name the
+        # failure as a refusal record instead of letting a raw
+        # exception propagate; the evidence is about what happened,
+        # not about authority.
+        try:
+            self.replay.spend(permit["permit_id"], envelope_id, routing["nonce"], GovernedClock.wall_ns())
+        except Exception as e:
+            raise self._refuse(
+                "replay_spend_failed",
+                "kernel permit consumed but PSAT replay spend failed "
+                f"({type(e).__name__}: {e}); nothing executed",
+                envelope_id)
         result = {"executed": True, "action": permit["scope"]["action"],
                   "resource": permit["scope"]["resource"],
                   "artifact_bytes": len(artifact)}

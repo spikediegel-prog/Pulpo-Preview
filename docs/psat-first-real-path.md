@@ -6,11 +6,11 @@ the diff into Pulpo 1.0 later.
 
 ## Base and pin
 
-- Base Preview commit: `632333862ab521bf705216ee68aebc269a361761`
-  (origin/main, merge of PR #175). No fetch was done while building,
-  so origin/main may be behind live GitHub main; the base is the
-  last fetched main on this machine. Local `main` was stale
-  (`4e0b768`) and was not used.
+- Base Preview commit: `83fc1fbb3efdaf75818fe4f51e9f7d6ea84517cd`
+  (origin/main, merge of PR #176). The branch was first built on
+  `6323338` (PR #175 merge) and rebased onto live main on
+  2026-12-03 with no conflicts; the pin was re-pinned to the new
+  base at the same time (review change 1).
 - Pinned handler: `pulpo.kernel.GovernanceKernel`
   (`pulpo/kernel.py`), version `1`, pinned at the base commit above.
   Recorded in code as `pulpo.psat.policy.KERNEL_COMMIT`. The PoC's
@@ -91,10 +91,38 @@ table at the destination, never trusted from the wire.
   stores and cannot be atomic: a crash between
   `GovernanceKernel.consume` and `ReplayStore.spend` leaves the
   kernel permit spent with no PSAT execution record (fail-closed
-  direction: the permit is burned, nothing executes). Recorded as
-  a gap, not fixed here.
+  direction: the permit is burned, nothing executes). Since the
+  review, a replay-spend failure after a successful consume is
+  recorded as a named `replay_spend_failed` refusal instead of a
+  raw exception — the window itself cannot be closed without a
+  shared transaction, which the two stores do not have.
 - No cold reproduction by a third party; no independent check of
   this Preview port (the v1.1 checks were of the PoC harness).
+
+## Independent review — changes applied (2026-12-03)
+
+Review `docs/psat-first-real-path-REVIEW.md` (verdict: APPROVE
+WITH CHANGES, minor). All four §4 items applied on this branch:
+
+1. **Rebase + re-pin:** rebased onto live origin/main
+   `83fc1fbb` (PR #176, GPU audit-verification wiring into
+   `pulpo/kernel.py`) with no conflicts; `KERNEL_COMMIT`
+   re-pinned to `83fc1fbb`. PR #176 only adds an optional
+   `gpu_audit_verifier` to the kernel constructor and a GPU
+   audit-verification path — `evaluate`/`consume` signatures
+   are unchanged.
+2. **Kernel/policy identity:** `DestinationNode.__init__`
+   refuses (`TypeError`) if `policy.kernel is not kernel`.
+3. **Pin enforced:** `DestinationPolicy` no longer takes
+   `handler_id` / `handler_version` / `kernel_commit`
+   overrides, and `issue_permit` takes none either — the
+   pinned constants are the only values a policy can hold.
+   The reviewer's probe (`evil.Handler` / `99` / `deadbeef`)
+   can no longer be constructed.
+4. **Named refusal for the crash window:** a `ReplayStore.spend`
+   failure after a successful `kernel.consume` raises a named
+   `replay_spend_failed` refusal (recorded in evidence)
+   instead of a raw exception. The window stays fail-closed.
 
 ## Authority, capability, and state — change record
 

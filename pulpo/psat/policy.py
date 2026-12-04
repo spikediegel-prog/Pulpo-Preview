@@ -58,12 +58,15 @@ from pulpo.psat.drift import GovernedClock
 
 # Pinned handler / kernel identity for the first real build.
 # The handler IS Preview's GovernanceKernel, pinned at the Preview
-# main commit this branch was built from. A handler-version change
-# or a kernel-commit change is a visible, refusing change, not a
-# silent one.
+# main commit this branch was built from. The pin is ENFORCED, not
+# documentary: DestinationPolicy takes no handler_id /
+# handler_version / kernel_commit overrides, and issue_permit
+# takes none either — a handler-version or kernel-commit change
+# is a code change to these constants, never a silent runtime
+# override. (Review F5, 2026-12-03.)
 HANDLER_ID = "pulpo.kernel.GovernanceKernel"
 HANDLER_VERSION = "1"
-KERNEL_COMMIT = "632333862ab521bf705216ee68aebc269a361761"
+KERNEL_COMMIT = "83fc1fbb3efdaf75818fe4f51e9f7d6ea84517cd"
 
 DEFAULT_PERMIT_TTL_NS = 60_000_000_000  # 60 s, as in wire v1.1
 
@@ -133,9 +136,6 @@ class DestinationPolicy:
 
     def __init__(self, *, destination_node_id: str,
                  kernel: GovernanceKernel,
-                 handler_id: str = HANDLER_ID,
-                 handler_version: str = HANDLER_VERSION,
-                 kernel_commit: str = KERNEL_COMMIT,
                  pinned_intents: dict):
         if kernel is None:
             raise TypeError(
@@ -143,9 +143,12 @@ class DestinationPolicy:
                 "a destination without a real kernel has no authority")
         self.destination_node_id = destination_node_id
         self.kernel = kernel
-        self.handler_id = handler_id
-        self.handler_version = handler_version
-        self.kernel_commit = kernel_commit
+        # Pin enforced (review F5): no constructor overrides for
+        # handler identity — the pinned constants above are the
+        # only values a policy can hold.
+        self.handler_id = HANDLER_ID
+        self.handler_version = HANDLER_VERSION
+        self.kernel_commit = KERNEL_COMMIT
         self.pinned_intents = dict(pinned_intents)
         self.permits: dict[str, dict] = {}
         self.revoked_ids: dict[str, str] = {}  # permit_id -> reason
@@ -154,9 +157,7 @@ class DestinationPolicy:
     # -- issuance (destination operator only) ------------------------
     def issue_permit(self, *, intent_hash: str, scope: dict,
                      ttl_ns: int = DEFAULT_PERMIT_TTL_NS,
-                     issued_at_ns: int | None = None,
-                     handler_id: str | None = None,
-                     handler_version: str | None = None) -> dict:
+                     issued_at_ns: int | None = None) -> dict:
         """Issue a destination-local permit for one pinned intent,
         and mint the real kernel permit for the same intent.
 
@@ -168,8 +169,10 @@ class DestinationPolicy:
         nothing is issued — a PSAT permit never exists without a
         live kernel permit behind it.
         """
-        handler_id = handler_id or self.handler_id
-        handler_version = handler_version or self.handler_version
+        # Pin enforced (review F5): issuance is only ever for the
+        # pinned handler identity — no caller-supplied override.
+        handler_id = self.handler_id
+        handler_version = self.handler_version
         match = None
         kernel_intent = None
         for (h_id, h_ver, _artifact, _code_hash), (wire_intent, k_intent) in self.pinned_intents.items():

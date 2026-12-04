@@ -41,7 +41,7 @@ class PsatDirectPathTests(unittest.TestCase):
         self.assertEqual("pulpo.kernel.GovernanceKernel", HANDLER_ID)
         self.assertEqual("1", HANDLER_VERSION)
         self.assertEqual(
-            "632333862ab521bf705216ee68aebc269a361761", KERNEL_COMMIT)
+            "83fc1fbb3efdaf75818fe4f51e9f7d6ea84517cd", KERNEL_COMMIT)
         self.assertIsInstance(self.world["kernel"], GovernanceKernel)
         self.assertIs(self.world["policy"].kernel, self.world["kernel"])
         self.assertIs(self.world["dest"].kernel, self.world["kernel"])
@@ -56,6 +56,57 @@ class PsatDirectPathTests(unittest.TestCase):
             DestinationNode("node-b", w["dest_key"], w["roster"],
                             w["replay"], w["store"], dict(STATE),
                             policy=None, kernel=w["kernel"])
+
+    # -- review changes (2026-12-03) -------------------------------------
+    def test_destination_kernel_must_be_policy_kernel(self):
+        # Review F6: node and policy must hold the SAME kernel
+        # object — a mismatch is refused at construction.
+        import secrets
+        from pulpo.kernel import Policy
+        w = self.world
+        other_kernel = GovernanceKernel(
+            Policy(frozenset({"record"}), 10,
+                   permit_ttl_ns=60_000_000_000),
+            secret=secrets.token_bytes(32))
+        with self.assertRaises(TypeError):
+            DestinationNode("node-b", w["dest_key"], w["roster"],
+                            w["replay"], w["store"], dict(STATE),
+                            policy=w["policy"], kernel=other_kernel)
+
+    def test_pin_cannot_be_overridden(self):
+        # Review F5: the pin is enforced — no handler/commit
+        # overrides exist on the policy or on issue_permit.
+        w = self.world
+        with self.assertRaises(TypeError):
+            DestinationPolicy(destination_node_id="node-b",
+                              kernel=w["kernel"],
+                              handler_id="evil.Handler",
+                              handler_version="99",
+                              kernel_commit="deadbeef",
+                              pinned_intents={})
+        with self.assertRaises(TypeError):
+            w["policy"].issue_permit(
+                intent_hash="0" * 64, scope=dict(SCOPE),
+                handler_id="evil.Handler")
+
+    def test_replay_spend_failure_is_named_refusal(self):
+        # Review F4: a replay-spend failure AFTER the kernel
+        # token was consumed is a named refusal, not a raw
+        # exception. The kernel permit is burned; nothing executes.
+        w = self.world
+        bundle = wrap_one(w)
+        w["channel"].transfer(bundle, w["dest"])
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("simulated store failure")
+        w["dest"].replay.spend = _boom
+        self.assert_refusal(
+            "replay_spend_failed", w["dest"].execute,
+            bundle["envelope"]["routing"]["envelope_id"])
+        # Kernel token was consumed (burned) by the attempt.
+        token, _intent = w["policy"].kernel_permit(
+            bundle["permit"]["permit_id"])
+        self.assertFalse(w["kernel"].consume(token, KERNEL_INTENT))
 
     # -- happy path ------------------------------------------------------
     def test_direct_path_deliver_and_execute_spends_once(self):
