@@ -6,7 +6,7 @@ Decision status: **Recorded — owner authorized, not deployed**
 
 Austin Irvan authorized the recommended independent-authority architecture for
 Pulpo. The machine-readable decision is
-[`docs/governance/authority-boundary-v1.json`](governance/authority-boundary-v1.json).
+[`docs/authority-boundary-v1.json`](authority-boundary-v1.json).
 This authorization selects the architecture; it is not credential enrollment,
 deployment evidence, or proof that the boundary is operating.
 
