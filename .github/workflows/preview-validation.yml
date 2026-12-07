@@ -19,7 +19,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Run zero-dependency tests
+      - name: Install cryptography (PSAT keys need it; repo pin)
+        run: python -m pip install 'cryptography==50.0.2'
+      - name: Run unit tests
         run: python -W error -m unittest discover -s tests -v
       - name: Compile sources
         run: python -m compileall -q pulpo tests

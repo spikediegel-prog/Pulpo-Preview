@@ -1,7 +1,7 @@
 import unittest, asyncio, hashlib, tracemalloc, time, json
-from pulpo_p3.framing import Frame, FrameDecoder, FrameError, HEADER, MAGIC, VERSION, MAX_PAYLOAD, encode_frame
-from pulpo_p3.flow import BoundedIngress, BackpressureError
-from pulpo_p3.tcp import TCPReceiver, TCPSettings
+from pulpo.p3.framing import Frame, FrameDecoder, FrameError, HEADER, MAGIC, VERSION, MAX_PAYLOAD, encode_frame
+from pulpo.p3.flow import BoundedIngress, BackpressureError
+from pulpo.p3.tcp import TCPReceiver, TCPSettings
 
 class ParserSecurityTests(unittest.TestCase):
     def test_oversized_header_rejected_without_payload_allocation(self):

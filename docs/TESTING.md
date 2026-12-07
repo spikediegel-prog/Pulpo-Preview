@@ -27,3 +27,7 @@ module needs it; the job is otherwise dependency-free):
 python -m pip install 'cryptography==50.0.2'
 python -W error -m unittest discover -s tests -v
 ```
+
+The `preview-validation` workflow's `unit-tests` job carries the same
+install for the same reason; it runs on `preview`-branch pushes and manual
+dispatch, not PRs.
