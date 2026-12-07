@@ -1979,6 +1979,22 @@ class GovernanceKernel:
             report["total_records"] = index + 1
             try:
                 body = {key: value for key, value in record.items() if key not in ("hash", "signature")}
+                # A hash-consistent record is not necessarily a
+                # well-formed one: the digest covers the body as
+                # given, so a non-dict payload, a non-string event,
+                # a non-integer timestamp, or a non-SHA-256 link or
+                # hash would recompute consistently and pass. The
+                # chain's record shape is part of what verification
+                # proves.
+                if (
+                    type(body.get("event")) is not str
+                    or not isinstance(body.get("payload"), dict)
+                    or type(body.get("timestamp_ns")) is not int
+                    or not _is_sha256(body.get("previous_hash"))
+                    or not _is_sha256(record.get("hash"))
+                ):
+                    report.update({"ok": False, "reason": "audit_record_malformed", "failed_record": index})
+                    return report
                 if body["previous_hash"] != previous:
                     report.update({"ok": False, "reason": "audit_previous_hash_mismatch", "failed_record": index})
                     return report

@@ -114,6 +114,16 @@ class KernelGpuWiringTests(unittest.TestCase):
         self.assertFalse(kernel.verify_audit())
         self.assertEqual(1, len(verifier.calls))
 
+    def test_malformed_record_shape_refused_via_gpu(self):
+        # A hash-consistent record whose payload is not a dict
+        # recomputes consistently, so the GPU path used to accept it.
+        # The record shape is part of what verification proves.
+        state = _chain_state(3)
+        verifier = _ReferenceGpuVerifier()
+        kernel = _kernel(state, gpu_audit_verifier=verifier)
+        state.append("probe", ["not", "a", "dict"], 1_000_003)
+        self.assertFalse(kernel.verify_audit())
+
     def test_tampered_payload_rejected_via_gpu(self):
         state = _chain_state(3)
         verifier = _ReferenceGpuVerifier()

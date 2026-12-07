@@ -137,6 +137,17 @@ class AuditVerificationEngine:
             if not audit_row_has_valid_types(row):
                 return False
             event, payload_json, previous_hash, timestamp_ns, stored_hash = row
+            # The digest covers the payload JSON as given, so a
+            # hash-consistent row whose payload is not a dict (or
+            # whose payload JSON does not decode at all) would pass
+            # on hash math alone. Decode and check the shape before
+            # any digest is trusted or dispatched to a worker.
+            try:
+                payload = json.loads(payload_json)
+            except (TypeError, ValueError):
+                return False
+            if not isinstance(payload, dict):
+                return False
             if previous_hash != previous:
                 return False
             if not isinstance(stored_hash, str) or len(stored_hash) != 64:
