@@ -9,3 +9,8 @@ build/
 perf-results/
 pulpo_ed25519.key
 custody-service/tests/conftest.py.bak
+
+# Log output is evidence, not source: keep it in an evidence archive, not git.
+# (2026-12-06: 104 tracked docs/*.log files moved to
+# goals/pulpo-ai-governance-layer/files/pulpo-preview-log-archive-2026-12-06/)
+docs/**/*.log
