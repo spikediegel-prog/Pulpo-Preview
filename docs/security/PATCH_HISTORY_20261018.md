@@ -1,5 +1,7 @@
 # Security patch history: external authority boundaries, 2026-10-18
 
+> **Note:** this is the October 2026 note on external authority boundaries — older and narrower, not the ledger. The current record is the December Pulpo Patch Ledger: [pulpo-security-history-2026-12-06.md](../pulpo-security-history-2026-12-06.md).
+
 ## Change and classification
 
 **Verified:** two synthetic regression characterizations make external-control
