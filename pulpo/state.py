@@ -572,6 +572,13 @@ class InMemoryKernelState:
                 # the post-lock sample instead of the pre-lock one. A None
                 # expiry ("no expiry") is preserved unchanged.
                 expires_at_ns = timestamp_ns + (expires_at_ns - previous_ns)
+            # A permit string is issued once: re-issuing it must not
+            # silently rewrite the permit's terms (expiry, policy,
+            # intent). SQLite refuses via its PRIMARY KEY; refuse here
+            # with the same domain error, before any mutation, so a
+            # refused re-issue leaves state byte-identical.
+            if permit in self._issued:
+                raise ValueError("permit already issued")
             if approval is not None:
                 replay = self.approval_replay_reason(approval.approval_id, approval.nonce)
                 if replay: return replay
@@ -1258,6 +1265,16 @@ class SQLiteKernelState:
                 # the post-lock sample instead of the pre-lock one. A None
                 # expiry ("no expiry") is preserved unchanged.
                 expires_at_ns = timestamp_ns + (expires_at_ns - previous_ns)
+            # A permit string is issued once: re-issuing it must not
+            # silently rewrite the permit's terms. The PRIMARY KEY is
+            # the backstop; check first, under the same BEGIN IMMEDIATE
+            # lock, so the refusal is the domain error on both
+            # backends and a refused re-issue leaves state unchanged
+            # (including an unrecorded approval).
+            if self._connection.execute(
+                "SELECT 1 FROM permits WHERE permit = ?", (permit,)
+            ).fetchone():
+                raise ValueError("permit already issued")
             if approval is not None:
                 replay = self._approval_replay_reason(approval.approval_id, approval.nonce)
                 if replay: return replay
