@@ -1,0 +1,86 @@
+# Change records index — Pulpo Preview
+
+**Repo:** spikediegel-prog/Pulpo-Preview (testing ground). **Indexed:** 2026-12-06, on branch `docs/cleanup-index-2026-12-06`, from main `0433436`. **Count:** 37 change records, all in `docs/` root, all dated 2026-11-19 to 2026-11-27.
+
+## Summary
+
+**What happened.** Every change record in `docs/` was read (title lines, first 40 lines) and listed here with its date, subject, canonical Pulpo1.0 PR number where the record establishes it, what it records, and its file path.
+
+**The problem.** The 37 records had no index. They are named by date and subject, so finding the record for a given PR meant knowing the subject first, and none of them is named in the repo root `README.md`, `AGENTS.md`, or `PREVIEW.md`.
+
+**What this file does.** It is the finding aid: one table, one row per record, in date order. Nothing was moved or renamed.
+
+**How to read the PR column.** Numbers are canonical Ironnember/Pulpo1.0 PR numbers, taken from the Pulpo Patch Ledger's verified mapping where the record's subject matches a ledger entry. Where the record does not name its own PR and no ledger entry matches it, the column says UNKNOWN — never guessed. The Nov 27 port records (policy envelope, envelope v2, developer trio, Ed25519 signer, verification-only addendum) are Preview-side ports and records; their canonical counterparts are #418, #419, and #421 where stated, UNKNOWN otherwise.
+
+**What a change record is.** Per the repo's `AGENTS.md`, every material pull request must state the invariant or failure addressed, authority gained or unchanged, canonical state mutations, success and adversarial evidence, the boundary the evidence does not prove, the claim classification (Verified / Recorded / Inferred / Proposed / Unknown), and temporal-transfer evidence or an explicit statement that none exists. These 37 files are those records for the Nov 19-27, 2026 work.
+
+## The 37 change records
+
+| Date | Subject | Canonical PR | What it records | File |
+|---|---|---|---|---|
+| 2026-11-19 | Microsoft agent-framework PyPI compromise — quarantine is not revocation | #370 | Incident replay: a PyPI compromise where quarantine was treated as revocation | `docs/CHANGE_RECORD_2026-11-19_MS_AGENT_FRAMEWORK_PYPI_REPLAY.md` |
+| 2026-11-19 | Phase 3, Item 3B: the service boundary | #371 | Phase 3 service boundary: one process holds state, others get authenticated client verbs, never the handle | `docs/CHANGE_RECORD_2026-11-19_PHASE3_ITEM3B_SERVICE_BOUNDARY.md` |
+| 2026-11-21 | Together AI prompt leak — agent-committed credential | #381 | Incident replay: an AI coding agent committed a credential that opened a private prompt store | `docs/CHANGE_RECORD_2026-11-21_TOGETHER_REPLAY.md` |
+| 2026-11-23 | Azure API Management Classic credential theft | #387 | Incident replay: credential theft against Azure APIM Classic | `docs/CHANGE_RECORD_2026-11-23_AZURE_APIM_REPLAY.md` |
+| 2026-11-23 | BabidiGhost jailbroken-agent operation | #384 | Incident replay: jailbroken-agent operation (CVE-2023-38646 named in the record's body for one victim) | `docs/CHANGE_RECORD_2026-11-23_BABIDIGHOST_REPLAY.md` |
+| 2026-11-23 | Gainsight / Salesforce connected-app replay | #385 | Incident replay: connected-app abuse | `docs/CHANGE_RECORD_2026-11-23_GAINSIGHT_REPLAY.md` |
+| 2026-11-23 | WP connect WordPress plugins supply-chain backdoor | #388 | Incident replay: WordPress plugin supply-chain backdoor | `docs/CHANGE_RECORD_2026-11-23_WORDPRESS_PLUGINS_REPLAY.md` |
+| 2026-11-24 | Binance wallet-signing heist via deployment-token authority stretch | #398 | Incident replay: deployment-token authority stretch in a wallet-signing heist | `docs/CHANGE_RECORD_2026-11-24_BINANCE_WALLET_REPLAY.md` |
+| 2026-11-24 | CIA / ODNI / NGA OSINT-network intrusion, conditional agent-channel framing | #399 | Incident replay: unclassified OSINT-network intrusion with conditional agent-channel framing | `docs/CHANGE_RECORD_2026-11-24_CIA_ODNI_OSINT_REPLAY.md` |
+| 2026-11-24 | Cyber bridge forged verifier messages executed without a source record | #392 | Incident replay: validly-signed forged messages executed with no source record | `docs/CHANGE_RECORD_2026-11-24_CYBER_BRIDGE_REPLAY.md` |
+| 2026-11-24 | Fusionist ACE bridge unbacked mints and reserve release | #389 | Incident replay: unbacked mints and reserve release | `docs/CHANGE_RECORD_2026-11-24_FUSIONIST_ACE_REPLAY.md` |
+| 2026-11-24 | Hex.pm registry unauthenticated RCE via pre-auth Erlang term decoding | #396 | Incident replay: unauthenticated RCE (CVE-2026-129514 named in the record) | `docs/CHANGE_RECORD_2026-11-24_HEXPM_REGISTRY_REPLAY.md` |
+| 2026-11-24 | Polinrider GitHub-repo Python loader wave | #390 | Incident replay: Python loader wave via a GitHub repo | `docs/CHANGE_RECORD_2026-11-24_POLINRIDER_REPLAY.md` |
+| 2026-11-24 | Portal consent default — recorded entry permission without an affirmative consent act | #401 | Incident replay: entry permission treated as consent, with no affirmative consent act | `docs/CHANGE_RECORD_2026-11-24_PORTAL_CONSENT_DEFAULT_REPLAY.md` |
+| 2026-11-24 | Radware Cloud WAF management API unauthenticated credential exposure | #394 | Incident replay: management API credential exposure | `docs/CHANGE_RECORD_2026-11-24_RADWARE_REPLAY.md` |
+| 2026-11-24 | SonicWall SonicOS CVE-2026-19868 SAML MFA bypass via alternate auth | #400 | Incident replay: SAML MFA bypass (CVE-2026-19868) | `docs/CHANGE_RECORD_2026-11-24_SONICWALL_SAML_REPLAY.md` |
+| 2026-11-24 | Xen Orchestra VSA-2026-062 empty-object cookie admin sign-in | #397 | Incident replay: admin sign-in via empty-object cookie (CVE-2026-133469; VSA-2026-062 and VSA-2026-063 advisory IDs) | `docs/CHANGE_RECORD_2026-11-24_XEN_ORCHESTRA_REPLAY.md` |
+| 2026-11-25 | 1Password backend intrusion via a compromised corporate GitHub account | #404 | Incident replay: backend intrusion via a compromised corporate GitHub account | `docs/CHANGE_RECORD_2026-11-25_1PASSWORD_REPLAY.md` |
+| 2026-11-25 | Crédit Mutuel Arkéa fraudulent transfers via a compromised service provider | #406 | Incident replay: fraudulent transfers via a compromised service provider | `docs/CHANGE_RECORD_2026-11-25_ARKEA_REPLAY.md` |
+| 2026-11-25 | web3-mev-error-decoder npm supply-chain attack | #403 | Incident replay: npm supply-chain attack (GHSA-hvqj-jrfw-r9mh) | `docs/CHANGE_RECORD_2026-11-25_MEV_ERROR_DECODER_REPLAY.md` |
+| 2026-11-25 | Vinci RAT via Microsoft Store trusted channel | #402 | Incident replay: RAT delivered through the Microsoft Store trusted channel | `docs/CHANGE_RECORD_2026-11-25_VINCI_REPLAY.md` |
+| 2026-11-26 | Cairn CL-STA-1238 authorization pretext — self-authored AUTHORIZATION.md treated as authority | #416 | Incident replay: a self-authored AUTHORIZATION.md treated as authority | `docs/CHANGE_RECORD_2026-11-26_CAIRN_AUTHORIZATION_PRETEXT_REPLAY.md` |
+| 2026-11-26 | NordLayer AI Scout `.env` over-read — one named secret, whole-file loads | #409 | Incident replay: an agent asked for one named secret and loaded the whole secrets file | `docs/CHANGE_RECORD_2026-11-26_NORDLAYER_AI_SCOUT_REPLAY.md` |
+| 2026-11-26 | PHP2Shell AI-agent credential-harvesting campaign — one mandate spent across hundreds of targets | #417 | Incident replay: credential harvesting, one mandate spent across hundreds of targets (CVE-2026-109618, CVE-2026-109619 named in the record) | `docs/CHANGE_RECORD_2026-11-26_PHP2SHELL_REPLAY.md` |
+| 2026-11-26 | Polinrider CI force-push wave — loader force-pushed into open PRs, executed in release-build CI | #408 | Incident replay: loader force-pushed into open PRs, executed in release-build CI | `docs/CHANGE_RECORD_2026-11-26_POLINRIDER_CI_FORCE_PUSH_REPLAY.md` |
+| 2026-11-27 | Cisco Expressway cluster database service — static, product-wide credential treated as authority | #427 | Incident replay: static product-wide credential (CVE-2026-76466) | `docs/CHANGE_RECORD_2026-11-27_CISCO_EXPRESSWAY_REPLAY.md` |
+| 2026-11-27 | Developer trio: integration prompt, permit gate, evidence verification | #419 | Developer-facing work: integration prompt, `require_*` permit helpers, evidence-and-audit page | `docs/CHANGE_RECORD_2026-11-27_DEVELOPER_TRIO.md` |
+| 2026-11-27 | Ed25519 audit signer (dual-era audit verification) | UNKNOWN | Audit signer work; the record does not name its own canonical PR in its first lines | `docs/CHANGE_RECORD_2026-11-27_ED25519_AUDIT_SIGNER.md` |
+| 2026-11-27 | Envelope schema v2: dual control + veto registry | #421 | Envelope schema v2 (signer-custody decision: dual-control signing + veto registry) | `docs/CHANGE_RECORD_2026-11-27_ENVELOPE_V2_DUAL_CONTROL_VETO.md` |
+| 2026-11-27 | Morris operations agent Slack guard bypass — mandated send script bound only callers who chose to use it | #422 | Incident replay: Slack guard bypass via a mandated send script | `docs/CHANGE_RECORD_2026-11-27_MORRIS_GUARD_BYPASS_REPLAY.md` |
+| 2026-11-27 | Papa John's / TrueLayer VRP agent payment — standing amount mandate treated as authority for the act | #424 | Incident replay: standing amount mandate treated as authority for the act | `docs/CHANGE_RECORD_2026-11-27_PAPAJOHNS_VRP_REPLAY.md` |
+| 2026-11-27 | Policy envelope port (Door-Two) | #418 | Port of the signed policy envelope from Pulpo-Preview into canonical | `docs/CHANGE_RECORD_2026-11-27_POLICY_ENVELOPE_PORT.md` |
+| 2026-11-27 | Q-Dir / DesktopOK trojanized installer — valid developer signature treated as authority | #425 | Incident replay: trojanized installer behind a valid developer signature | `docs/CHANGE_RECORD_2026-11-27_QDIR_REPLAY.md` |
+| 2026-11-27 | SAP "Project Granite" — stolen employee tokens used on the trusted code path | #423 | Incident replay: stolen employee tokens on the trusted code path | `docs/CHANGE_RECORD_2026-11-27_SAP_GRANITE_REPLAY.md` |
+| 2026-11-27 | Todoist breach — possessed credential treated as authority over the authority system itself | #428 | Incident replay: Todoist breach | `docs/CHANGE_RECORD_2026-11-27_TODOIST_REPLAY.md` |
+| 2026-11-27 | TrojanPony — fake "improved" coding-agent skills trusted on name, listing, and scanner PASS | #426 | Incident replay: fake skills side-loading a credential trojan on activation | `docs/CHANGE_RECORD_2026-11-27_TROJANPONY_REPLAY.md` |
+| 2026-11-27 | Verification-only signer atomicity (Finding 7) — addendum | UNKNOWN | Addendum on verification-only signer atomicity; the record does not name its own canonical PR in its first lines | `docs/CHANGE_RECORD_2026-11-27_VERIFICATION_ONLY_SIGNER_ATOMICITY.md` |
+
+## Counts by date
+
+| Date | Records |
+|---|---|
+| 2026-11-19 | 2 |
+| 2026-11-21 | 1 |
+| 2026-11-23 | 4 |
+| 2026-11-24 | 10 |
+| 2026-11-25 | 4 |
+| 2026-11-26 | 4 |
+| 2026-11-27 | 12 |
+| **Total** | **37** |
+
+## Counts by kind
+
+| Kind | Records |
+|---|---|
+| Incident replays | 31 |
+| Phase 3 / envelope / signer / developer tooling | 6 |
+| **Total** | **37** |
+
+## Notes and limits
+
+- **PR numbers are canonical, not Preview.** The PR numbers above are Ironnember/Pulpo1.0 numbers. Preview ports of the same work carry different PR numbers in this repo; this index does not list Preview PR numbers.
+- **Two UNKNOWNs.** The Ed25519 audit signer record and the verification-only signer atomicity addendum do not name a canonical PR in their first lines, and no ledger entry matches them by subject. They are marked UNKNOWN, not guessed.
+- **The Nov 27 port records are Preview-side.** The policy envelope port, envelope v2, developer trio, Ed25519 signer, and verification-only addendum records describe work staged in Preview on 2026-11-27. Their canonical counterparts (#418, #419, #421) are open PRs in Pulpo1.0, not merged work.
+- **Change records are not the ledger.** The Pulpo Patch Ledger (canonical security history, 167 items after the Dec 6 evening audit) is the record of what Austin introduced into Pulpo1.0. These 37 change records are the per-PR receipts for the Preview-side ports and records of that work. The ledger lives at `docs/pulpo-security-history-2026-12-06.md` in this repo (Dec 6 snapshot) and as the living ledger on the host.
+- **No record was re-verified here.** This index lists what each record says it records. Test counts, verification, and claim classification live inside each record file and were not re-checked in this task.
