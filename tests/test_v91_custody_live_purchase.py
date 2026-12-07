@@ -507,7 +507,12 @@ class LivePurchaseCustodyTests(unittest.TestCase):
             self.assertEqual(1, registrar.calls)
             self.assertEqual([], audit_events(kernel, "purchase_consequence_unknown"))
             self.assertEqual([], audit_events(kernel, "purchase_revalidation_failed"))
-            self.assertEqual("permit_consumed", kernel.audit[-1]["event"])
+            # Issued -> consumed -> submitted -> completed, in the
+            # canonical audit, with the completed purchase as the tip.
+            events = [record["event"] for record in kernel.audit]
+            self.assertLess(events.index("permit_consumed"), events.index("purchase_submitted"))
+            self.assertLess(events.index("purchase_submitted"), events.index("purchase_completed"))
+            self.assertEqual("purchase_completed", kernel.audit[-1]["event"])
             self.assertTrue(kernel.verify_audit())
 
     def test_coordinator_route_records_unknown_outcome_with_attempt_id(self):

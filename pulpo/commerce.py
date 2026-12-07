@@ -797,6 +797,30 @@ class DomainCommerceExecutor:
         self.coordinator = coordinator
         self.evidence_projector = evidence_projector
 
+    # Purchase events that prove this order already has an external
+    # consequence in flight or settled: a retry must not re-purchase
+    # it. `purchase_revalidation_failed` is deliberately absent -- the
+    # permit was spent but no provider call happened, so a retry with
+    # new authorization stays legitimate.
+    _PURCHASE_BLOCKING_EVENTS = frozenset({
+        "purchase_submitted",
+        "purchase_completed",
+        "purchase_consequence_unknown",
+    })
+
+    def _prior_blocking_purchase_event(
+        self, kernel: GovernanceKernel, order_hash: str
+    ) -> str | None:
+        for record in kernel.audit:
+            if (
+                isinstance(record, dict)
+                and record.get("event") in self._PURCHASE_BLOCKING_EVENTS
+                and isinstance(record.get("payload"), dict)
+                and record["payload"].get("order_hash") == order_hash
+            ):
+                return str(record["event"])
+        return None
+
     def _record_purchase_event(
         self,
         kernel: GovernanceKernel,
@@ -980,6 +1004,19 @@ class DomainCommerceExecutor:
         if order.order_hash in self.attempted_order_hashes:
             raise CommerceViolation("duplicate_purchase_attempt")
 
+        # Durable duplicate guard: the in-memory attempt set dies with
+        # the process, so a restart -- fresh executor, fresh budget --
+        # would re-purchase an order whose first attempt already
+        # submitted, completed, or ended unknown. The canonical audit
+        # is the durable record: any prior submitted, completed, or
+        # unknown purchase event for this order refuses a retry with a
+        # new permit. A revalidation failure is not blocking -- no
+        # external consequence exists, so a retry with new authorization
+        # stays legitimate. Checked before consumption, so a refused
+        # retry never burns the new permit.
+        if self._prior_blocking_purchase_event(kernel, order.order_hash) is not None:
+            raise CommerceViolation("duplicate_purchase_attempt")
+
         intent = purchase_intent(order)
         custody_attempt: GovernedDomainAttempt | None = None
         if self.coordinator is not None:
@@ -1033,6 +1070,25 @@ class DomainCommerceExecutor:
             self._claim_and_transmit(
                 kernel, order, intent, permit, reservation_id, custody_attempt, now_ns,
             )
+        # Record the submission in the canonical audit BEFORE the
+        # provider call: this is the durable "submitted" state. A
+        # crash, timeout, or unknown outcome after this point leaves a
+        # submitted record with no completion, and the durable
+        # duplicate guard above refuses any later retry of this order
+        # until it is independently reconciled. Load-bearing: if the
+        # audit cannot record the submission, do not transmit.
+        try:
+            kernel._state.append(  # noqa: SLF001 - existing canonical audit seam
+                "purchase_submitted",
+                self._purchase_payload(
+                    kernel, order, intent, permit, reservation_id,
+                    reason="external_action_submitted",
+                    custody_attempt=custody_attempt,
+                ),
+                now_ns,
+            )
+        except Exception as exc:
+            raise CommerceViolation("purchase_evidence_unavailable") from exc
         try:
             result = adapter.purchase(order, max_charge_cents=order.purchase_price_cents)
         except Exception as exc:
@@ -1115,6 +1171,25 @@ class DomainCommerceExecutor:
                 outcome="success",
                 observation_hash=_live_observation_hash(
                     order, result, reason="external_consequence_verified"),
+            )
+
+        if outcome.payment is not None and outcome.delivery is not None:
+            # Complete payment and delivery evidence: the external
+            # action is complete. Best-effort like the other post-call
+            # events -- the submitted record above already blocks any
+            # retry, so a failed completion projection cannot reopen
+            # the order. A purchase with payment but no delivery
+            # evidence stays submitted-but-incomplete: delivery is
+            # unverified, and only independent reconciliation settles it.
+            self._record_purchase_event(
+                kernel,
+                "purchase_completed",
+                self._purchase_payload(
+                    kernel, order, intent, permit, reservation_id,
+                    reason="external_action_completed",
+                    custody_attempt=custody_attempt,
+                ),
+                now_ns,
             )
 
         return outcome
