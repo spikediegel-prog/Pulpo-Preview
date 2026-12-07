@@ -136,6 +136,125 @@ class PolicyEnvelopeV2Tests(unittest.TestCase):
         with self.assertRaisesRegex(PolicyEnvelopeError, "stale policy envelope"):
             self.make_kernel(state=state)
 
+    # Finding: the v2 admission path validated the predecessor and then
+    # used an ordinary append, while the v1 path admits through the
+    # state layer's atomic append_unique. Two kernels sharing one
+    # SQLite database could both validate different v2 envelopes
+    # against the same predecessor before either appended, landing two
+    # competing policy heads for one version. Exactly one must win;
+    # the loser fails closed, and a reopened database must show one
+    # head and a consistent audit chain.
+    def test_concurrent_conflicting_v2_heads_on_shared_sqlite_cannot_both_land(self):
+        import os
+        import tempfile
+        import threading
+
+        from pulpo.state import SQLiteKernelState
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "state.sqlite")
+            genesis_state = SQLiteKernelState(path)
+            try:
+                self.make_kernel(state=genesis_state)
+            finally:
+                genesis_state.close()
+
+            policy_a = self.advance_policy()
+            policy_b = replace(policy_a, max_cost=50)
+            envelope_a = dual_signed_policy_envelope(policy_a, self.signer_a, self.signer_b)
+            envelope_b = dual_signed_policy_envelope(policy_b, self.signer_a, self.signer_b)
+
+            # Each thread opens its own SQLite connection: a connection
+            # created in one thread cannot be used from another.
+            original = GovernanceKernel._recorded_policy_head
+            barrier = threading.Barrier(2)
+
+            def synchronized_head(kernel_self):
+                head = original(kernel_self)
+                envelope = getattr(kernel_self, "_policy_envelope_v2", None)
+                if (
+                    head is not None
+                    and head.get("policy_version") == 1
+                    and envelope is not None
+                    and envelope.version == 2
+                ):
+                    try:
+                        barrier.wait(timeout=10)
+                    except threading.BrokenBarrierError:
+                        pass
+                return head
+
+            results = {}
+
+            def build(name, policy, envelope):
+                state = SQLiteKernelState(path)
+                try:
+                    self.make_kernel(policy=policy, envelope=envelope, state=state)
+                    results[name] = "ACCEPTED"
+                except Exception as exc:  # noqa: BLE001 - recorded for assertion
+                    results[name] = f"{type(exc).__name__}: {exc}"
+                finally:
+                    state.close()
+
+            GovernanceKernel._recorded_policy_head = synchronized_head
+            try:
+                threads = [
+                    threading.Thread(target=build, args=("a", policy_a, envelope_a)),
+                    threading.Thread(target=build, args=("b", policy_b, envelope_b)),
+                ]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(15)
+            finally:
+                GovernanceKernel._recorded_policy_head = original
+
+            accepted = [name for name, result in results.items() if result == "ACCEPTED"]
+            refused = [
+                result
+                for result in results.values()
+                if result.startswith("PolicyEnvelopeError")
+            ]
+            self.assertEqual(1, len(accepted), results)
+            self.assertEqual(1, len(refused), results)
+
+            # Reopen the database: one v2 head, a consistent chain, the
+            # winner governs, and the loser is refused from now on.
+            reopened_state = SQLiteKernelState(path)
+            try:
+                winner = "a" if accepted == ["a"] else "b"
+                winner_policy = policy_a if winner == "a" else policy_b
+                winner_envelope = envelope_a if winner == "a" else envelope_b
+                loser_policy = policy_b if winner == "a" else policy_a
+                loser_envelope = envelope_b if winner == "a" else envelope_a
+                winner_kernel = self.make_kernel(
+                    policy=winner_policy, envelope=winner_envelope, state=reopened_state
+                )
+                self.assertEqual(2, winner_kernel.policy_head["policy_version"])
+                self.assertTrue(winner_kernel.verify_audit())
+                heads_v2 = [
+                    record["payload"]
+                    for record in reopened_state.audit
+                    if record["event"] == "policy_head_accepted"
+                    and record["payload"]["policy_version"] == 2
+                ]
+                self.assertEqual(1, len(heads_v2))
+                self.assertEqual(
+                    winner_envelope.policy_hash, heads_v2[0]["policy_hash"]
+                )
+            finally:
+                reopened_state.close()
+            loser_state = SQLiteKernelState(path)
+            try:
+                with self.assertRaisesRegex(
+                    PolicyEnvelopeError, "conflicts with the recorded policy head"
+                ):
+                    self.make_kernel(
+                        policy=loser_policy, envelope=loser_envelope, state=loser_state
+                    )
+            finally:
+                loser_state.close()
+
     def test_single_signature_envelope_is_refused(self):
         single = replace(
             self.envelope, signatures=(self.envelope.signatures[0],)

@@ -1227,24 +1227,42 @@ class GovernanceKernel:
         dual = self.policy.dual_control_trust
         assert dual is not None
         timestamp = self._trusted_now()
-        self._state.append(
+        payload = {
+            "schema": envelope.schema,
+            "policy_version": envelope.version,
+            "policy_hash": envelope.policy_hash,
+            "previous_policy_hash": envelope.previous_policy_hash,
+            "envelope_hash": envelope.envelope_hash,
+            "authority_id": envelope.authority_id,
+            "verifier_id": envelope.verifier_id,
+            "deployment_id": envelope.deployment_id,
+            "trust_hash": envelope.trust_hash,
+            "signer_key_ids": sorted(entry.key_id for entry in envelope.signatures),
+            "veto_key_id": dual.veto.key_id,
+            "fallback_key_id": dual.fallback.key_id,
+        }
+        # Admission must be atomic, exactly as the v1 path does: the
+        # check in _accept_policy_head_v2() reads the recorded head, so
+        # the append goes through the state layer's compare-and-append
+        # primitive keyed on the policy version. Two concurrent
+        # constructors advancing from the same predecessor cannot both
+        # land a head for the same version -- the loser is handed the
+        # head that won and refuses here if it is not its own envelope.
+        # A plain append here previously let both conflicting heads
+        # land, forking the policy chain.
+        existing = self._state.append_unique(
             "policy_head_accepted",
-            {
-                "schema": envelope.schema,
-                "policy_version": envelope.version,
-                "policy_hash": envelope.policy_hash,
-                "previous_policy_hash": envelope.previous_policy_hash,
-                "envelope_hash": envelope.envelope_hash,
-                "authority_id": envelope.authority_id,
-                "verifier_id": envelope.verifier_id,
-                "deployment_id": envelope.deployment_id,
-                "trust_hash": envelope.trust_hash,
-                "signer_key_ids": sorted(entry.key_id for entry in envelope.signatures),
-                "veto_key_id": dual.veto.key_id,
-                "fallback_key_id": dual.fallback.key_id,
-            },
+            "policy_version",
+            envelope.version,
+            payload,
             timestamp if timestamp is not None else 0,
         )
+        if existing is not None and not hmac.compare_digest(
+            str(existing.get("policy_hash", "")), envelope.policy_hash
+        ):
+            raise PolicyEnvelopeError(
+                "policy envelope conflicts with the recorded policy head"
+            )
 
     # -- Policy veto registry (signer-custody decision, 2026-11-27) -----
     #
