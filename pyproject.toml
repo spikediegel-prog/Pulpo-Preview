@@ -20,7 +20,7 @@ pulpo-git-clarity = "pulpo.git_clarity:main"
 pulpo-mcp-tunnel = "pulpo.mcp_tunnel:main"
 
 [tool.setuptools]
-packages = ["pulpo", "pulpo.verifier"]
+packages = ["pulpo", "pulpo.verifier", "pulpo.psat", "pulpo.p3"]
 
 [tool.setuptools.package-data]
 pulpo = ["assets/*.png"]
