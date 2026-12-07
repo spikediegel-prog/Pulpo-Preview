@@ -23,6 +23,7 @@ from pulpo.commerce import (
 )
 from pulpo.kernel import GovernanceKernel, Policy
 from pulpo.profiles import ESSENTIAL_AGENT_GRANTS
+from pulpo.state import SQLiteKernelState
 from tests.authority_support import HmacTestVerifier, signed_envelope, trust_for, signed_policy_envelope
 
 
@@ -119,6 +120,164 @@ class CommerceProofTests(unittest.TestCase):
         )
         permit = kernel.evaluate_with_approval(intent, envelope).permit
         return kernel, budget, reservation, permit
+
+    def _second_permit(self, kernel, order):
+        """Issue a fresh permit for the same order on the same kernel.
+
+        New authorization for a retry: the first permit is spent, so a
+        retry needs its own permit. HmacTestVerifier uses a fixed test
+        secret, so a fresh instance signs under the kernel's pinned
+        trust; only the nonce/approval id must be fresh.
+        """
+
+        intent = purchase_intent(order)
+        verifier = HmacTestVerifier()
+        envelope = signed_envelope(
+            kernel,
+            intent,
+            verifier,
+            now_ns=NOW,
+            approval_id=f"approval-retry-{kernel.intent_hash(intent)[:12]}",
+            nonce=f"nonce-retry-{kernel.intent_hash(intent)[12:24]}",
+        )
+        return kernel.evaluate_with_approval(intent, envelope).permit
+
+    @staticmethod
+    def _purchase_events(kernel, order_hash):
+        return [
+            record["event"]
+            for record in kernel.audit
+            if record.get("event")
+            in {
+                "purchase_submitted",
+                "purchase_completed",
+                "purchase_consequence_unknown",
+                "purchase_revalidation_failed",
+            }
+            and isinstance(record.get("payload"), dict)
+            and record["payload"].get("order_hash") == order_hash
+        ]
+
+    def test_duplicate_purchase_refused_after_restart_with_new_permit(self):
+        # The duplicate guard was in-memory only (attempted_order_hashes
+        # on the executor, attempted reservations on the budget), so a
+        # restart -- fresh executor, fresh budget -- re-purchased the
+        # same order with a new permit and charged the provider twice.
+        order = self.assessment().order
+        kernel, budget, reservation, permit = self.authorized_execution(order)
+        registrar = FakeRegistrar(
+            RegistrarResult("payment-1", 2_000, "a" * 64, "registration-1", order.domain, order.registrar)
+        )
+        DomainCommerceExecutor().execute(
+            kernel, order, permit, registrar, budget, reservation.reservation_id, now_ns=NOW
+        )
+        self.assertEqual(1, registrar.calls)
+        permit2 = self._second_permit(kernel, order)
+        budget2 = BudgetAccount()
+        reservation2 = budget2.reserve(order, now_ns=NOW)
+        with self.assertRaisesRegex(CommerceViolation, "duplicate_purchase_attempt"):
+            DomainCommerceExecutor().execute(
+                kernel, order, permit2, registrar, budget2, reservation2.reservation_id, now_ns=NOW
+            )
+        self.assertEqual(1, registrar.calls)
+        # The refused retry must not have burned the new permit.
+        self.assertTrue(kernel.consume(permit2, purchase_intent(order)))
+        self.assertEqual(
+            ["purchase_submitted", "purchase_completed"],
+            self._purchase_events(kernel, order.order_hash),
+        )
+
+    def test_retry_refused_after_unknown_outcome(self):
+        # An uncertain first attempt (provider result unknown) must not
+        # be retried with a new permit while its outcome is unresolved:
+        # the first call may already have charged.
+        order = self.assessment().order
+        kernel, budget, reservation, permit = self.authorized_execution(order)
+        uncertain = UncertainRegistrar()
+        with self.assertRaises(ConnectionError):
+            DomainCommerceExecutor().execute(
+                kernel, order, permit, uncertain, budget, reservation.reservation_id, now_ns=NOW
+            )
+        self.assertEqual(1, uncertain.calls)
+        permit2 = self._second_permit(kernel, order)
+        budget2 = BudgetAccount()
+        reservation2 = budget2.reserve(order, now_ns=NOW)
+        registrar = FakeRegistrar(
+            RegistrarResult("payment-2", 2_000, "b" * 64, "registration-2", order.domain, order.registrar)
+        )
+        with self.assertRaisesRegex(CommerceViolation, "duplicate_purchase_attempt"):
+            DomainCommerceExecutor().execute(
+                kernel, order, permit2, registrar, budget2, reservation2.reservation_id, now_ns=NOW
+            )
+        self.assertEqual(0, registrar.calls)
+        # The refused retry must not have burned the new permit.
+        self.assertTrue(kernel.consume(permit2, purchase_intent(order)))
+        self.assertEqual(
+            ["purchase_submitted", "purchase_consequence_unknown"],
+            self._purchase_events(kernel, order.order_hash),
+        )
+
+    def test_duplicate_purchase_refused_after_full_restart(self):
+        # The realistic restart: the kernel itself is rebuilt from its
+        # SQLite state file, so the audit -- the durable guard -- is
+        # what refuses the retry, not any in-memory set.
+        order = self.assessment().order
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "kernel.sqlite3"
+            actions = frozenset().union(*(grant.allowed_actions for grant in ESSENTIAL_AGENT_GRANTS))
+            verifier = HmacTestVerifier()
+            policy = Policy(
+                actions,
+                3_000,
+                frozenset({"purchase_domain"}),
+                ESSENTIAL_AGENT_GRANTS,
+                authority_trust=trust_for(verifier),
+            )
+            state = SQLiteKernelState(path)
+            kernel = GovernanceKernel(
+                policy, secret=b"test-secret", approval_verifier=verifier,
+                policy_envelope=signed_policy_envelope(policy, verifier),
+                clock=lambda: NOW, state=state,
+            )
+            budget = BudgetAccount()
+            reservation = budget.reserve(order, now_ns=NOW)
+            intent = purchase_intent(order)
+            envelope = signed_envelope(
+                kernel, intent, verifier, now_ns=NOW,
+                approval_id=f"approval-{kernel.intent_hash(intent)[:12]}",
+                nonce=f"nonce-{kernel.intent_hash(intent)[12:24]}",
+            )
+            permit = kernel.evaluate_with_approval(intent, envelope).permit
+            registrar = FakeRegistrar(
+                RegistrarResult("payment-1", 2_000, "a" * 64, "registration-1", order.domain, order.registrar)
+            )
+            DomainCommerceExecutor().execute(
+                kernel, order, permit, registrar, budget, reservation.reservation_id, now_ns=NOW
+            )
+            self.assertEqual(1, registrar.calls)
+            state.close()
+
+            # Restart: rebuilt kernel from the same state file, fresh
+            # executor and fresh budget, new permit for the same order.
+            state2 = SQLiteKernelState(path)
+            self.addCleanup(state2.close)
+            kernel2 = GovernanceKernel(
+                policy, secret=b"test-secret", approval_verifier=verifier,
+                policy_envelope=signed_policy_envelope(policy, verifier),
+                clock=lambda: NOW, state=state2,
+            )
+            permit2 = self._second_permit(kernel2, order)
+            budget2 = BudgetAccount()
+            reservation2 = budget2.reserve(order, now_ns=NOW)
+            with self.assertRaisesRegex(CommerceViolation, "duplicate_purchase_attempt"):
+                DomainCommerceExecutor().execute(
+                    kernel2, order, permit2, registrar, budget2, reservation2.reservation_id, now_ns=NOW
+                )
+            self.assertEqual(1, registrar.calls)
+            self.assertEqual(
+                ["purchase_submitted", "purchase_completed"],
+                self._purchase_events(kernel2, order.order_hash),
+            )
 
     def test_exact_order_requires_approval_and_uses_one_permit(self):
         order = self.assessment().order
