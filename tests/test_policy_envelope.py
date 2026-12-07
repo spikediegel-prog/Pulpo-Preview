@@ -411,6 +411,39 @@ class PolicyEnvelopeP1RegressionTests(unittest.TestCase):
         ]
         self.assertEqual(1, len(heads_v2))
 
+    # Finding: a malformed policy_head_accepted event was silently
+    # skipped when the recorded head was read, so the kernel's view of
+    # authority history dropped it. A valid hash chain does not make
+    # the event's contents valid: any malformed head event must fail
+    # closed instead of disappearing from the interpretation of
+    # authority history.
+    def test_malformed_policy_head_event_is_refused_not_skipped(self):
+        malformed_payloads = [
+            {"policy_version": "2", "policy_hash": "a" * 64},
+            {"policy_version": 2},
+            ["not", "a", "dict"],
+        ]
+        for malformed in malformed_payloads:
+            state = InMemoryKernelState()
+            self.make_kernel(state=state)
+            state.append("policy_head_accepted", malformed, NOW)
+            with self.assertRaisesRegex(
+                PolicyEnvelopeError, "recorded policy head event is malformed"
+            ):
+                self.make_kernel(state=state)
+        # A malformed head as the only head event: the kernel must not
+        # silently adopt a genesis head over it.
+        state = InMemoryKernelState()
+        state.append(
+            "policy_head_accepted",
+            {"policy_version": "1", "policy_hash": "b" * 64},
+            NOW,
+        )
+        with self.assertRaisesRegex(
+            PolicyEnvelopeError, "recorded policy head event is malformed"
+        ):
+            self.make_kernel(state=state)
+
     # Finding 3: omitting both the envelope and the approval verifier
     # must not construct a versioned kernel, nor a kernel over state
     # that already records a policy head.

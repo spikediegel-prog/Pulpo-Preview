@@ -1041,7 +1041,15 @@ class GovernanceKernel:
         return envelope
 
     def _recorded_policy_head(self) -> dict[str, Any] | None:
-        """Latest policy head recorded in the canonical audit chain, if any."""
+        """Latest policy head recorded in the canonical audit chain, if any.
+
+        A policy_head_accepted event whose payload is not a
+        well-formed head fails closed instead of being skipped: the
+        hash chain proves the event is in the chain, not that its
+        contents are valid, and silently dropping it would let the
+        kernel govern under a view of authority history that omits a
+        head event.
+        """
 
         head: dict[str, Any] | None = None
         for record in self.audit:
@@ -1049,11 +1057,11 @@ class GovernanceKernel:
                 continue
             payload = record.get("payload", {})
             if not isinstance(payload, dict):
-                continue
+                raise PolicyEnvelopeError("recorded policy head event is malformed")
             if type(payload.get("policy_version")) is not int:
-                continue
+                raise PolicyEnvelopeError("recorded policy head event is malformed")
             if not _is_sha256(payload.get("policy_hash")):
-                continue
+                raise PolicyEnvelopeError("recorded policy head event is malformed")
             head = payload
         return head
 
