@@ -3,6 +3,8 @@
 **Repo:** Ironnember/Pulpo1.0 (canonical). **Main at:** `aaa1ee8b` (2026-12-04). **Researched:** 2026-12-06, read-only.
 **File:** `goals/pulpo-ai-governance-layer/files/pulpo-security-history-2026-12-06.md`
 
+> **Earlier note:** the October 2026 patch-history note on external authority boundaries lives at [security/PATCH_HISTORY_20261018.md](security/PATCH_HISTORY_20261018.md) — older and narrower, not the ledger.
+
 ## Summary
 
 **What happened.** Austin built Pulpo's security in the open, in canonical, from the first commit (2026-08-23) to main `aaa1ee8b` (2026-12-04). The history falls into three buckets, kept separate below:

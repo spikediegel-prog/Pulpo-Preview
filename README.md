@@ -579,3 +579,5 @@ It is connected to normal kernel verification only as an opt-in injected
 verification and all governance decisions remain authoritative. RX 7900 XT
 setup and benchmark interpretation are documented in
 [GPU acceleration](docs/GPU_ACCELERATION.md).
+
+**Documentation:** start with the [docs index](docs/INDEX.md) — the map of everything in `docs/` — and the [change records index](docs/CHANGE_RECORDS_INDEX.md).
