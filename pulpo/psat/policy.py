@@ -53,7 +53,7 @@ proof and does NOT rely on policy volatility.
 import uuid
 
 from pulpo.kernel import GovernanceKernel, Intent
-from pulpo.psat.canonical import hash_obj
+from pulpo.psat.canonical import hash_obj, sha256_hex
 from pulpo.psat.drift import GovernedClock
 
 # Pinned handler / kernel identity for the first real build.
@@ -121,6 +121,26 @@ def recompute_intent(*, policy: "DestinationPolicy", handler_id: str,
     return dict(wire_intent), kernel_intent
 
 
+def _checked_pinned_keys(pinned_keys: dict | None) -> dict[str, tuple[str, str]]:
+    """Validate a pinned-keys mapping: each entry a
+    (public_hex, fingerprint) pair whose fingerprint is the
+    SHA-256 of its public key. A mismatched pin fails closed
+    at setup, never at delivery time."""
+    checked: dict[str, tuple[str, str]] = {}
+    for node_id, entry in dict(pinned_keys or {}).items():
+        if (not isinstance(entry, (tuple, list)) or len(entry) != 2):
+            raise TypeError(
+                f"pinned key for {node_id} must be a "
+                "(public_hex, fingerprint) pair")
+        public_hex, fingerprint = entry
+        if fingerprint != sha256_hex(bytes.fromhex(public_hex)):
+            raise TypeError(
+                f"pinned key for {node_id}: fingerprint does not "
+                "match its public key")
+        checked[node_id] = (public_hex, fingerprint)
+    return checked
+
+
 class DestinationPolicy:
     """The destination's local permit registry + pinned handlers,
     backed by the real GovernanceKernel.
@@ -136,7 +156,8 @@ class DestinationPolicy:
 
     def __init__(self, *, destination_node_id: str,
                  kernel: GovernanceKernel,
-                 pinned_intents: dict):
+                 pinned_intents: dict,
+                 pinned_keys: dict | None = None):
         if kernel is None:
             raise TypeError(
                 "DestinationPolicy requires a GovernanceKernel: "
@@ -150,9 +171,44 @@ class DestinationPolicy:
         self.handler_version = HANDLER_VERSION
         self.kernel_commit = KERNEL_COMMIT
         self.pinned_intents = dict(pinned_intents)
+        # Q3 custody: the pinned public keys are part of the
+        # destination policy, not a loose roster. node_id ->
+        # (public_hex, fingerprint). Initial trust is seeded
+        # here at setup from local pinned data; every later
+        # mutation goes through pulpo.psat.custody, never
+        # through a direct edit of this dict.
+        self.pinned_keys = _checked_pinned_keys(pinned_keys)
+        # Revoked key fingerprints: fingerprint -> reason.
+        # A tombstone is permanent: a revoked fingerprint can
+        # never be pinned again.
+        self.revoked_key_fingerprints: dict[str, str] = {}
+        # Append-only record of every applied trust change
+        # (signed pin/rotate records + local revocations).
+        # Downstream evidence only, never permission.
+        self.trust_changes: list[dict] = []
         self.permits: dict[str, dict] = {}
         self.revoked_ids: dict[str, str] = {}  # permit_id -> reason
         self._kernel_tokens: dict[str, tuple[str, Intent]] = {}
+
+    def seed_pinned_keys(self, roster: dict) -> None:
+        """Setup-time initial pinning only.
+
+        Called by ``DestinationNode`` when the policy holds no
+        pinned keys yet: the constructor roster seeds initial
+        trust from local pinned data, exactly like the pinned
+        handler table. If the policy already pins keys, the
+        roster must agree exactly — two disagreeing trust
+        sources refuse. This is the ONLY write to
+        ``pinned_keys`` outside ``pulpo.psat.custody``; every
+        later change is a ceremony, never a seed.
+        """
+        checked = _checked_pinned_keys(roster)
+        if self.pinned_keys:
+            if checked != self.pinned_keys:
+                raise TypeError(
+                    "roster disagrees with destination policy pinned keys")
+        else:
+            self.pinned_keys.update(checked)
 
     # -- issuance (destination operator only) ------------------------
     def issue_permit(self, *, intent_hash: str, scope: dict,

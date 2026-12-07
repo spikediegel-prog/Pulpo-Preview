@@ -1,0 +1,893 @@
+{
+  "result": "PASS 56/56 delivered+executed across two runs (28+28); pilot run 4/70 (buffer_full finding, see log)",
+  "task_issued": "2026-12-04 11:15 MST",
+  "runs": {
+    "run1": "2026-12-04 18:32-18:39 UTC (pilot 18:32 + 7 per-cell dest launches 18:34-18:39)",
+    "run2": "2026-12-04 18:39-18:43 UTC (7 per-cell dest launches)"
+  },
+  "branch": "psat/p3-transport",
+  "code_commit": "04e10fb (item 2; pulpo/ tree identical on Dev and Beta, md5-verified)",
+  "origin_dev": {
+    "host": "pulpdev",
+    "lan": "172.19.150.54",
+    "tailscale": "100.107.104.92",
+    "python": "3.12.3",
+    "cryptography": "50.0.2 (venv-pulpo)"
+  },
+  "destination_beta": {
+    "host": "clean build #41",
+    "lan": "172.19.158.252",
+    "tailscale": "100.73.132.13",
+    "preview": "pulpo-control-center 0.1.0~ubuntu.preview.58+e3.dd7e502",
+    "python": "3.12.3",
+    "cryptography": "41.0.7 (system)"
+  },
+  "installed_preview_dev": "pulpo-control-center 0.1.0~ubuntu.preview.59+e3.79cf9b3 (untouched)",
+  "transport": "in-repo pulpo.psat.mtls over LAN 172.19.150.54 -> 172.19.158.252, port 18444, TLSv1.3, fingerprint rosters both ways, fresh run CA + certs per run (RSA-2048, 1-day)",
+  "harness": "live_latency_run.py (test-directory only, ~/psat-latency-test/ on both machines)",
+  "method": {
+    "cells": [
+      "size-211",
+      "size-4096",
+      "size-65536",
+      "size-262144",
+      "size-524288",
+      "chunk-256",
+      "chunk-4096"
+    ],
+    "bundles_per_cell_per_run": 4,
+    "handshake_probes_per_cell_per_run": 10,
+    "pacing_s": 0.05,
+    "permit_ttl_ns": 600000000000,
+    "attempt_timeout_s": 30,
+    "container_bytes": 2836,
+    "metrics": {
+      "handshake_probe_ms": "Dev clock: open_connection + roster verify, no frames",
+      "send_ms": "Dev clock: send_bundle_mtls call (handshake + frame writes + drain + close)",
+      "connect_to_deliver_ms": "Beta clock: server-side handshake completion (connection callback) -> deliver_over_p3 returns",
+      "execute_ms": "Beta clock: DestinationNode.execute() (kernel spend + replay spend + evidence append)",
+      "e2e_est_ms": "handshake probe mean + connect_to_deliver; understates true end-to-end by the client/server handshake-completion skew (~0.1-0.15 ms at LAN RTT ~0.2-0.3 ms)"
+    }
+  },
+  "per_run": {
+    "run1": {
+      "size-211": {
+        "cell": "size-211",
+        "container_bytes": 2836,
+        "frames": 1,
+        "handshake_probe_ms": {
+          "n": 10,
+          "mean": 3.72,
+          "median": 3.58,
+          "min": 3.03,
+          "max": 5.74
+        },
+        "send_ms": {
+          "n": 4,
+          "mean": 4.43,
+          "median": 4.43,
+          "min": 4.25,
+          "max": 4.61
+        },
+        "connect_to_deliver_ms": {
+          "n": 4,
+          "mean": 1.13,
+          "median": 1.14,
+          "min": 1.01,
+          "max": 1.24
+        },
+        "execute_ms": {
+          "n": 4,
+          "mean": 10.41,
+          "median": 10.46,
+          "min": 10.16,
+          "max": 10.57
+        },
+        "e2e_est_ms": {
+          "n": 4,
+          "mean": 4.86,
+          "median": 4.86,
+          "min": 4.73,
+          "max": 4.96
+        },
+        "throughput_delivery_Bps": 2499769,
+        "throughput_governed_Bps": 245644,
+        "bundles_per_s_governed": 86.6
+      },
+      "size-4096": {
+        "cell": "size-4096",
+        "container_bytes": 2833,
+        "frames": 1,
+        "handshake_probe_ms": {
+          "n": 10,
+          "mean": 3.78,
+          "median": 3.49,
+          "min": 3.23,
+          "max": 5.99
+        },
+        "send_ms": {
+          "n": 4,
+          "mean": 10.2,
+          "median": 4.71,
+          "min": 4.42,
+          "max": 26.95
+        },
+        "connect_to_deliver_ms": {
+          "n": 4,
+          "mean": 1.11,
+          "median": 1.08,
+          "min": 1.03,
+          "max": 1.24
+        },
+        "execute_ms": {
+          "n": 4,
+          "mean": 49.81,
+          "median": 42.77,
+          "min": 40.94,
+          "max": 72.75
+        },
+        "e2e_est_ms": {
+          "n": 4,
+          "mean": 4.89,
+          "median": 4.86,
+          "min": 4.81,
+          "max": 5.02
+        },
+        "throughput_delivery_Bps": 2561964,
+        "throughput_governed_Bps": 55643,
+        "bundles_per_s_governed": 19.6
+      },
+      "size-65536": {
+        "cell": "size-65536",
+        "container_bytes": 2834,
+        "frames": 1,
+        "handshake_probe_ms": {
+          "n": 10,
+          "mean": 4.35,
+          "median": 4.14,
+          "min": 3.63,
+          "max": 6.63
+        },
+        "send_ms": {
+          "n": 4,
+          "mean": 5.27,
+          "median": 5.26,
+          "min": 4.79,
+          "max": 5.79
+        },
+        "connect_to_deliver_ms": {
+          "n": 4,
+          "mean": 1.61,
+          "median": 1.61,
+          "min": 1.46,
+          "max": 1.76
+        },
+        "execute_ms": {
+          "n": 4,
+          "mean": 11.64,
+          "median": 11.75,
+          "min": 10.76,
+          "max": 12.28
+        },
+        "e2e_est_ms": {
+          "n": 4,
+          "mean": 5.97,
+          "median": 5.97,
+          "min": 5.81,
+          "max": 6.12
+        },
+        "throughput_delivery_Bps": 1756934,
+        "throughput_governed_Bps": 213909,
+        "bundles_per_s_governed": 75.5
+      },
+      "size-262144": {
+        "cell": "size-262144",
+        "container_bytes": 2835,
+        "frames": 1,
+        "handshake_probe_ms": {
+          "n": 10,
+          "mean": 3.7,
+          "median": 3.49,
+          "min": 3.18,
+          "max": 5.82
+        },
+        "send_ms": {
+          "n": 4,
+          "mean": 4.49,
+          "median": 4.42,
+          "min": 4.33,
+          "max": 4.8
+        },
+        "connect_to_deliver_ms": {
+          "n": 4,
+          "mean": 1.63,
+          "median": 1.64,
+          "min": 1.45,
+          "max": 1.8
+        },
+        "execute_ms": {
+          "n": 4,
+          "mean": 11.12,
+          "median": 10.96,
+          "min": 10.54,
+          "max": 12.02
+        },
+        "e2e_est_ms": {
+          "n": 4,
+          "mean": 5.33,
+          "median": 5.34,
+          "min": 5.15,
+          "max": 5.5
+        },
+        "throughput_delivery_Bps": 1738995,
+        "throughput_governed_Bps": 222310,
+        "bundles_per_s_governed": 78.4
+      },
+      "size-524288": {
+        "cell": "size-524288",
+        "container_bytes": 2835,
+        "frames": 1,
+        "handshake_probe_ms": {
+          "n": 10,
+          "mean": 3.77,
+          "median": 3.54,
+          "min": 3.26,
+          "max": 6.2
+        },
+        "send_ms": {
+          "n": 4,
+          "mean": 4.6,
+          "median": 4.6,
+          "min": 4.28,
+          "max": 4.93
+        },
+        "connect_to_deliver_ms": {
+          "n": 4,
+          "mean": 2.01,
+          "median": 2.03,
+          "min": 1.8,
+          "max": 2.19
+        },
+        "execute_ms": {
+          "n": 4,
+          "mean": 14.44,
+          "median": 14.5,
+          "min": 10.94,
+          "max": 17.84
+        },
+        "e2e_est_ms": {
+          "n": 4,
+          "mean": 5.78,
+          "median": 5.79,
+          "min": 5.57,
+          "max": 5.96
+        },
+        "throughput_delivery_Bps": 1409163,
+        "throughput_governed_Bps": 172284,
+        "bundles_per_s_governed": 60.8
+      },
+      "chunk-256": {
+        "cell": "chunk-256",
+        "container_bytes": 2836,
+        "frames": 12,
+        "handshake_probe_ms": {
+          "n": 10,
+          "mean": 3.75,
+          "median": 3.51,
+          "min": 3.26,
+          "max": 6.14
+        },
+        "send_ms": {
+          "n": 4,
+          "mean": 4.51,
+          "median": 4.34,
+          "min": 4.17,
+          "max": 5.18
+        },
+        "connect_to_deliver_ms": {
+          "n": 4,
+          "mean": 1.3,
+          "median": 1.3,
+          "min": 1.17,
+          "max": 1.42
+        },
+        "execute_ms": {
+          "n": 4,
+          "mean": 10.69,
+          "median": 10.68,
+          "min": 9.94,
+          "max": 11.44
+        },
+        "e2e_est_ms": {
+          "n": 4,
+          "mean": 5.05,
+          "median": 5.05,
+          "min": 4.92,
+          "max": 5.18
+        },
+        "throughput_delivery_Bps": 2182589,
+        "throughput_governed_Bps": 236594,
+        "bundles_per_s_governed": 83.4
+      },
+      "chunk-4096": {
+        "cell": "chunk-4096",
+        "container_bytes": 2836,
+        "frames": 1,
+        "handshake_probe_ms": {
+          "n": 10,
+          "mean": 3.71,
+          "median": 3.51,
+          "min": 3.21,
+          "max": 5.96
+        },
+        "send_ms": {
+          "n": 4,
+          "mean": 4.44,
+          "median": 4.52,
+          "min": 4.16,
+          "max": 4.58
+        },
+        "connect_to_deliver_ms": {
+          "n": 4,
+          "mean": 1.11,
+          "median": 1.07,
+          "min": 1.05,
+          "max": 1.24
+        },
+        "execute_ms": {
+          "n": 4,
+          "mean": 10.54,
+          "median": 10.51,
+          "min": 10.0,
+          "max": 11.14
+        },
+        "e2e_est_ms": {
+          "n": 4,
+          "mean": 4.82,
+          "median": 4.78,
+          "min": 4.77,
+          "max": 4.95
+        },
+        "throughput_delivery_Bps": 2559791,
+        "throughput_governed_Bps": 243489,
+        "bundles_per_s_governed": 85.9
+      }
+    },
+    "run2": {
+      "size-211": {
+        "cell": "size-211",
+        "container_bytes": 2836,
+        "frames": 1,
+        "handshake_probe_ms": {
+          "n": 10,
+          "mean": 3.86,
+          "median": 3.53,
+          "min": 3.32,
+          "max": 6.67
+        },
+        "send_ms": {
+          "n": 4,
+          "mean": 4.5,
+          "median": 4.45,
+          "min": 4.26,
+          "max": 4.84
+        },
+        "connect_to_deliver_ms": {
+          "n": 4,
+          "mean": 1.23,
+          "median": 1.15,
+          "min": 1.12,
+          "max": 1.5
+        },
+        "execute_ms": {
+          "n": 4,
+          "mean": 10.94,
+          "median": 10.95,
+          "min": 10.02,
+          "max": 11.86
+        },
+        "e2e_est_ms": {
+          "n": 4,
+          "mean": 5.1,
+          "median": 5.02,
+          "min": 4.99,
+          "max": 5.37
+        },
+        "throughput_delivery_Bps": 2300573,
+        "throughput_governed_Bps": 232900,
+        "bundles_per_s_governed": 82.1
+      },
+      "size-4096": {
+        "cell": "size-4096",
+        "container_bytes": 2833,
+        "frames": 1,
+        "handshake_probe_ms": {
+          "n": 10,
+          "mean": 4.18,
+          "median": 3.82,
+          "min": 3.4,
+          "max": 7.28
+        },
+        "send_ms": {
+          "n": 4,
+          "mean": 4.38,
+          "median": 4.39,
+          "min": 4.28,
+          "max": 4.48
+        },
+        "connect_to_deliver_ms": {
+          "n": 4,
+          "mean": 1.2,
+          "median": 1.2,
+          "min": 1.15,
+          "max": 1.25
+        },
+        "execute_ms": {
+          "n": 4,
+          "mean": 10.3,
+          "median": 10.41,
+          "min": 9.88,
+          "max": 10.5
+        },
+        "e2e_est_ms": {
+          "n": 4,
+          "mean": 5.38,
+          "median": 5.38,
+          "min": 5.33,
+          "max": 5.43
+        },
+        "throughput_delivery_Bps": 2363383,
+        "throughput_governed_Bps": 246358,
+        "bundles_per_s_governed": 87.0
+      },
+      "size-65536": {
+        "cell": "size-65536",
+        "container_bytes": 2834,
+        "frames": 1,
+        "handshake_probe_ms": {
+          "n": 10,
+          "mean": 4.02,
+          "median": 3.82,
+          "min": 3.42,
+          "max": 5.9
+        },
+        "send_ms": {
+          "n": 4,
+          "mean": 4.72,
+          "median": 4.8,
+          "min": 4.22,
+          "max": 5.06
+        },
+        "connect_to_deliver_ms": {
+          "n": 4,
+          "mean": 1.24,
+          "median": 1.18,
+          "min": 1.12,
+          "max": 1.49
+        },
+        "execute_ms": {
+          "n": 4,
+          "mean": 11.75,
+          "median": 10.57,
+          "min": 10.33,
+          "max": 15.53
+        },
+        "e2e_est_ms": {
+          "n": 4,
+          "mean": 5.26,
+          "median": 5.2,
+          "min": 5.13,
+          "max": 5.51
+        },
+        "throughput_delivery_Bps": 2280521,
+        "throughput_governed_Bps": 218096,
+        "bundles_per_s_governed": 77.0
+      },
+      "size-262144": {
+        "cell": "size-262144",
+        "container_bytes": 2835,
+        "frames": 1,
+        "handshake_probe_ms": {
+          "n": 10,
+          "mean": 3.71,
+          "median": 3.46,
+          "min": 3.24,
+          "max": 6.14
+        },
+        "send_ms": {
+          "n": 4,
+          "mean": 5.29,
+          "median": 5.4,
+          "min": 4.64,
+          "max": 5.71
+        },
+        "connect_to_deliver_ms": {
+          "n": 4,
+          "mean": 1.69,
+          "median": 1.66,
+          "min": 1.54,
+          "max": 1.89
+        },
+        "execute_ms": {
+          "n": 4,
+          "mean": 11.3,
+          "median": 11.41,
+          "min": 10.46,
+          "max": 11.91
+        },
+        "e2e_est_ms": {
+          "n": 4,
+          "mean": 5.39,
+          "median": 5.36,
+          "min": 5.25,
+          "max": 5.6
+        },
+        "throughput_delivery_Bps": 1681119,
+        "throughput_governed_Bps": 218319,
+        "bundles_per_s_governed": 77.0
+      },
+      "size-524288": {
+        "cell": "size-524288",
+        "container_bytes": 2835,
+        "frames": 1,
+        "handshake_probe_ms": {
+          "n": 10,
+          "mean": 3.67,
+          "median": 3.44,
+          "min": 3.22,
+          "max": 5.87
+        },
+        "send_ms": {
+          "n": 4,
+          "mean": 4.52,
+          "median": 4.56,
+          "min": 4.16,
+          "max": 4.82
+        },
+        "connect_to_deliver_ms": {
+          "n": 4,
+          "mean": 2.07,
+          "median": 1.94,
+          "min": 1.72,
+          "max": 2.68
+        },
+        "execute_ms": {
+          "n": 4,
+          "mean": 13.23,
+          "median": 12.05,
+          "min": 11.33,
+          "max": 17.51
+        },
+        "e2e_est_ms": {
+          "n": 4,
+          "mean": 5.74,
+          "median": 5.61,
+          "min": 5.39,
+          "max": 6.35
+        },
+        "throughput_delivery_Bps": 1367169,
+        "throughput_governed_Bps": 185207,
+        "bundles_per_s_governed": 65.3
+      },
+      "chunk-256": {
+        "cell": "chunk-256",
+        "container_bytes": 2836,
+        "frames": 12,
+        "handshake_probe_ms": {
+          "n": 10,
+          "mean": 3.74,
+          "median": 3.51,
+          "min": 3.24,
+          "max": 5.82
+        },
+        "send_ms": {
+          "n": 4,
+          "mean": 4.88,
+          "median": 4.93,
+          "min": 4.41,
+          "max": 5.25
+        },
+        "connect_to_deliver_ms": {
+          "n": 4,
+          "mean": 1.33,
+          "median": 1.28,
+          "min": 1.21,
+          "max": 1.54
+        },
+        "execute_ms": {
+          "n": 4,
+          "mean": 10.56,
+          "median": 10.38,
+          "min": 10.26,
+          "max": 11.22
+        },
+        "e2e_est_ms": {
+          "n": 4,
+          "mean": 5.07,
+          "median": 5.02,
+          "min": 4.95,
+          "max": 5.28
+        },
+        "throughput_delivery_Bps": 2134159,
+        "throughput_governed_Bps": 238583,
+        "bundles_per_s_governed": 84.1
+      },
+      "chunk-4096": {
+        "cell": "chunk-4096",
+        "container_bytes": 2836,
+        "frames": 1,
+        "handshake_probe_ms": {
+          "n": 10,
+          "mean": 3.82,
+          "median": 3.51,
+          "min": 3.18,
+          "max": 6.19
+        },
+        "send_ms": {
+          "n": 4,
+          "mean": 4.6,
+          "median": 4.57,
+          "min": 4.41,
+          "max": 4.85
+        },
+        "connect_to_deliver_ms": {
+          "n": 4,
+          "mean": 1.16,
+          "median": 1.2,
+          "min": 0.99,
+          "max": 1.27
+        },
+        "execute_ms": {
+          "n": 4,
+          "mean": 10.37,
+          "median": 10.3,
+          "min": 10.2,
+          "max": 10.7
+        },
+        "e2e_est_ms": {
+          "n": 4,
+          "mean": 4.99,
+          "median": 5.02,
+          "min": 4.81,
+          "max": 5.1
+        },
+        "throughput_delivery_Bps": 2434429,
+        "throughput_governed_Bps": 245780,
+        "bundles_per_s_governed": 86.7
+      }
+    }
+  },
+  "pooled_n8": {
+    "size-211": {
+      "handshake_probe_ms": {
+        "n": 20,
+        "mean": 3.79,
+        "median": 3.55,
+        "min": 3.03,
+        "max": 6.67
+      },
+      "send_ms": {
+        "n": 8,
+        "mean": 4.46,
+        "median": 4.45,
+        "min": 4.25,
+        "max": 4.84
+      },
+      "connect_to_deliver_ms": {
+        "n": 8,
+        "mean": 1.18,
+        "median": 1.15,
+        "min": 1.01,
+        "max": 1.5
+      },
+      "execute_ms": {
+        "n": 8,
+        "mean": 10.68,
+        "median": 10.48,
+        "min": 10.02,
+        "max": 11.86
+      }
+    },
+    "size-4096": {
+      "handshake_probe_ms": {
+        "n": 20,
+        "mean": 3.98,
+        "median": 3.7,
+        "min": 3.23,
+        "max": 7.28
+      },
+      "send_ms": {
+        "n": 8,
+        "mean": 7.29,
+        "median": 4.45,
+        "min": 4.28,
+        "max": 26.95
+      },
+      "connect_to_deliver_ms": {
+        "n": 8,
+        "mean": 1.15,
+        "median": 1.15,
+        "min": 1.03,
+        "max": 1.25
+      },
+      "execute_ms": {
+        "n": 8,
+        "mean": 30.05,
+        "median": 25.72,
+        "min": 9.88,
+        "max": 72.75
+      }
+    },
+    "size-65536": {
+      "handshake_probe_ms": {
+        "n": 20,
+        "mean": 4.18,
+        "median": 4.01,
+        "min": 3.42,
+        "max": 6.63
+      },
+      "send_ms": {
+        "n": 8,
+        "mean": 5.0,
+        "median": 4.88,
+        "min": 4.22,
+        "max": 5.79
+      },
+      "connect_to_deliver_ms": {
+        "n": 8,
+        "mean": 1.43,
+        "median": 1.46,
+        "min": 1.12,
+        "max": 1.76
+      },
+      "execute_ms": {
+        "n": 8,
+        "mean": 11.69,
+        "median": 11.2,
+        "min": 10.33,
+        "max": 15.53
+      }
+    },
+    "size-262144": {
+      "handshake_probe_ms": {
+        "n": 20,
+        "mean": 3.7,
+        "median": 3.46,
+        "min": 3.18,
+        "max": 6.14
+      },
+      "send_ms": {
+        "n": 8,
+        "mean": 4.89,
+        "median": 4.72,
+        "min": 4.33,
+        "max": 5.71
+      },
+      "connect_to_deliver_ms": {
+        "n": 8,
+        "mean": 1.66,
+        "median": 1.66,
+        "min": 1.45,
+        "max": 1.89
+      },
+      "execute_ms": {
+        "n": 8,
+        "mean": 11.21,
+        "median": 11.15,
+        "min": 10.46,
+        "max": 12.02
+      }
+    },
+    "size-524288": {
+      "handshake_probe_ms": {
+        "n": 20,
+        "mean": 3.72,
+        "median": 3.46,
+        "min": 3.22,
+        "max": 6.2
+      },
+      "send_ms": {
+        "n": 8,
+        "mean": 4.56,
+        "median": 4.56,
+        "min": 4.16,
+        "max": 4.93
+      },
+      "connect_to_deliver_ms": {
+        "n": 8,
+        "mean": 2.04,
+        "median": 1.97,
+        "min": 1.72,
+        "max": 2.68
+      },
+      "execute_ms": {
+        "n": 8,
+        "mean": 13.84,
+        "median": 12.35,
+        "min": 10.94,
+        "max": 17.84
+      }
+    },
+    "chunk-256": {
+      "handshake_probe_ms": {
+        "n": 20,
+        "mean": 3.75,
+        "median": 3.51,
+        "min": 3.24,
+        "max": 6.14
+      },
+      "send_ms": {
+        "n": 8,
+        "mean": 4.69,
+        "median": 4.65,
+        "min": 4.17,
+        "max": 5.25
+      },
+      "connect_to_deliver_ms": {
+        "n": 8,
+        "mean": 1.31,
+        "median": 1.29,
+        "min": 1.17,
+        "max": 1.54
+      },
+      "execute_ms": {
+        "n": 8,
+        "mean": 10.62,
+        "median": 10.38,
+        "min": 9.94,
+        "max": 11.44
+      }
+    },
+    "chunk-4096": {
+      "handshake_probe_ms": {
+        "n": 20,
+        "mean": 3.77,
+        "median": 3.51,
+        "min": 3.18,
+        "max": 6.19
+      },
+      "send_ms": {
+        "n": 8,
+        "mean": 4.52,
+        "median": 4.52,
+        "min": 4.16,
+        "max": 4.85
+      },
+      "connect_to_deliver_ms": {
+        "n": 8,
+        "mean": 1.14,
+        "median": 1.14,
+        "min": 0.99,
+        "max": 1.27
+      },
+      "execute_ms": {
+        "n": 8,
+        "mean": 10.46,
+        "median": 10.34,
+        "min": 10.0,
+        "max": 11.14
+      }
+    }
+  },
+  "findings": {
+    "wire_size_fixed": "body_bytes is 836 bytes and the container 2,836 bytes for EVERY artifact size (211 B..512 KiB): the envelope carries hashes, not artifact bytes. Verified loopback before the run and live (container_bytes 2833-2836 in every send).",
+    "validation_buffer_cap": "ValidationBuffer default max_envelopes=4, completed records never evicted: a destination process refuses its 5th distinct envelope with buffer_full. Pilot run: 4 delivered, 66 refused. Workaround (harness-only, no product change): one fresh destination world per cell.",
+    "artifact_verify_cost": "connect_to_deliver rises with artifact size (pooled means 1.18 ms at 211 B -> 2.04 ms at 512 KiB): deliver() re-reads + SHA-256s the artifact file twice (get + verify_at_load); execute() does it twice more.",
+    "frame_count_cost": "12 frames cost ~0.15-0.2 ms more than 1 frame in delivery (chunk-256 pooled c2d 1.31 vs size-211 1.18); sender-side send is unchanged (~4.7 vs ~4.5 ms).",
+    "execute_dominates": "execute() is ~10-11 ms typical (kernel consume + SQLite replay spend + anchor fsync + evidence append) vs ~1.2 ms delivery: governed throughput ~85 bundles/s vs ~870 bundles/s delivery-only at 211 B.",
+    "outliers": "run1 size-4096 cell: execute 40.94-72.75 ms (4/4) and one send 26.95 ms; run2 same cell: execute 9.88-10.50 ms, sends 4.28-4.48 ms. Transient host/disk variance, not artifact-size-related (Beta load 0.04 at the time). Reported per-run, not pooled."
+  },
+  "loopback_reference": {
+    "handshake_probe_ms_mean": 3.18,
+    "send_ms_mean": 3.3,
+    "connect_to_deliver_ms": "0.95-1.26",
+    "execute_ms": "13.42-17.83"
+  },
+  "clock_note": "Both machines NTPSynchronized=yes (systemd-timesyncd). No cross-clock end-to-end is claimed: the SSH-measured htch-runtime<->Beta wall offset (~+1.45 s, +/-30 ms jitter over a ~1.2 s SSH RTT) has uncertainty larger than the end-to-end itself. All headline numbers are single-clock.",
+  "cleanup_verified": {
+    "private_keys_remaining": 0,
+    "processes": 0,
+    "port_18444": "closed both ends",
+    "installed_preview": "unchanged (Beta .58, Dev .59)"
+  }
+}

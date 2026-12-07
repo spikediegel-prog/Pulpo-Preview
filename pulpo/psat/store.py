@@ -35,9 +35,13 @@ prove the property (a snapshot restore that wipes the DB tables
 does not rewrite the anchor), and the separation rule is recorded
 here and in PSAT-WIRE-V1.md so a Beta deployment cannot silently
 collapse it. If the anchor is missing for a pre-existing DB, or
-corrupt, the store is UNPROVEN — fail-closed. A crash between the
-DB commit and the anchor write likewise leaves the store UNPROVEN
-until an operator re-issues / recovers it; that is by design.
+corrupt, the store is UNPROVEN — fail-closed. A crash between
+the DB commit and the anchor write leaves the anchor exactly one
+spend behind the DB; that — and only that — is recoverable, at
+open and in-process, by ``recover_anchor()``, which re-proves
+the exactly-one-append-ahead condition before rewriting the
+checkpoint. Anything else stays UNPROVEN until an operator
+re-issues / recovers it; that is by design.
 
 Two logical stores (F2, independent check): delivery dedup by nonce
 and the spend record at the gate are separate logical stores with
@@ -67,6 +71,9 @@ CREATE TABLE IF NOT EXISTS ledger (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     permit_id TEXT NOT NULL, envelope_id TEXT NOT NULL, nonce TEXT NOT NULL,
     spent_at_ns INTEGER NOT NULL, prev_hash TEXT NOT NULL, record_hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS clock_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    high_water_mark_ns INTEGER NOT NULL);
 """
 
 ANCHOR_VERSION = 1
@@ -109,6 +116,17 @@ class ReplayStore:
             if anchor is None:
                 self.unproven = True
                 self.unproven_reason = reason or "recovery checkpoint anchor unreadable"
+            elif not self.verify_integrity():
+                # A crash between the DB commit and the anchor
+                # write leaves the anchor exactly one spend
+                # behind the DB. That — and only that — is
+                # recoverable at open: recover_anchor() re-proves
+                # the exactly-one-append-ahead condition and
+                # rewrites the checkpoint. A wipe, corruption, or
+                # tamper cannot pass that condition and stays
+                # UNPROVEN (unproven + reason already set by the
+                # failed verify above).
+                self.recover_anchor()
 
     def close(self):
         self.conn.close()
@@ -173,6 +191,45 @@ class ReplayStore:
         return anchor, None
 
     # -- integrity -----------------------------------------------------
+    def _verify_db(self) -> tuple[bool, str]:
+        """DB-internal checks only: sqlite integrity, ledger chain,
+        spent / nonce cross-checks against the ledger. No anchor —
+        the anchor is the external proof, checked separately by
+        ``verify_integrity`` and by ``recover_anchor``."""
+        try:
+            row = self.conn.execute("PRAGMA integrity_check").fetchone()
+            if not row or row[0] != "ok":
+                return False, f"sqlite integrity_check: {row}"
+            rows = self.conn.execute(
+                "SELECT seq, permit_id, envelope_id, nonce, spent_at_ns, prev_hash, record_hash "
+                "FROM ledger ORDER BY seq"
+            ).fetchall()
+            prev = "0" * 64  # genesis prev_hash
+            for seq, permit_id, envelope_id, nonce, spent_at_ns, prev_hash, record_hash in rows:
+                if prev_hash != prev:
+                    return False, f"ledger chain break at seq {seq}: prev_hash mismatch"
+                rec = {"seq": seq, "permit_id": permit_id, "envelope_id": envelope_id,
+                       "nonce": nonce, "spent_at_ns": spent_at_ns, "prev_hash": prev_hash}
+                if sha256_hex(canonical_bytes(rec)) != record_hash:
+                    return False, f"ledger chain break at seq {seq}: record_hash mismatch"
+                prev = record_hash
+            # Cross-check: every spent permit must have a ledger entry.
+            spent = {r[0] for r in self.conn.execute("SELECT permit_id FROM spent_permits")}
+            ledger_permits = {r[1] for r in rows}
+            if spent != ledger_permits:
+                return False, "spent_permits / ledger mismatch"
+            # F2: cross-check the nonce dedup store against the ledger
+            # too — every used nonce must have a ledger entry with the
+            # same nonce + envelope, and vice versa.
+            nonces = {(r[0], r[1]) for r in self.conn.execute(
+                "SELECT nonce, envelope_id FROM used_nonces")}
+            ledger_nonces = {(r[3], r[2]) for r in rows}
+            if nonces != ledger_nonces:
+                return False, "used_nonces / ledger mismatch"
+            return True, ""
+        except sqlite3.DatabaseError as e:
+            return False, f"sqlite error: {e}"
+
     def verify_integrity(self) -> bool:
         """Re-prove the store. Returns True only if DB + ledger chain
         + nonce cross-check + recovery checkpoint anchor all hold."""
@@ -183,54 +240,91 @@ class ReplayStore:
             anchor, reason = self._load_anchor()
             if anchor is None:
                 return self._fail(reason or self.unproven_reason)
+        ok, reason = self._verify_db()
+        if not ok:
+            return self._fail(reason)
+        # F1: recovery checkpoint anchor — the DB must match the
+        # spend state anchored outside the restored DB.
+        anchor, reason = self._load_anchor()
+        if anchor is None:
+            return self._fail(reason or "recovery checkpoint anchor missing")
+        state = self._anchor_state()
+        for key in ("head_hash", "max_seq", "spent_count", "spent_hash",
+                    "nonce_count", "nonce_hash", "revoked_count", "revoked_hash"):
+            if anchor.get(key) != state[key]:
+                return self._fail(
+                    f"recovery checkpoint anchor mismatch: {key} "
+                    f"anchor={anchor.get(key)!r} db={state[key]!r} "
+                    f"(spend state lost — consistent snapshot restore?)")
+        self.unproven = False
+        self.unproven_reason = ""
+        return True
+
+    def recover_anchor(self) -> bool:
+        """Rewrite the recovery checkpoint anchor from the live DB —
+        but ONLY when the DB is exactly one ledger append ahead of
+        the anchor.
+
+        The proof: ``spend()`` advances the anchor after every
+        commit, so in normal operation the anchor never lags the
+        DB. The DB can be exactly one append ahead only if a
+        spend committed and the anchor write then failed or the
+        process crashed before it — the anchor-write sub-window
+        of the kernel-consume / replay-spend crash window. A
+        restore can only move the DB *behind* the anchor (it
+        loses spends); it can never move it exactly one append
+        ahead with the ledger chain and the spent / nonce
+        cross-checks still holding. So "exactly one append
+        ahead, chain + cross-checks hold, revoked state
+        identical" proves the spend is genuine and the anchor
+        is merely stale — rewriting it from the DB is sound.
+
+        Anything else — a wipe, corruption, a missing anchor,
+        the DB behind the anchor, or more than one append ahead
+        — returns False and the store stays UNPROVEN. In
+        particular this must NEVER be used to bless a store
+        after a restore: a wiped DB is not one append ahead, so
+        it cannot pass. Returns True only if the store then
+        fully verifies (DB + rewritten anchor).
+        """
+        anchor, _reason = self._load_anchor()
+        if anchor is None:
+            return False
+        ok, _reason = self._verify_db()
+        if not ok:
+            return False
+        state = self._anchor_state()
+        rows = self.conn.execute(
+            "SELECT seq, permit_id, envelope_id, nonce, spent_at_ns, prev_hash, record_hash "
+            "FROM ledger ORDER BY seq"
+        ).fetchall()
+        if not rows:
+            return False
+        last = rows[-1]
+        # Exactly one append ahead of the anchor, and the new
+        # entries are the last record's permit + nonce.
+        if state["max_seq"] != anchor.get("max_seq", -1) + 1:
+            return False
+        prev_head = rows[-2][6] if len(rows) > 1 else "0" * 64
+        if anchor.get("head_hash") != prev_head:
+            return False
+        if state["spent_count"] != anchor.get("spent_count", -1) + 1:
+            return False
+        if state["nonce_count"] != anchor.get("nonce_count", -1) + 1:
+            return False
+        if state["revoked_count"] != anchor.get("revoked_count"):
+            return False
+        if state["revoked_hash"] != anchor.get("revoked_hash"):
+            return False
+        spent = {r[0] for r in self.conn.execute("SELECT permit_id FROM spent_permits")}
+        nonces = {r[0] for r in self.conn.execute("SELECT nonce FROM used_nonces")}
+        if last[1] not in spent or last[3] not in nonces:
+            return False
         try:
-            row = self.conn.execute("PRAGMA integrity_check").fetchone()
-            if not row or row[0] != "ok":
-                return self._fail(f"sqlite integrity_check: {row}")
-            rows = self.conn.execute(
-                "SELECT seq, permit_id, envelope_id, nonce, spent_at_ns, prev_hash, record_hash "
-                "FROM ledger ORDER BY seq"
-            ).fetchall()
-            prev = "0" * 64  # genesis prev_hash
-            for seq, permit_id, envelope_id, nonce, spent_at_ns, prev_hash, record_hash in rows:
-                if prev_hash != prev:
-                    return self._fail(f"ledger chain break at seq {seq}: prev_hash mismatch")
-                rec = {"seq": seq, "permit_id": permit_id, "envelope_id": envelope_id,
-                       "nonce": nonce, "spent_at_ns": spent_at_ns, "prev_hash": prev_hash}
-                if sha256_hex(canonical_bytes(rec)) != record_hash:
-                    return self._fail(f"ledger chain break at seq {seq}: record_hash mismatch")
-                prev = record_hash
-            # Cross-check: every spent permit must have a ledger entry.
-            spent = {r[0] for r in self.conn.execute("SELECT permit_id FROM spent_permits")}
-            ledger_permits = {r[1] for r in rows}
-            if spent != ledger_permits:
-                return self._fail("spent_permits / ledger mismatch")
-            # F2: cross-check the nonce dedup store against the ledger
-            # too — every used nonce must have a ledger entry with the
-            # same nonce + envelope, and vice versa.
-            nonces = {(r[0], r[1]) for r in self.conn.execute(
-                "SELECT nonce, envelope_id FROM used_nonces")}
-            ledger_nonces = {(r[3], r[2]) for r in rows}
-            if nonces != ledger_nonces:
-                return self._fail("used_nonces / ledger mismatch")
-            # F1: recovery checkpoint anchor — the DB must match the
-            # spend state anchored outside the restored DB.
-            anchor, reason = self._load_anchor()
-            if anchor is None:
-                return self._fail(reason or "recovery checkpoint anchor missing")
-            state = self._anchor_state()
-            for key in ("head_hash", "max_seq", "spent_count", "spent_hash",
-                        "nonce_count", "nonce_hash", "revoked_count", "revoked_hash"):
-                if anchor.get(key) != state[key]:
-                    return self._fail(
-                        f"recovery checkpoint anchor mismatch: {key} "
-                        f"anchor={anchor.get(key)!r} db={state[key]!r} "
-                        f"(spend state lost — consistent snapshot restore?)")
-            self.unproven = False
-            self.unproven_reason = ""
-            return True
-        except sqlite3.DatabaseError as e:
-            return self._fail(f"sqlite error: {e}")
+            self._write_anchor()
+        except OSError:
+            return False
+        return self.verify_integrity()
 
     def _fail(self, reason: str) -> bool:
         self.unproven = True
@@ -255,12 +349,41 @@ class ReplayStore:
             "SELECT record_hash FROM ledger ORDER BY seq DESC LIMIT 1").fetchone()
         return row[0] if row else "0" * 64
 
+    # -- clock discipline mark (G1) ------------------------------------
+    def get_clock_mark(self) -> int:
+        """The persisted high-water mark, or 0 if none was ever
+        written. The mark is freshness state, not spend state:
+        it is deliberately NOT covered by the anchor (see
+        ``pulpo.psat.clock`` for why a rolled-back mark cannot
+        re-validate a live permit)."""
+        row = self.conn.execute(
+            "SELECT high_water_mark_ns FROM clock_state WHERE id=1").fetchone()
+        return row[0] if row else 0
+
+    def set_clock_mark(self, mark_ns: int):
+        """Persist a high-water mark. Monotonic by construction:
+        a mark that is not ahead of the stored one is a no-op,
+        so no caller — and no clock step — can move the
+        persisted mark backward."""
+        if type(mark_ns) is not int or mark_ns < 0:
+            raise ValueError("clock mark must be a non-negative int")
+        self.conn.execute(
+            "INSERT INTO clock_state (id, high_water_mark_ns) VALUES (1, ?) "
+            "ON CONFLICT(id) DO UPDATE SET high_water_mark_ns=excluded.high_water_mark_ns "
+            "WHERE excluded.high_water_mark_ns > clock_state.high_water_mark_ns",
+            (mark_ns,))
+        self.conn.commit()
+
     # -- writes --------------------------------------------------------
     def spend(self, permit_id: str, envelope_id: str, nonce: str, spent_at_ns: int):
         """Spend a permit + nonce atomically, appending to the ledger,
         then advance the recovery checkpoint anchor to the new state.
         A crash / failure between the DB commit and the anchor write
-        leaves the store UNPROVEN on the next verify (fail-closed)."""
+        leaves the anchor exactly one spend behind the DB; that is
+        recoverable at the next open (see __init__ /
+        ``recover_anchor``) and, in the execute path, in-process —
+        it is the only anchor staleness that can be re-proven, so a
+        wipe or corruption still fails closed as UNPROVEN."""
         prev = self.head_hash()
         seq = self.conn.execute("SELECT COALESCE(MAX(seq),0)+1 FROM ledger").fetchone()[0]
         rec = {"seq": seq, "permit_id": permit_id, "envelope_id": envelope_id,

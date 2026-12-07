@@ -18,8 +18,12 @@ wheel over an existing ROCm build; install pytest in that environment if it is
 not already present. GPU tests skip accelerator-only cases when no GPU runtime
 is available.
 
-The zero-dependency core CI route remains:
+The core CI route remains (the `unit-tests` job installs
+`cryptography==50.0.2` first — the repo pin from `pyproject.toml` — since
+2026-12-07, because the PSAT buffer test imports `pulpo.psat`, whose keys
+module needs it; the job is otherwise dependency-free):
 
 ```bash
+python -m pip install 'cryptography==50.0.2'
 python -W error -m unittest discover -s tests -v
 ```

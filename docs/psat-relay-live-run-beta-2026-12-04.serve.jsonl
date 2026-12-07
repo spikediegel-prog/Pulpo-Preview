@@ -1,0 +1,4 @@
+{"attempt": 1, "outcome": "transport_error", "reason": "bundle incomplete: TimeoutError: ", "snapshot": {"received": 0, "invalid": 0, "truncated": 0, "timed_out": 0, "capacity_rejected": 0, "connections_rejected": 0, "io_errors": 0, "internal_faults": 0, "discarded_on_close": 0, "tls_fingerprint_rejected": 0, "pending_frames": 0, "retained_payload_bytes": 0, "active_connections": 0, "closed": false}, "tls_version": null}
+{"attempt": 2, "outcome": "delivered+executed", "envelope_id": "b1a9a9588d464f12a7230619c2c518b9", "receipt": "RECEIPT", "executed": true, "artifact_bytes": 211, "tls_version": "TLSv1.3"}
+{"attempt": 3, "outcome": "refusal:replay", "reason": "replay: permit already spent or nonce already used", "tls_version": "TLSv1.3"}
+{"attempt": 4, "outcome": "refusal:permit_expired", "reason": "permit_expired: permit expired", "tls_version": "TLSv1.3"}
