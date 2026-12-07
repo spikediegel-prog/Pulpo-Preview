@@ -24,3 +24,4 @@ packages = ["pulpo", "pulpo.verifier", "pulpo.psat", "pulpo.p3"]
 
 [tool.setuptools.package-data]
 pulpo = ["assets/*.png"]
+"pulpo.psat" = ["artifacts/*.json"]
