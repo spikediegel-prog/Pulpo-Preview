@@ -75,7 +75,7 @@ support evidence. No upload or external messaging is introduced.
    private preferences file through Remember/Forget. Restoring changes ephemeral
    selectors/ranges/navigation. Existing source readers remain the only read
    paths; the new Evidence gate narrows implicit reads for restored selections.
-4. **Evidence:** [exact WSL logs, source hashes and native captures](control-center-evidence/wsl-session/README.md).
+4. **Evidence:** [exact WSL logs, source hashes and native captures](control-center-evidence/wsl/wsl-session/README.md).
    Tests exercise actual private persistence/replacement/forget, unsafe and
    malformed files, failed replacement cleanup, no default/close writes, a new
    ControlCenter restoring saved source locations without reader calls,

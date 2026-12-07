@@ -6,7 +6,7 @@ test log hashes. This feature is explicitly WSL-only.
 
 | Prior WSL System view | New WSL-only checklist |
 | --- | --- |
-| ![Prior Source health](../source-health/pulpo-source-health-after.png) | ![Setup readiness](pulpo-wsl-readiness-overview.png) |
+| ![Prior Source health](../../source-health/pulpo-source-health-after.png) | ![Setup readiness](pulpo-wsl-readiness-overview.png) |
 
 The prior native image was captured for `335e05f`. Its application code is
 identical to the merged base of this change (`git diff 335e05f 8b6b33e -- pulpo`
@@ -49,4 +49,4 @@ remain included in the complete core suite.
 The evidence does not prove authenticated sources, certificate trust, site
 access, collector setup/uptime, current deployment policy, complete action
 chains, external consequences or governance enforcement. See [scope, required
-change record and eight-pass review](../../WSL_SETUP_READINESS.md).
+change record and eight-pass review](../../../WSL_SETUP_READINESS.md).

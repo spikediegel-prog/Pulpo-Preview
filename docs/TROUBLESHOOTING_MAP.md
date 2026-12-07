@@ -15,7 +15,7 @@ Troubleshooting in Pulpo has two layers: the general living record of what broke
 
 ## Related
 
-- `docs/control-center-evidence/wsl-troubleshooting/README.md` — the test evidence for the WSL troubleshooting center; it links back to `WSL_TROUBLESHOOTING.md`.
+- `docs/control-center-evidence/wsl/wsl-troubleshooting/README.md` — the test evidence for the WSL troubleshooting center; it links back to `WSL_TROUBLESHOOTING.md`.
 - The WSL guides (`docs/WSL_*.md`, 11 files) and the seven `wsl-*/` evidence subfolders are proposal 3 (unify the WSL material), out of scope here.
 
 ## Overlaps and conflicts
