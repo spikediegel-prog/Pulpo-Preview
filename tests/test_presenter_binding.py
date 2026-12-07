@@ -71,6 +71,23 @@ def rejection_reasons(kernel):
     ]
 
 
+class TruthyPresenterVerifier:
+    """Wraps a real presenter verifier but returns 1/0, not True/False.
+
+    A verifier whose verify() returns a truthy non-True value must be
+    refused exactly like a False return: only literal True verifies.
+    """
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def sign(self, payload):
+        return self._inner.sign(payload)
+
+    def verify(self, payload, signature):
+        return 1 if self._inner.verify(payload, signature) else 0
+
+
 class BoundConsumeTests(unittest.TestCase):
     def test_bound_permit_spends_for_its_presenter_with_valid_proof(self):
         kernel = make_kernel()
@@ -83,6 +100,34 @@ class BoundConsumeTests(unittest.TestCase):
         # Single-use still holds after a bound spend.
         self.assertFalse(
             kernel.consume(decision.permit, INTENT, presenter=PRESENTER, presenter_proof=proof)
+        )
+
+    def test_truthy_non_true_verifier_result_is_refused_and_permit_not_burned(self):
+        # The presenter gate used a truthiness check while every other
+        # verifier path in the kernel requires literal True: a verifier
+        # returning 1 for a valid proof spent the permit. Only True
+        # verifies; the refusal must not burn the permit.
+        state = InMemoryKernelState()
+        inner = HmacPresenterVerifier(b"presenter-secret")
+        kernel = GovernanceKernel(
+            Policy(frozenset({"write"}), 100),
+            SECRET,
+            clock=lambda: NOW,
+            state=state,
+            presenter_verifiers={PRESENTER: TruthyPresenterVerifier(inner)},
+        )
+        token = kernel.evaluate(INTENT, presenter=PRESENTER).permit
+        proof = proof_for(kernel, inner, token, INTENT, PRESENTER)
+        self.assertFalse(
+            kernel.consume(token, INTENT, presenter=PRESENTER, presenter_proof=proof)
+        )
+        self.assertEqual(rejection_reasons(kernel), ["permit_presenter_mismatch"])
+        proper = make_kernel(state=state)
+        proper_proof = proof_for(
+            proper, proper._presenter_verifiers[PRESENTER], token, INTENT, PRESENTER
+        )
+        self.assertTrue(
+            proper.consume(token, INTENT, presenter=PRESENTER, presenter_proof=proper_proof)
         )
 
     def test_missing_proof_refused_and_permit_not_burned(self):

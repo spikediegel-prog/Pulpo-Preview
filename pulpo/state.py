@@ -1213,7 +1213,10 @@ class SQLiteKernelState:
         for index, (row, signature) in enumerate(zip(rows, signatures)):
             record_hash = row[5]
             if signature is not None:
-                if signer is None or not signer.verify(record_hash, signature):
+                # Strict, as on every other verifier path: only
+                # literal True verifies. A truthy non-True result
+                # from a signer is a refusal, not a verification.
+                if signer is None or signer.verify(record_hash, signature) is not True:
                     return False
             elif signer is not None and index >= self.legacy_audit_records:
                 return False

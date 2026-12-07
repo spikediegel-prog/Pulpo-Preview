@@ -1041,7 +1041,15 @@ class GovernanceKernel:
         return envelope
 
     def _recorded_policy_head(self) -> dict[str, Any] | None:
-        """Latest policy head recorded in the canonical audit chain, if any."""
+        """Latest policy head recorded in the canonical audit chain, if any.
+
+        A policy_head_accepted event whose payload is not a
+        well-formed head fails closed instead of being skipped: the
+        hash chain proves the event is in the chain, not that its
+        contents are valid, and silently dropping it would let the
+        kernel govern under a view of authority history that omits a
+        head event.
+        """
 
         head: dict[str, Any] | None = None
         for record in self.audit:
@@ -1049,11 +1057,11 @@ class GovernanceKernel:
                 continue
             payload = record.get("payload", {})
             if not isinstance(payload, dict):
-                continue
+                raise PolicyEnvelopeError("recorded policy head event is malformed")
             if type(payload.get("policy_version")) is not int:
-                continue
+                raise PolicyEnvelopeError("recorded policy head event is malformed")
             if not _is_sha256(payload.get("policy_hash")):
-                continue
+                raise PolicyEnvelopeError("recorded policy head event is malformed")
             head = payload
         return head
 
@@ -1789,7 +1797,11 @@ class GovernanceKernel:
             verified = verifier.verify(payload, presenter_proof)
         except Exception:
             verified = False
-        if not verified:
+        # Strict verification semantics, as on every other verifier
+        # path in this kernel: only literal True verifies. A truthy
+        # non-True result -- 1, a truthy object, an indeterminate
+        # verifier answer -- is a refusal, not a proof.
+        if verified is not True:
             return "permit_presenter_mismatch"
         return None
 
@@ -1988,11 +2000,13 @@ class GovernanceKernel:
                 if era_rank is not None and era_rank < max_era_rank:
                     report.update({"ok": False, "reason": "audit_signature_downgrade", "failed_record": index})
                     return report
-                if signer is None or not signer.verify(record["hash"], signature):
+                if signer is None or signer.verify(record["hash"], signature) is not True:
                     # With no signer configured there is nothing a
                     # signature could be verified against, so a present
                     # signature on an unsigned chain is itself a
                     # forgery-shaped anomaly: fail rather than ignore.
+                    # Strict, as on every other verifier path: only
+                    # literal True verifies.
                     report.update({"ok": False, "reason": "audit_signature_invalid", "failed_record": index})
                     return report
                 if era_rank is not None:
