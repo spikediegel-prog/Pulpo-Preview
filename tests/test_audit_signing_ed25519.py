@@ -524,5 +524,41 @@ class MixedEraTransitionTests(unittest.TestCase):
         self.assertEqual("audit_signature_invalid", report["reason"])
 
 
+class TruthyAuditSigner:
+    """Wraps a real audit signer but returns 1/0, not True/False."""
+
+    algorithm = "hmac-sha256"
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def sign(self, record_hash):
+        return self._inner.sign(record_hash)
+
+    def verify(self, record_hash, signature):
+        return 1 if self._inner.verify(record_hash, signature) else 0
+
+
+class TruthyAuditSignerTests(unittest.TestCase):
+    """Audit signature checks used truthiness, not literal True.
+
+    A signer returning 1 for a valid signature was accepted by the
+    audit report and by the boot path, while every other verifier
+    path in the kernel requires literal True. Only True verifies.
+    """
+
+    def test_truthy_non_true_audit_signature_is_refused(self):
+        state = InMemoryKernelState(audit_signer=TruthyAuditSigner(AuditSigner(HMAC_SECRET)))
+        kernel = kernel_for(state)
+        evaluate(kernel, 1)
+        report = kernel.verify_audit_report()
+        self.assertFalse(report["ok"])
+        self.assertEqual("audit_signature_invalid", report["reason"])
+        # The boot path refuses the chain too: a kernel reopening
+        # this state cannot construct.
+        with self.assertRaisesRegex(StateIntegrityError, "audit chain is invalid"):
+            kernel_for(state)
+
+
 if __name__ == "__main__":
     unittest.main()

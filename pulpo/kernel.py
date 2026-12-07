@@ -1789,7 +1789,11 @@ class GovernanceKernel:
             verified = verifier.verify(payload, presenter_proof)
         except Exception:
             verified = False
-        if not verified:
+        # Strict verification semantics, as on every other verifier
+        # path in this kernel: only literal True verifies. A truthy
+        # non-True result -- 1, a truthy object, an indeterminate
+        # verifier answer -- is a refusal, not a proof.
+        if verified is not True:
             return "permit_presenter_mismatch"
         return None
 
@@ -1988,11 +1992,13 @@ class GovernanceKernel:
                 if era_rank is not None and era_rank < max_era_rank:
                     report.update({"ok": False, "reason": "audit_signature_downgrade", "failed_record": index})
                     return report
-                if signer is None or not signer.verify(record["hash"], signature):
+                if signer is None or signer.verify(record["hash"], signature) is not True:
                     # With no signer configured there is nothing a
                     # signature could be verified against, so a present
                     # signature on an unsigned chain is itself a
                     # forgery-shaped anomaly: fail rather than ignore.
+                    # Strict, as on every other verifier path: only
+                    # literal True verifies.
                     report.update({"ok": False, "reason": "audit_signature_invalid", "failed_record": index})
                     return report
                 if era_rank is not None:
