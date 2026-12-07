@@ -1,5 +1,7 @@
 # E1 Linux service sandbox
 
+> **Record note — added 2026-12-07:** Record date 2026-10-28 — historical record, not a live status statement.
+
 Current status: Verified bounded system-service fixture at
 44270dfa44f414a583539eb0f2ea37ad17ef20bf. Full E1 and production readiness remain
 unverified. Earlier sections retain failed attempts and their classifications;

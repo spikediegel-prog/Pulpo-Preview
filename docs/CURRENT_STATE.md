@@ -1,5 +1,7 @@
 # Pulpo Current State
 
+> **Snapshot note — added 2026-12-07:** Status date 2026-09-20 — historical snapshot, superseded as a statement of current state.
+
 Status date: 2026-09-20
 
 ## Canonical source

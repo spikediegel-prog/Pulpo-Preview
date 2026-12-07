@@ -1,5 +1,7 @@
 # Pulpo Preview E1 acceptance check — 2026-10-29
 
+> **Record note — added 2026-12-07:** Record date 2026-10-29 — historical record, not a live status statement.
+
 Scope update: see `E1_SCOPE_CLOSURE_20261029.md` for the later bounded E1 closure
 and the user's external-storage responsibility decision. This document retains
 the exact historical acceptance results and original gaps below; external

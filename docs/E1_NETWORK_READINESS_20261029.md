@@ -1,5 +1,7 @@
 # E1 Linux enterprise network observations
 
+> **Record note — added 2026-12-07:** Record date 2026-10-29 — historical record, not a live status statement.
+
 Classification: Verified bounded fixture behavior; Recorded host configuration.
 No deployment-readiness or governance-enforcement attestation is produced.
 Parent checkpoint: 017b67c651af7ea51a1c1866e45d0e31225b4090.

@@ -1,5 +1,7 @@
 # E1 storage-pressure diagnostics
 
+> **Record note — added 2026-12-07:** Record date 2026-10-29 — historical record, not a live status statement.
+
 Classification: Verified bounded diagnostic/test behavior; Recorded host capacity.
 Parent checkpoint: b6408929426eba5ff106488c7626e57c4141582d. No production
 admission, archival, retention or pruning capability is added.
