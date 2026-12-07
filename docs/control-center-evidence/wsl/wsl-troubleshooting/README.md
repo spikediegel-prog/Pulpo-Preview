@@ -1,6 +1,6 @@
 # Recorded WSL troubleshooting evidence
 
-Scope, authority boundary and required analytical review: [WSL troubleshooting](../../WSL_TROUBLESHOOTING.md).
+Scope, authority boundary and required analytical review: [WSL troubleshooting](../../../WSL_TROUBLESHOOTING.md).
 
 ## Tests
 

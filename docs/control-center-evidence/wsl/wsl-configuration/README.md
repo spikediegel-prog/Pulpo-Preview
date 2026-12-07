@@ -1,6 +1,6 @@
 # Recorded WSL Configuration Comparison evidence
 
-Scope and required eight-point/eight-pass record: [Configuration Comparison](../../WSL_CONFIGURATION_COMPARISON.md).
+Scope and required eight-point/eight-pass record: [Configuration Comparison](../../../WSL_CONFIGURATION_COMPARISON.md).
 
 ## Validation
 

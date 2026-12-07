@@ -81,7 +81,7 @@ cleanup is unverified.
    observed, not copied or bypassed. No schema/API changes, second executor,
    ledger, persistent history or new save route. Local hints remain subject to
    existing correctness and applicability checks.
-4. **Evidence:** [WSL native captures, actual disposable benchmark, exact logs and source hashes](control-center-evidence/wsl-configuration/README.md).
+4. **Evidence:** [WSL native captures, actual disposable benchmark, exact logs and source hashes](control-center-evidence/wsl/wsl-configuration/README.md).
    Tests cover defaults/fallback/rollback metadata, bounded/non-regular/changing
    profiles, candidate validation, exact report/context matches, expiry/future
    clocks, malformed reports, source/machine/profile changes, no idle reads,
