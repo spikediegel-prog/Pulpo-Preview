@@ -1,5 +1,7 @@
 # E1 disk recovery on the personal Ubuntu VM
 
+> **Record note — added 2026-12-07:** Record date 2026-10-29 — historical record, not a live status statement.
+
 Current classification: Verified bounded disk-backed canonical-kernel fixture
 in both transient user services and the hardened system-service profile, at
 8c542ae0fb825eada5ee2137852ad899c4908e01. Machine reboot and physical power-loss

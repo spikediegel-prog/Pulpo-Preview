@@ -1,5 +1,7 @@
 # E3 native Ubuntu state-upgrade proof
 
+> **Record note — added 2026-12-07:** Record date 2026-10-29 — historical record, not a live status statement.
+
 Verified on 2026-10-29 using synthetic state only. The existing canonical kernel
 and SQLite migration remain the sole writer; no authority or product runtime
 change is introduced by this test script.

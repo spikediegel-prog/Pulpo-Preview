@@ -1,5 +1,7 @@
 # Pulpo Phase II — Operational Hardening and External Reproduction
 
+> **Snapshot note — added 2026-12-07:** Date not stated in file — Phase II contract, status Proposed, era 2026-09-20/21 by content (Inferred).
+
 Status: **Proposed phase contract / review required**
 
 Phase entry point: protected `main` at `8e1aab5daaba55228189c994ddad5b86b5aed8ae` (PR #229).

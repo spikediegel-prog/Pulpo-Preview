@@ -1,5 +1,7 @@
 # E2 canonical-owner operational projection
 
+> **Record note — added 2026-12-07:** Date UNKNOWN — not stated in file or filename.
+
 The explicit `pulpo.operational_export` API projects public status from an
 **already-owning** `PulpoOrchestrator` / `GovernanceKernel`, in its owning thread
 at an idle boundary. It does not construct a kernel, retain an extra writer,

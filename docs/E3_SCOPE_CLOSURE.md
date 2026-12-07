@@ -1,5 +1,7 @@
 # E3 Ubuntu/Linux bounded scope closure
 
+> **Record note — added 2026-12-07:** Record date 2026-10-29 — historical record, not a live status statement. Signing statement expiry (Unix 1793932165, 2026-11-06 UTC) is past relative to later release work — needs fresh verification per the file itself.
+
 2026-10-29 (America/Phoenix): the agreed E3 Ubuntu engineering test scope is
 complete. This is fixture/candidate qualification, not production certification,
 publication, merge or deployment authorization.
