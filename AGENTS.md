@@ -109,3 +109,5 @@ Every material pull request must state:
 
 Executable behavior and adversarial tests at the exact commit outrank documents,
 chat summaries, screenshots, plans, prototypes, and marketing claims.
+
+Documentation index: [docs/INDEX.md](docs/INDEX.md) (map of `docs/`) and [docs/CHANGE_RECORDS_INDEX.md](docs/CHANGE_RECORDS_INDEX.md) (all 37 change records).
