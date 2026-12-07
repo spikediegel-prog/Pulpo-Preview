@@ -3,7 +3,7 @@ from pathlib import Path
 import unittest
 
 
-DECISION_PATH = Path(__file__).parents[1] / "docs" / "governance" / "authority-boundary-v1.json"
+DECISION_PATH = Path(__file__).parents[1] / "docs" / "authority-boundary-v1.json"
 
 
 class AuthorityBoundaryDecisionTests(unittest.TestCase):
