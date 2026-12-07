@@ -1,4 +1,5 @@
 from dataclasses import asdict
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from pulpo import GovernanceKernel, Policy, SQLiteKernelState, StateIntegrityError
-from pulpo.audit_parallel import AuditVerificationEngine
+from pulpo.audit_parallel import AuditVerificationEngine, _canonical
 from pulpo.setup import synthetic_audit_rows
 import pulpo.audit_worker_pool as worker_pool
 
@@ -43,6 +44,23 @@ class AuditWorkerIsolationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "audit head"):
                 kernel.verify_audit()
 
+
+    def test_malformed_payload_shape_refused_by_engine(self):
+        # Hash-consistent rows whose payload is not a dict (or whose
+        # payload JSON does not decode at all) recompute consistently,
+        # so the engine used to accept them. The decoded payload shape
+        # is part of what verification proves.
+        cases = []
+        for payload in (["not", "a", "dict"], "not-a-dict"):
+            payload_json = _canonical(payload).decode()
+            body = {"event": "setup_calibration", "payload": payload, "previous_hash": "0" * 64, "timestamp_ns": 1}
+            digest = sha256(_canonical(body)).hexdigest()
+            cases.append(("setup_calibration", payload_json, "0" * 64, 1, digest))
+        cases.append(("setup_calibration", "this is not json", "0" * 64, 1, "f" * 64))
+        for row in cases:
+            with self.subTest(row=row[1][:20]):
+                with AuditVerificationEngine(cache_size=0) as engine:
+                    self.assertFalse(engine.verify_rows([row]))
 
     def test_cached_numeric_type_substitution_fails_closed(self):
         rows = synthetic_audit_rows(1)

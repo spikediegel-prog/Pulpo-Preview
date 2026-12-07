@@ -21,6 +21,14 @@ from typing import Any, Iterable, Sequence
 ZERO_HASH = "0" * 64
 
 
+def _is_sha256_hex(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(c in "0123456789abcdef" for c in value)
+    )
+
+
 def canonical_bytes(value: Any) -> bytes:
     return json.dumps(
         value,
@@ -267,6 +275,23 @@ def verify_audit_gpu(
     materialized = list(records)
     if not materialized:
         return True
+
+    # Validate record shape before dispatching to the accelerator:
+    # the digest covers the body as given, so a hash-consistent
+    # record with a non-dict payload, a non-string event, a
+    # non-integer timestamp, or a non-SHA-256 link or hash would
+    # recompute consistently and pass. The shape is part of what
+    # verification proves.
+    for record in materialized:
+        if (
+            not isinstance(record, dict)
+            or type(record.get("event")) is not str
+            or not isinstance(record.get("payload"), dict)
+            or type(record.get("timestamp_ns")) is not int
+            or not _is_sha256_hex(record.get("previous_hash"))
+            or not _is_sha256_hex(record.get("hash"))
+        ):
+            return False
 
     recomputed = gpu_record_digests(materialized, device=device, implementation=implementation)
     previous = ZERO_HASH

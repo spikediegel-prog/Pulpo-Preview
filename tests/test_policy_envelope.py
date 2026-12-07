@@ -26,6 +26,7 @@ from pulpo import (
     Intent,
     Policy,
     PolicyEnvelopeError,
+    StateIntegrityError,
 )
 from pulpo.kernel import policy_hash_for
 from pulpo.state import InMemoryKernelState
@@ -418,18 +419,28 @@ class PolicyEnvelopeP1RegressionTests(unittest.TestCase):
     # closed instead of disappearing from the interpretation of
     # authority history.
     def test_malformed_policy_head_event_is_refused_not_skipped(self):
-        malformed_payloads = [
-            {"policy_version": "2", "policy_hash": "a" * 64},
-            {"policy_version": 2},
-            ["not", "a", "dict"],
+        # Each malformed head is refused on the live path by the head
+        # reader on the next transition (audit verification does not
+        # re-run on every transition, so the reader is the guard
+        # there). At boot, the layer that understands the malformation
+        # refuses first: a non-dict payload is an audit-malformed
+        # record and fails boot verification, while a dict payload
+        # with head-wrong fields passes audit shape and is refused by
+        # the head reader during admission.
+        boot_failures = [
+            ({"policy_version": "2", "policy_hash": "a" * 64}, PolicyEnvelopeError, "recorded policy head event is malformed"),
+            ({"policy_version": 2}, PolicyEnvelopeError, "recorded policy head event is malformed"),
+            (["not", "a", "dict"], StateIntegrityError, "audit chain is invalid"),
         ]
-        for malformed in malformed_payloads:
+        for malformed, boot_exc, boot_message in boot_failures:
             state = InMemoryKernelState()
-            self.make_kernel(state=state)
+            kernel = self.make_kernel(state=state)
             state.append("policy_head_accepted", malformed, NOW)
             with self.assertRaisesRegex(
                 PolicyEnvelopeError, "recorded policy head event is malformed"
             ):
+                kernel.evaluate(self.intent_push)
+            with self.assertRaisesRegex(boot_exc, boot_message):
                 self.make_kernel(state=state)
         # A malformed head as the only head event: the kernel must not
         # silently adopt a genesis head over it.

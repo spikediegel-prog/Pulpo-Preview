@@ -524,6 +524,39 @@ class MixedEraTransitionTests(unittest.TestCase):
         self.assertEqual("audit_signature_invalid", report["reason"])
 
 
+class MalformedAuditRecordTests(unittest.TestCase):
+    """A hash-consistent record is not necessarily a well-formed one.
+
+    The digest covers the body as given, so a non-dict payload, a
+    non-string event, or a non-integer timestamp recomputes
+    consistently and used to pass verify_audit(). The chain's record
+    shape is part of what verification proves.
+    """
+
+    def test_malformed_record_shapes_are_refused(self):
+        cases = [
+            ("list payload", ("decision", ["not", "a", "dict"], NOW)),
+            ("string timestamp", ("decision", {"intent_hash": "x"}, "not-a-timestamp")),
+            ("integer event", (123, {"intent_hash": "x"}, NOW)),
+        ]
+        for label, args in cases:
+            with self.subTest(label=label):
+                state = InMemoryKernelState()
+                kernel = kernel_for(state)
+                evaluate(kernel, 1)
+                state.append(*args)
+                report = kernel.verify_audit_report()
+                self.assertFalse(report["ok"])
+                self.assertEqual("audit_record_malformed", report["reason"])
+                self.assertFalse(kernel.verify_audit())
+
+    def test_kernel_construction_refuses_pre_malformed_state(self):
+        state = InMemoryKernelState()
+        state.append("decision", ["not", "a", "dict"], NOW)
+        with self.assertRaisesRegex(StateIntegrityError, "audit chain is invalid"):
+            kernel_for(state)
+
+
 class TruthyAuditSigner:
     """Wraps a real audit signer but returns 1/0, not True/False."""
 
