@@ -67,7 +67,7 @@ and guide references are released during normal root teardown.
    active/closed state and optional-skip choice. Existing source readers, checks
    and explicit preferences save remain exclusively on their original pages.
    No policy, permit, grant, authority, service or performance setting changes.
-4. **Exact evidence:** [WSL test logs, source hashes and native captures](control-center-evidence/wsl-guide/README.md).
+4. **Exact evidence:** [WSL test logs, source hashes and native captures](control-center-evidence/wsl/wsl-guide/README.md).
    UI tests traverse all five steps with source readers and preference saves
    blocked, verify navigation/return position and optional skip, display an actual
    failed private temporary export read without raw error/path disclosure, retain

@@ -1,6 +1,6 @@
 # Recorded WSL usability evidence
 
-Scope and required eight-point/eight-pass review: [WSL usability](../../WSL_USABILITY.md).
+Scope and required eight-point/eight-pass review: [WSL usability](../../../WSL_USABILITY.md).
 
 ## Validation
 

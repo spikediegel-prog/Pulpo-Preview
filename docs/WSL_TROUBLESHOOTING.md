@@ -66,7 +66,7 @@ UI wall-clock times and source timestamps are not independently authenticated.
    reviewed local support report; selected-reader calls update existing UI caches
    and session-local read/activity observations. No policy, permit, grant,
    approval, service configuration or performance profile is changed.
-4. **Evidence:** [exact WSL test logs, hashes, native captures and report](control-center-evidence/wsl-troubleshooting/README.md).
+4. **Evidence:** [exact WSL test logs, hashes, native captures and report](control-center-evidence/wsl/wsl-troubleshooting/README.md).
    Tests cover missing/failed/unchecked/stale/future sources, capacity thresholds,
    failure suppression, privacy under injected raw text, explicit real selected
    reads, frozen exact preview/export, WSL gating, narrow layout, keyboard

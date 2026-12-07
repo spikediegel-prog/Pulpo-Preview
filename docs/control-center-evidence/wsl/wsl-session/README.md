@@ -1,6 +1,6 @@
 # Recorded WSL session-restore evidence
 
-Scope, authority boundaries and eight-pass analytical review: [WSL session restore](../../WSL_SESSION_RESTORE.md).
+Scope, authority boundaries and eight-pass analytical review: [WSL session restore](../../../WSL_SESSION_RESTORE.md).
 
 ## Validation
 

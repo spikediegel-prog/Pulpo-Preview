@@ -1,6 +1,6 @@
 # Recorded guided WSL setup evidence
 
-Scope and required eight-point/eight-pass review: [Guided WSL setup](../../WSL_GUIDED_SETUP.md).
+Scope and required eight-point/eight-pass review: [Guided WSL setup](../../../WSL_GUIDED_SETUP.md).
 
 ## Tests
 

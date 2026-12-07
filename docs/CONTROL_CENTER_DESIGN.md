@@ -96,7 +96,7 @@ accessibility tree exposes many Tk widgets as panes, so screen-reader support is
 not qualified. `pulpo tune --show` remains available as structured terminal text.
 Ubuntu CLI/profile/core regression evidence does not prove Ubuntu desktop visual
 behavior: the initial Ubuntu interpreter lacked tkinter and no native desktop
-visual claim was made in the initial review. A later [WSLg native follow-up](control-center-evidence/WSL_GUI.md)
+visual claim was made in the initial review. A later [WSLg native follow-up](control-center-evidence/wsl/WSL_GUI.md)
 installs Tk, passes all 36 focused checks without skips and verifies the desktop
 layout and resize behavior. High-DPI and assistive-technology checks remain
 review items. No merge, deployment, provider connection,

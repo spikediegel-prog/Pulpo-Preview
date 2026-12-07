@@ -81,7 +81,7 @@ with a source table scrollbar, page scrolling and a separate detail scrollbar.
 3. **Canonical mutation:** none introduced/exposed. No new API, reader, collector,
    ledger, incident store, memory system, approval path or authority plane. No
    source file/configuration is saved by the checklist.
-4. **Evidence:** [WSL native review, exact logs and source hashes](control-center-evidence/wsl-readiness/README.md).
+4. **Evidence:** [WSL native review, exact logs and source hashes](control-center-evidence/wsl/wsl-readiness/README.md).
    Tests cover WSL-only gating, absent non-WSL tab, first-run/optional scopes,
    Recorded setup with Unknown assurance/trust, stale/future/error precedence,
    unknown collection results, no path probes, reviewed handoff substitution,
