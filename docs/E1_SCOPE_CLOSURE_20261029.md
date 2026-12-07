@@ -1,5 +1,7 @@
 # Preview E1 Linux: bounded scope closure
 
+> **Record note — added 2026-12-07:** Record date 2026-10-29 — historical record, not a live status statement.
+
 Date: 2026-10-29. Decision: complete the bounded engineering scope below on the
 existing development branch. This is not release, merge, deployment or production
 admission. User direction assigns external storage and external-copy integrity

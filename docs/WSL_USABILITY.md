@@ -76,7 +76,7 @@ unchanged; no placeholder metrics, smoothed history or inferred values are added
 3. **Canonical mutations:** none. New state is ephemeral area recall, Details
    expansion and cached age presentation. The sampler/readers/writers remain on
    existing paths; resource samples, thresholds and session schema are unchanged.
-4. **Evidence:** [exact WSL logs, hashes and native before/after captures](control-center-evidence/wsl-usability/README.md).
+4. **Evidence:** [exact WSL logs, hashes and native before/after captures](control-center-evidence/wsl/wsl-usability/README.md).
    Tests cover missing/invalid/future timing, real cached duration, paused age,
    cache-only Details, timer lifecycle, direct links/group recall, source-read and
    save blocking during navigation, narrow/larger-button reflow, full Tk text
