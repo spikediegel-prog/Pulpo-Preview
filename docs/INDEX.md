@@ -70,6 +70,7 @@ File types in `docs/`: 203 `.md`, 115 `.png`, 111 `.json`, 104 `.log`, 17 `.txt`
 - **The patch history:** the current record is the Pulpo Patch Ledger (`docs/pulpo-security-history-2026-12-06.md` in this repo; living ledger on the host). The October note `docs/security/PATCH_HISTORY_20261018.md` is older and narrower; do not treat it as the ledger.
 - **A subject with several docs (authority, SQLite, evidence storage, troubleshooting):** open its subject map — `docs/AUTHORITY_MAP.md`, `docs/SQLITE_MAP.md`, `docs/EVIDENCE_STORAGE_MAP.md`, or `docs/TROUBLESHOOTING_MAP.md` — which names every file in the set, what each covers, and any conflicts or UNKNOWNs.
 - **WSL material:** there are two sets. The current guides live in `docs/WSL_*.md` (11 files in root). The test evidence lives under `docs/control-center-evidence/wsl/` — the seven `wsl-*/` subfolders (65 files) plus `WSL_GUI.md` (66 files under `wsl/` in total). A live name search finds 56 files under `docs/` with `wsl` in the name.
+- **The kernel service launcher:** `pulpo serve` serves the kernel on a Unix socket; see `docs/KERNEL_SERVICE_LAUNCHER.md`.
 
 ## Known mess (evidence per item, nothing deleted)
 

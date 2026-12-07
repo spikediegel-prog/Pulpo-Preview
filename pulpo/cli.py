@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import stat
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -344,6 +346,151 @@ def _state_file_has_audit(state_path):
         connection.close()
 
 
+def _read_serve_secret(file_arg, env_name, label):
+    """Read one launcher secret from a file or an environment variable.
+
+    The file wins when both are given. A secret file must not be
+    group- or world-readable (the 0600 convention of the customer
+    config); an empty secret is refused. The value is returned as
+    bytes and is never printed or logged anywhere in this file.
+    """
+    if file_arg is not None:
+        path = Path(file_arg).expanduser().resolve()
+        if not path.is_file():
+            raise ValueError(f"{label} secret file not found: {path}")
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+        if mode & 0o077:
+            raise ValueError(
+                f"{label} secret file must not be group- or world-readable: {path} "
+                f"(mode {mode:03o}; use 0600)"
+            )
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ValueError(f"{label} secret file unreadable: {path}") from exc
+        secret = text.strip().encode("utf-8")
+        if not secret:
+            raise ValueError(f"{label} secret file is empty: {path}")
+        return secret
+    value = os.environ.get(env_name)
+    if value is None:
+        raise ValueError(
+            f"{label} secret required: pass --{label}-secret-file or set {env_name}"
+        )
+    secret = value.strip().encode("utf-8")
+    if not secret:
+        raise ValueError(f"{label} secret from {env_name} is empty")
+    return secret
+
+
+def _load_serve_policy(path):
+    """Load the operator-supplied serve policy from a JSON file.
+
+    Only ``allowed_actions`` and ``max_cost`` are accepted. Anything
+    else — including ``approval_actions`` or ``authority_trust`` — is
+    rejected: this launcher constructs no verifiers, so an
+    approval-gated policy must never be silently served as unapproved.
+    There is no default policy; the operator states the authority.
+    """
+    from .kernel import Policy
+
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"policy file unreadable: {path}") from exc
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError(f"policy file is not valid JSON: {path}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"policy file must contain a JSON object: {path}")
+    unknown = sorted(set(data) - {"allowed_actions", "max_cost"})
+    if unknown:
+        raise ValueError(
+            f"policy file rejects unknown keys: {', '.join(unknown)} "
+            "(only allowed_actions and max_cost are accepted; "
+            "approval-gated policies are out of scope for this launcher)"
+        )
+    if "allowed_actions" not in data or "max_cost" not in data:
+        raise ValueError(
+            f"policy file must set allowed_actions and max_cost: {path}"
+        )
+    allowed = data["allowed_actions"]
+    if (
+        not isinstance(allowed, list)
+        or not allowed
+        or any(not isinstance(item, str) or not item for item in allowed)
+    ):
+        raise ValueError("policy allowed_actions must be a non-empty list of action names")
+    max_cost = data["max_cost"]
+    if isinstance(max_cost, bool) or not isinstance(max_cost, int) or max_cost <= 0:
+        raise ValueError("policy max_cost must be a positive integer")
+    return Policy(frozenset(allowed), max_cost)
+
+
+def _serve_command(args: argparse.Namespace) -> int:
+    """Serve the governance kernel on a Unix domain socket.
+
+    The launcher only constructs and serves what already exists: it
+    builds a GovernanceKernel from the operator-supplied policy and
+    state file, wraps it in a KernelService, and serves it with
+    ``serve_unix_socket``. It grants no authority of its own — the
+    policy is the operator's, stated in the policy file, and every
+    decision still comes from the kernel. Any failure before serving
+    (missing or malformed policy, missing or empty secret, a secret
+    file that is group- or world-readable, an unusable state or
+    socket path) raises before anything is served.
+    """
+    from . import GovernanceKernel, SQLiteKernelState
+    from .service import KernelService, serve_unix_socket
+
+    policy_path = Path(args.policy).expanduser().resolve()
+    if not policy_path.is_file():
+        raise ValueError(f"policy file not found: {policy_path}")
+    policy = _load_serve_policy(policy_path)
+    service_secret = _read_serve_secret(
+        args.service_secret_file, "PULPO_SERVICE_SECRET", "service"
+    )
+    kernel_secret = _read_serve_secret(
+        args.kernel_secret_file, "PULPO_KERNEL_SECRET", "kernel"
+    )
+    if service_secret == kernel_secret:
+        raise ValueError(
+            "service secret and kernel secret must differ "
+            "(the service secret is domain-separated from the kernel secret)"
+        )
+    socket_path = Path(args.socket).expanduser().resolve()
+    if not socket_path.parent.is_dir():
+        raise ValueError(f"socket directory does not exist: {socket_path.parent}")
+    state_path = Path(args.state).expanduser().resolve()
+    if not state_path.parent.is_dir():
+        raise ValueError(f"state directory does not exist: {state_path.parent}")
+    if state_path.exists() and not state_path.is_file():
+        raise ValueError(f"state path is not a file: {state_path}")
+    if state_path.is_file() and not _state_file_has_audit(state_path):
+        raise ValueError(f"state file exists but is not a Pulpo kernel state: {state_path}")
+    backend = SQLiteKernelState(state_path)
+    try:
+        kernel = GovernanceKernel(policy, kernel_secret, state=backend)
+        service = KernelService(kernel, service_secret)
+        print("PULPO SERVE", flush=True)
+        print(flush=True)
+        print(f"Socket .................... {socket_path}", flush=True)
+        print(f"State ..................... {state_path}", flush=True)
+        print(f"Allowed actions ........... {', '.join(sorted(policy.allowed_actions))}", flush=True)
+        print(f"Max cost .................. {policy.max_cost}", flush=True)
+        print(flush=True)
+        print("Serving until interrupted; no authority is granted by this launcher.", flush=True)
+        try:
+            serve_unix_socket(service, str(socket_path))
+        except KeyboardInterrupt:
+            print("PULPO SERVE STOPPED", flush=True)
+            return 130
+    finally:
+        backend.close()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pulpo")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -493,6 +640,39 @@ def build_parser() -> argparse.ArgumentParser:
         help="record ids this report relates to",
     )
     incidents_report.set_defaults(func=_incidents_report_command)
+
+    serve = subparsers.add_parser(
+        "serve",
+        help="serve the governance kernel on a Unix domain socket (fail-closed: no default policy, no default secret)",
+    )
+    serve.add_argument(
+        "--socket",
+        default="/run/pulpo/kernel.sock",
+        help="Unix socket path to serve on (default: /run/pulpo/kernel.sock)",
+    )
+    serve.add_argument(
+        "--state",
+        default="/var/lib/pulpo/kernel-state.db",
+        help="canonical kernel state file (default: /var/lib/pulpo/kernel-state.db; "
+        "created as a fresh empty state on first start, refused if it exists "
+        "but is not a Pulpo kernel state)",
+    )
+    serve.add_argument(
+        "--policy",
+        required=True,
+        help="operator-supplied policy JSON file: {\"allowed_actions\": [...], \"max_cost\": N}; "
+        "no default policy exists",
+    )
+    serve.add_argument(
+        "--service-secret-file",
+        help="file holding the service secret (0600; required unless PULPO_SERVICE_SECRET is set)",
+    )
+    serve.add_argument(
+        "--kernel-secret-file",
+        help="file holding the kernel secret (0600; required unless PULPO_KERNEL_SECRET is set; "
+        "must differ from the service secret)",
+    )
+    serve.set_defaults(func=_serve_command)
     return parser
 
 

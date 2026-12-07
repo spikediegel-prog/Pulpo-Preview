@@ -1,0 +1,33 @@
+# Pulpo governance kernel service.
+#
+# There was no unit convention in installer/ before this file: it
+# creates one. The unit runs the kernel as the pulpo system user
+# (created by the image build; see authority-service/Dockerfile.service)
+# and serves it on a Unix domain socket. It grants no authority of
+# its own: the policy comes from /etc/pulpo/policy.json, an
+# operator-provisioned file, and every decision still comes from the
+# kernel. The secret files and the policy file are provisioned by the
+# operator or the installer at 0600 owned by pulpo:pulpo; this unit
+# does not create them, and the launcher refuses to serve if they are
+# missing, empty, or group- or world-readable. See
+# docs/KERNEL_SERVICE_LAUNCHER.md.
+[Unit]
+Description=Pulpo governance kernel service
+After=network.target
+
+[Service]
+Type=simple
+User=pulpo
+Group=pulpo
+UMask=0077
+RuntimeDirectory=pulpo
+StateDirectory=pulpo
+ExecStart=/usr/bin/pulpo serve --socket /run/pulpo/kernel.sock --state /var/lib/pulpo/kernel-state.db --policy /etc/pulpo/policy.json --service-secret-file /etc/pulpo/service-secret --kernel-secret-file /etc/pulpo/kernel-secret
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target
