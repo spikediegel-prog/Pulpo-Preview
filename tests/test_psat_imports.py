@@ -26,7 +26,8 @@ class TestPsatImports(unittest.TestCase):
             if not name.endswith(".py"):
                 continue
             path = os.path.join(PSAT_DIR, name)
-            tree = ast.parse(open(path).read())
+            with open(path, encoding="utf-8") as handle:
+                tree = ast.parse(handle.read())
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom) and node.level == 0:
                     if node.module == "pulpo.psat":
