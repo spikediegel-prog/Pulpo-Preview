@@ -60,6 +60,21 @@ from .orchestrator import (
     PulpoOrchestrator,
 )
 from .state import InMemoryKernelState, KernelState, SQLiteKernelState, StateClockError, StateRecoveryError, capture_recovery_pin
+from .regulation_packs import (
+    FRAMEWORK_VERSION,
+    IRON_AND_EMBER_SIGNER_ID,
+    DisableWarning,
+    PackRejected,
+    PackRule,
+    PackTrustConfig,
+    RegulationPack,
+    RegulationPackController,
+    RegulationPackProjection,
+    ShadowObservation,
+    TamperAlert,
+    load_pack_bundle,
+    shadow_evaluate,
+)
 from .resources import ResourceScope
 from .target_reconcile import (
     ArtifactCompletionEvidence,
@@ -122,6 +137,19 @@ __all__ = [
     "PolicyVeto",
     "PolicyVetoError",
     "PresenterVerifier",
+    "FRAMEWORK_VERSION",
+    "IRON_AND_EMBER_SIGNER_ID",
+    "DisableWarning",
+    "PackRejected",
+    "PackRule",
+    "PackTrustConfig",
+    "RegulationPack",
+    "RegulationPackController",
+    "RegulationPackProjection",
+    "ShadowObservation",
+    "TamperAlert",
+    "load_pack_bundle",
+    "shadow_evaluate",
     "PulpoOrchestrator",
     "policy_hash_for",
     "SQLiteBudgetAccount",

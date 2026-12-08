@@ -2704,5 +2704,149 @@ class GovernanceKernel:
             },
         )
 
+    def record_pack_decision(
+        self,
+        intent: Intent,
+        *,
+        pack_id: str,
+        version: str,
+        pack_hash: str,
+        outcome: str,
+        reason: str,
+        mode: str,
+        rule_ids: tuple[str, ...] = (),
+        evidence: tuple[str, ...] = (),
+    ) -> None:
+        """Facade verb: record one regulation-pack decision in the audit.
+
+        Fixed schema, mirroring ``record_directive_denial``: the
+        regulation-pack projection returns pack-scope denials,
+        approval requirements, and Shadow observations without a
+        kernel evaluation of its own, so without this verb those
+        decisions would be invisible to the canonical audit, unlike
+        kernel-reached decisions (``decision``). The projection
+        reports each of its pack decisions through this verb instead
+        of appending to the state backend itself — exactly one
+        ``pack_decision`` record per pack per intent, joined to the
+        kernel decision by ``intent_hash``. The schema is fixed: the
+        caller supplies the pack identity, the outcome it already
+        computed, and the rule ids that fired; the kernel derives
+        the intent hash and appends the record with
+        ``authority_effect=none``. Recording a pack decision grants
+        nothing, spends nothing, and changes no pack state. It also
+        never returns ``allow`` and never carries a permit: a pack
+        can only narrow, require approval, or add evidence.
+
+        ``outcome`` is one of ``denied``, ``require_approval``,
+        ``allowed_with_evidence``, ``allowed_two_person``,
+        ``shadow_would_deny``, ``shadow_would_require_approval``,
+        ``shadow_would_add_evidence``, ``missing_pack_denied``, or
+        ``tampered_pack_denied``. ``mode`` is ``shadow`` or
+        ``enforcing``.
+        """
+
+        if not pack_id or not version or not _is_sha256(pack_hash):
+            raise ValueError("pack_decision_pack_identity_invalid")
+        if not outcome or not reason:
+            raise ValueError("pack_decision_outcome_invalid")
+        if mode not in ("shadow", "enforcing"):
+            raise ValueError("pack_decision_mode_invalid")
+        self._append(
+            "pack_decision",
+            {
+                "schema": "pulpo.pack-decision.v0",
+                "pack_id": pack_id,
+                "version": version,
+                "pack_hash": pack_hash,
+                "intent_hash": self.intent_hash(intent),
+                "principal": intent.principal,
+                "action": intent.action,
+                "resource": intent.resource,
+                "cost": intent.cost,
+                "session_id": intent.session_id,
+                "outcome": outcome,
+                "reason": reason,
+                "mode": mode,
+                "rule_ids": list(rule_ids),
+                "evidence": list(evidence),
+                "authority_effect": "none",
+            },
+        )
+
+    def record_pack_lifecycle(
+        self,
+        *,
+        pack_id: str,
+        version: str,
+        pack_hash: str,
+        operation: str,
+        operator_principal: str,
+        reason: str,
+        authority_intent_hash: str,
+        policy_hash: str,
+        mode: str | None = None,
+        rule_id: str | None = None,
+        warning_text: str | None = None,
+        warning_confirmed: bool | None = None,
+        jurisdictions: tuple[str, ...] | None = None,
+    ) -> None:
+        """Facade verb: record one regulation-pack lifecycle change.
+
+        Fixed schema: the ``pack_lifecycle`` event. Pack lifecycle
+        changes (enable, disable, rule opt-out, required-jurisdiction
+        changes) are governed intents — the controller authorizes
+        them through the kernel's approval funnel and consumes the
+        one-use permit before this verb runs — and this verb is the
+        only route by which the change reaches canonical state, so
+        the controller never touches the state backend itself. The
+        record is also the replay source for pack state: on boot the
+        controller rebuilds its enabled set, rule opt-outs, and
+        required jurisdictions from these events, in audit order.
+        ``authority_effect`` is ``none``: the authority was the
+        consumed approval permit, not this record. ``operation`` is
+        one of ``enable``, ``disable``, ``disable_rule``,
+        ``enable_rule``, or ``set_required_jurisdictions``.
+        """
+
+        if not pack_id or not version or not _is_sha256(pack_hash):
+            raise ValueError("pack_lifecycle_pack_identity_invalid")
+        if operation not in (
+            "enable",
+            "disable",
+            "disable_rule",
+            "enable_rule",
+            "set_required_jurisdictions",
+        ):
+            raise ValueError("pack_lifecycle_operation_invalid")
+        if not operator_principal or not reason:
+            raise ValueError("pack_lifecycle_actor_invalid")
+        if not _is_sha256(authority_intent_hash) or not _is_sha256(policy_hash):
+            raise ValueError("pack_lifecycle_authority_invalid")
+        if mode is not None and mode not in ("shadow", "enforcing"):
+            raise ValueError("pack_lifecycle_mode_invalid")
+        payload: dict[str, Any] = {
+            "schema": "pulpo.pack-lifecycle.v0",
+            "pack_id": pack_id,
+            "version": version,
+            "pack_hash": pack_hash,
+            "operation": operation,
+            "operator_principal": operator_principal,
+            "reason": reason,
+            "authority_intent_hash": authority_intent_hash,
+            "policy_hash": policy_hash,
+            "authority_effect": "none",
+        }
+        if mode is not None:
+            payload["mode"] = mode
+        if rule_id is not None:
+            payload["rule_id"] = rule_id
+        if warning_text is not None:
+            payload["warning_text"] = warning_text
+        if warning_confirmed is not None:
+            payload["warning_confirmed"] = warning_confirmed
+        if jurisdictions is not None:
+            payload["jurisdictions"] = sorted(jurisdictions)
+        self._append("pack_lifecycle", payload)
+
     def _append(self, event: str, payload: dict[str, Any]) -> None:
         self._state.append(event, payload, self._clock())
