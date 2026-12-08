@@ -811,15 +811,17 @@ class DomainCommerceExecutor:
     def _prior_blocking_purchase_event(
         self, kernel: GovernanceKernel, order_hash: str
     ) -> str | None:
-        for record in kernel.audit:
-            if (
-                isinstance(record, dict)
-                and record.get("event") in self._PURCHASE_BLOCKING_EVENTS
-                and isinstance(record.get("payload"), dict)
-                and record["payload"].get("order_hash") == order_hash
-            ):
-                return str(record["event"])
-        return None
+        # Targeted state lookup, not a scan of kernel.audit: the old
+        # loop materialized the whole chain on every new-order purchase
+        # (SQLite: ~10 ms at 1,000 records, ~616 ms at 50,000), while
+        # the lookup reads only the blocking-event rows. Semantics are
+        # identical -- first blocking event for this order, in chain
+        # order -- and the lookup refuses loudly on malformed JSON,
+        # as the old path did through audit validation.
+        found = kernel._state.find_audit_payload(  # noqa: SLF001 - existing canonical audit seam
+            self._PURCHASE_BLOCKING_EVENTS, "order_hash", order_hash
+        )
+        return found[0] if found is not None else None
 
     def _record_purchase_event(
         self,
