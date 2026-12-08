@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 import hmac
@@ -583,12 +584,34 @@ class GovernanceKernel:
         return self._state.audit_count()
 
     @staticmethod
+    @lru_cache(maxsize=1024)
     def intent_hash(intent: Intent) -> str:
+        # Intent is @dataclass(frozen=True), so the hash is a pure
+        # function of its fields: equal intents hash equal, and no
+        # mutation can ever stale a cached entry. The bound keeps
+        # the cache small (~300 KiB worst case); the repeated
+        # patterns are temporally local -- lock_target hashing the
+        # same intent three times, evaluate followed by consume of
+        # the same intent, retention hashing one intent three times
+        # in a single call -- so even a small cache collapses them
+        # to one computation. Call sites need no changes.
         return sha256(_canonical(_intent_payload(intent))).hexdigest()
 
     @property
     def policy_hash(self) -> str:
-        return policy_hash_for(self.policy)
+        # The policy is @dataclass(frozen=True) and assigned once in
+        # __init__, so its hash is constant for the kernel's lifetime
+        # -- except a caller may replace kernel.policy outright (see
+        # test_kernel_policy_revocation_before_release_denies_old_permit),
+        # so the cache is keyed on the policy object itself, not on
+        # the kernel. A replaced policy recomputes once on next read;
+        # the common path reads the cached value.
+        if getattr(self, "_policy_hash_policy", None) is self.policy:
+            return self._policy_hash_value
+        value = policy_hash_for(self.policy)
+        self._policy_hash_policy = self.policy
+        self._policy_hash_value = value
+        return value
 
     @property
     def policy_head(self) -> dict[str, Any] | None:
