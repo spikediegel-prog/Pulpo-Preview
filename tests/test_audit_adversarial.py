@@ -198,7 +198,12 @@ class AuditAdversarialTests(unittest.TestCase):
                 records = self.legacy(mode)
                 state = self.state()
                 self.assertEqual(records, state.audit)
-                self.assertEqual(mode.lower(), state._connection.execute("PRAGMA journal_mode").fetchone()[0])
+                # The kernel store normalizes to WAL on open, so a
+                # legacy database in either mode answers "wal" after
+                # construction; what this test proves for the DELETE
+                # input is that the upgrade itself preserves the
+                # records and restarts cleanly from that mode.
+                self.assertEqual("wal", state._connection.execute("PRAGMA journal_mode").fetchone()[0])
                 self.assertEqual(2, state._connection.execute("PRAGMA synchronous").fetchone()[0])
                 state.issue_permit("permit", "intent", "fixture", 1)
                 state.close()

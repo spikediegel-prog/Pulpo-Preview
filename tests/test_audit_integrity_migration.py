@@ -97,7 +97,11 @@ class AuditIntegrityMigrationTests(unittest.TestCase):
             kwargs["timeout"] = 0.01
             return original(*args, **kwargs)
         with closing(original(self.path)) as reader:
-            reader.execute("BEGIN")
+            # A write lock, not a read lock: under WAL a read
+            # transaction no longer blocks writers, so the lock that
+            # exercises the rollback path must be held by a writer.
+            # The same lock blocks under DELETE mode.
+            reader.execute("BEGIN IMMEDIATE")
             reader.execute("SELECT COUNT(*) FROM audit").fetchone()
             with patch.object(state_module.sqlite3, "connect", connect):
                 with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):

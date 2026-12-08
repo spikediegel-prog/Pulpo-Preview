@@ -284,7 +284,12 @@ def storage_faults(state_type, directory):
                 elif fault == "commit_locked":
                     state._connection.execute("PRAGMA busy_timeout=10")
                     reader = sqlite3.connect(path)
-                    reader.execute("BEGIN")
+                    # A write lock, not a read lock: under WAL a read
+                    # transaction no longer blocks writers, so the
+                    # lock that makes the commit fail with SQLITE_BUSY
+                    # must be held by a writer. The same lock blocks
+                    # under DELETE mode.
+                    reader.execute("BEGIN IMMEDIATE")
                     reader.execute("SELECT COUNT(*) FROM audit").fetchone()
                 else:
                     # Force actual SQLITE_FULL via a connection-local page limit.
