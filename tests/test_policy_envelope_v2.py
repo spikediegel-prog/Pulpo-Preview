@@ -136,6 +136,32 @@ class PolicyEnvelopeV2Tests(unittest.TestCase):
         with self.assertRaisesRegex(PolicyEnvelopeError, "stale policy envelope"):
             self.make_kernel(state=state)
 
+    def test_forked_chain_is_refused_at_construction(self):
+        # Two v2 heads for one version with different hashes: a fork
+        # left behind before atomic head admission. The kernel must
+        # refuse to boot rather than silently govern under the latest.
+        state = InMemoryKernelState()
+        state.append(
+            "policy_head_accepted",
+            {
+                "schema": "pulpo.policy-envelope.v2",
+                "policy_version": 1,
+                "policy_hash": "a" * 64,
+            },
+            1,
+        )
+        state.append(
+            "policy_head_accepted",
+            {
+                "schema": "pulpo.policy-envelope.v2",
+                "policy_version": 1,
+                "policy_hash": "b" * 64,
+            },
+            2,
+        )
+        with self.assertRaisesRegex(PolicyEnvelopeError, "forked"):
+            self.make_kernel(state=state)
+
     # Finding: the v2 admission path validated the predecessor and then
     # used an ordinary append, while the v1 path admits through the
     # state layer's atomic append_unique. Two kernels sharing one

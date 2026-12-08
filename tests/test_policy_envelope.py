@@ -180,6 +180,76 @@ class PolicyEnvelopeTests(unittest.TestCase):
         with self.assertRaisesRegex(PolicyEnvelopeError, "conflicts with the recorded"):
             self.make_kernel(policy=forked, envelope=forked_envelope, state=state)
 
+    def test_forked_chain_is_refused_at_construction(self):
+        # Two heads for one version with different hashes: a fork left
+        # behind before atomic head admission. The kernel must refuse
+        # to boot rather than silently govern under the latest head.
+        state = InMemoryKernelState()
+        state.append(
+            "policy_head_accepted",
+            {"policy_version": 1, "policy_hash": "a" * 64},
+            1,
+        )
+        state.append(
+            "policy_head_accepted",
+            {"policy_version": 1, "policy_hash": "b" * 64},
+            2,
+        )
+        with self.assertRaisesRegex(PolicyEnvelopeError, "forked"):
+            self.make_kernel(state=state)
+
+    def test_forked_sqlite_chain_is_refused_at_construction(self):
+        import pathlib
+        import tempfile
+
+        from pulpo.state import SQLiteKernelState
+
+        with tempfile.TemporaryDirectory() as folder:
+            state = SQLiteKernelState(pathlib.Path(folder) / "forked.sqlite")
+            state.append(
+                "policy_head_accepted",
+                {"policy_version": 1, "policy_hash": "a" * 64},
+                1,
+            )
+            state.append(
+                "policy_head_accepted",
+                {"policy_version": 1, "policy_hash": "b" * 64},
+                2,
+            )
+            with self.assertRaisesRegex(PolicyEnvelopeError, "forked"):
+                self.make_kernel(state=state)
+
+    def test_fork_at_an_older_version_is_refused_even_after_an_advance(self):
+        state = InMemoryKernelState()
+        state.append(
+            "policy_head_accepted",
+            {"policy_version": 1, "policy_hash": "a" * 64},
+            1,
+        )
+        state.append(
+            "policy_head_accepted",
+            {"policy_version": 1, "policy_hash": "b" * 64},
+            2,
+        )
+        state.append(
+            "policy_head_accepted",
+            {"policy_version": 2, "policy_hash": "c" * 64},
+            3,
+        )
+        with self.assertRaisesRegex(PolicyEnvelopeError, "forked"):
+            self.make_kernel(state=state)
+
+    def test_identical_duplicate_head_is_not_a_fork(self):
+        # Same version, same hash twice: a replayed head, not a fork.
+        # The kernel governs under it as a restart.
+        state = InMemoryKernelState()
+        first = self.make_kernel(state=state)
+        head = [r for r in state.audit if r["event"] == "policy_head_accepted"][0]
+        state.append("policy_head_accepted", dict(head["payload"]), NOW + 1)
+        second = self.make_kernel(state=state)
+        self.assertEqual(first.policy_hash, second.policy_hash)
+        self.assertEqual(first.policy_head, second.policy_head)
+
     def test_reopening_with_the_identical_head_is_a_restart_not_a_fork(self):
         state = InMemoryKernelState()
         first = self.make_kernel(state=state)
