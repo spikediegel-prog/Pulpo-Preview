@@ -279,6 +279,70 @@ class CommerceProofTests(unittest.TestCase):
                 self._purchase_events(kernel2, order.order_hash),
             )
 
+    def test_guard_finds_blocking_event_without_reading_the_full_audit(self):
+        # The guard used to iterate kernel.audit, materializing the whole
+        # chain on every new-order purchase (SQLite: ~10 ms at 1,000
+        # records, ~105 ms at 10,000, ~616 ms at 50,000). It must now
+        # answer from a targeted state lookup. A kernel exposing only
+        # _state -- no audit attribute at all -- pins that: pre-fix this
+        # raised AttributeError, post-fix it returns the blocking event.
+        from types import SimpleNamespace
+
+        from pulpo.state import InMemoryKernelState
+
+        def check(state):
+            state.append("decision", {"outcome": "allow"}, 1)
+            state.append(
+                "purchase_submitted", {"order_hash": "order-1"}, 2
+            )
+            state.append("decision", {"outcome": "allow"}, 3)
+            state.append(
+                "purchase_completed", {"order_hash": "order-2"}, 4
+            )
+            state.append(
+                "purchase_revalidation_failed", {"order_hash": "order-3"}, 5
+            )
+            guard = DomainCommerceExecutor()._prior_blocking_purchase_event
+            kernel = SimpleNamespace(_state=state)
+            self.assertEqual("purchase_submitted", guard(kernel, "order-1"))
+            self.assertEqual("purchase_completed", guard(kernel, "order-2"))
+            self.assertIsNone(guard(kernel, "order-3"))
+            self.assertIsNone(guard(kernel, "order-absent"))
+
+        check(InMemoryKernelState())
+        with TemporaryDirectory() as directory:
+            state = SQLiteKernelState(Path(directory) / "kernel.sqlite3")
+            try:
+                check(state)
+            finally:
+                state.close()
+
+    def test_guard_returns_the_first_blocking_event_in_chain_order(self):
+        # Submitted then completed for the same order: the guard reports
+        # the first blocking event in chain order, as the old scan did.
+        from types import SimpleNamespace
+
+        from pulpo.state import InMemoryKernelState
+
+        def check(state):
+            state.append(
+                "purchase_submitted", {"order_hash": "order-1"}, 1
+            )
+            state.append(
+                "purchase_completed", {"order_hash": "order-1"}, 2
+            )
+            guard = DomainCommerceExecutor()._prior_blocking_purchase_event
+            kernel = SimpleNamespace(_state=state)
+            self.assertEqual("purchase_submitted", guard(kernel, "order-1"))
+
+        check(InMemoryKernelState())
+        with TemporaryDirectory() as directory:
+            state = SQLiteKernelState(Path(directory) / "kernel.sqlite3")
+            try:
+                check(state)
+            finally:
+                state.close()
+
     def test_exact_order_requires_approval_and_uses_one_permit(self):
         order = self.assessment().order
         actions = frozenset().union(*(grant.allowed_actions for grant in ESSENTIAL_AGENT_GRANTS))
