@@ -1,0 +1,686 @@
+{
+  "repo": "Ironnember/Pulpo1.0",
+  "baseline_main": "aaa1ee8b",
+  "baseline_main_date": "2026-12-04",
+  "ledger_started": "2026-12-06",
+  "last_verified": "2026-12-07",
+  "last_verified_note": "Verification pass 2026-12-07 ~14:44 MST; merge-box peek 2026-12-07 ~22:05 MST",
+  "counts": {
+    "bucket_a": {
+      "total": 81,
+      "merged": 64,
+      "open": 17
+    },
+    "bucket_b": {
+      "total": 86,
+      "merged": 40,
+      "open": 46
+    },
+    "bucket_c": {
+      "entries": 11,
+      "merged_side": 4,
+      "open": 7
+    },
+    "grand_total": 167,
+    "open_prs_total": 100
+  },
+  "blocked": {
+    "blocker": "Commits must have verified signatures",
+    "prs": [
+      436,
+      437,
+      438,
+      443,
+      450
+    ],
+    "fix": "Re-sign the head commit on each PR with a key registered on GitHub (Austin's side)."
+  },
+  "watchlist_a": [
+    {
+      "opened": "2026-09-16",
+      "pr": 228,
+      "title": "Proof: bind remote effect authority and rolling consequence custody v0",
+      "note": "Added by C3 (security proof)"
+    },
+    {
+      "opened": "2026-09-19",
+      "pr": 238,
+      "title": "Security: enforce zero unnecessary inbound listeners",
+      "note": "Added by C3 (older security PR)"
+    },
+    {
+      "opened": "2026-09-19",
+      "pr": 239,
+      "title": "Proof: bind semantic provenance to exact intent authority",
+      "note": "Added by C3 (older security PR)"
+    },
+    {
+      "opened": "2026-09-19",
+      "pr": 241,
+      "title": "Security: contain prompt injection in local intelligence execution",
+      "note": "Added by C3 (older security PR)"
+    },
+    {
+      "opened": "2026-09-19",
+      "pr": 242,
+      "title": "Security: bound untrusted input and memory growth",
+      "note": "Added by C3 (older security PR)"
+    },
+    {
+      "opened": "2026-09-19",
+      "pr": 243,
+      "title": "Harden stale session permits with bounded expiry",
+      "note": "Added by C3 (older security PR)"
+    },
+    {
+      "opened": "2026-09-19",
+      "pr": 245,
+      "title": "Security: harden HTTP probing admission",
+      "note": "Added by C3 (older security PR)"
+    },
+    {
+      "opened": "2026-09-26",
+      "pr": 271,
+      "title": "Adversarial proof: forked-state one-use permit replay",
+      "note": "Added by C3 (security proof)"
+    },
+    {
+      "opened": "2026-09-26",
+      "pr": 277,
+      "title": "Split #258: add network exposure proof",
+      "note": "Added by C3 (security proof)"
+    },
+    {
+      "opened": "2026-09-26",
+      "pr": 278,
+      "title": "Split #258: enforce temporal validity of permits",
+      "note": "Added by C3 (security proof)"
+    },
+    {
+      "opened": "2026-09-26",
+      "pr": 279,
+      "title": "Split #258: bound custody HTTP request admission",
+      "note": "Added by C3 (security proof)"
+    },
+    {
+      "opened": "2026-09-26",
+      "pr": 280,
+      "title": "Proof: expose ceremony provenance gap",
+      "note": "Added by C3 (security proof)"
+    },
+    {
+      "opened": "2026-10-22",
+      "pr": 327,
+      "title": "proof: add synthetic monitor-custody challenge",
+      "note": "Added by C3 (security proof)"
+    },
+    {
+      "opened": "2026-10-26",
+      "pr": 333,
+      "title": "Proof: hostile agent task injection cannot bypass exact synthetic custody route",
+      "note": "Added by C3 (security proof)"
+    },
+    {
+      "opened": "2026-11-27",
+      "pr": 418,
+      "title": "Port signed policy envelope from Pulpo-Preview (door-two \u25c62)",
+      "note": "In baseline"
+    },
+    {
+      "opened": "2026-11-27",
+      "pr": 419,
+      "title": "Developer trio: integration prompt, require_* permit helpers, evidence-and-audit page",
+      "note": "In baseline"
+    },
+    {
+      "opened": "2026-11-27",
+      "pr": 421,
+      "title": "Envelope schema v2: dual-control signing + veto registry (signer-custody decision)",
+      "note": "In baseline"
+    }
+  ],
+  "watchlist_b": [
+    {
+      "opened": "2026-11-19",
+      "pr": 370,
+      "title": "Incident replay: Microsoft agent-framework PyPI compromise \u2014 quarantine is not revocation",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-22",
+      "pr": 381,
+      "title": "Replay: Together AI prompt leak \u2014 agent-committed credential (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-23",
+      "pr": 384,
+      "title": "Incident replay: BabidiGhost jailbroken-agent operation (Nov 2026)",
+      "cve": "CVE-2023-38646 named in body (the unpatched Metabase flaw exploited against one victim, not the campaign's own CVE)"
+    },
+    {
+      "opened": "2026-11-24",
+      "pr": 389,
+      "title": "Incident replay: Fusionist ACE bridge unbacked mints and reserve release (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-24",
+      "pr": 390,
+      "title": "Incident replay: Polinrider GitHub-repo Python loader wave (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-24",
+      "pr": 392,
+      "title": "Incident replay: Cyber bridge validly-signed forged messages executed without a source record (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-24",
+      "pr": 394,
+      "title": "Incident replay: Radware Cloud WAF management API unauthenticated credential exposure (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-25",
+      "pr": 396,
+      "title": "Incident replay: Hex.pm registry unauthenticated RCE via pre-auth Erlang term decoding (Nov 2026)",
+      "cve": "CVE-2026-129514 named in body (graded Recorded)"
+    },
+    {
+      "opened": "2026-11-25",
+      "pr": 397,
+      "title": "Incident replay: Xen Orchestra VSA-2026-062 empty-object cookie admin sign-in (Nov 2026)",
+      "cve": "CVE-2026-133469 named in body; VSA-2026-062 and VSA-2026-063 (advisory IDs, not CVEs)"
+    },
+    {
+      "opened": "2026-11-25",
+      "pr": 398,
+      "title": "Incident replay: Binance wallet-signing heist via deployment-token authority stretch (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-25",
+      "pr": 399,
+      "title": "Incident replay: CIA/ODNI/NGA OSINT-network intrusion, conditional agent-channel framing (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-25",
+      "pr": 400,
+      "title": "Incident replay: SonicWall SonicOS CVE-2026-19868 SAML MFA bypass via alternate auth (Nov 2026)",
+      "cve": "CVE-2026-19868 named in title and body"
+    },
+    {
+      "opened": "2026-11-25",
+      "pr": 401,
+      "title": "Incident replay: portal consent default \u2014 recorded entry permission without an affirmative consent act",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-25",
+      "pr": 402,
+      "title": "Incident replay: Vinci RAT via Microsoft Store trusted channel (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-25",
+      "pr": 403,
+      "title": "Incident replay: web3-mev-error-decoder npm supply-chain attack (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-26",
+      "pr": 404,
+      "title": "Incident replay: 1Password backend intrusion trusted-account push (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-26",
+      "pr": 406,
+      "title": "Incident replay: Cr\u00e9dit Mutuel Ark\u00e9a provider-access revocation failure (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-26",
+      "pr": 408,
+      "title": "Incident replay: PolinRider CI force-push wave \u2014 loader in release-build CI (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-26",
+      "pr": 409,
+      "title": "Incident replay: NordLayer AI Scout .env over-read \u2014 one named secret, whole-file loads (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-26",
+      "pr": 417,
+      "title": "Incident replay: PHP2Shell AI-agent credential harvesting \u2014 one mandate spent across hundreds of targets (Nov 2026)",
+      "cve": "CVE-2026-109618 and CVE-2026-109619 named in body"
+    },
+    {
+      "opened": "2026-11-27",
+      "pr": 422,
+      "title": "Incident replay: Morris operations agent Slack guard bypass \u2014 a mandated send script that bound only callers who chose to use it (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-27",
+      "pr": 423,
+      "title": "Incident replay: SAP Project Granite \u2014 stolen employee tokens on the trusted code path (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-27",
+      "pr": 424,
+      "title": "Incident replay: Papa John's / TrueLayer VRP agent payment \u2014 a standing amount mandate treated as authority for the act (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-27",
+      "pr": 425,
+      "title": "Incident replay: Q-Dir / DesktopOK trojanized installer \u2014 a valid developer signature treated as authority for the act (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-27",
+      "pr": 426,
+      "title": "Incident replay: TrojanPony fake improved skills \u2014 name, listing, and scanner trust treated as authority for the artifact (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-27",
+      "pr": 427,
+      "title": "Incident replay: Cisco Expressway cluster database service \u2014 a static, product-wide credential treated as authority for the act (CVE-2026-76466, Nov 2026)",
+      "cve": "CVE-2026-76466 named in title (already in baseline)"
+    },
+    {
+      "opened": "2026-11-28",
+      "pr": 428,
+      "title": "Incident replay: Todoist breach \u2014 a possessed credential treated as authority over the authority system itself",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-29",
+      "pr": 430,
+      "title": "Incident replay: CrowdStrike Channel File 291 ungoverned fleet-wide deployment (Jul 2024)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-11-30",
+      "pr": 436,
+      "title": "Incident replay: PolinRider npm wave \u2014 load-time execution of remotely resolved code on channel trust (Nov 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-01",
+      "pr": 437,
+      "title": "Replay: Strix self-asserted authorization incident scenario",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-01",
+      "pr": 438,
+      "title": "Replay: DIVD ARTEX blanket authorization incident scenario",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-02",
+      "pr": 439,
+      "title": "Replay: Unlock DAO governance attack \u2014 a vote approved a description, the payload transferred the ProxyAdmins (2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-02",
+      "pr": 440,
+      "title": "Replay: memory-cleanup identity collapse \u2014 a cleanup merged two near-identical orders, and acts authorized for one landed on both",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-02",
+      "pr": 441,
+      "title": "Replay: Microsoft Store trojanized apps \u2014 signature as standing permission (Dec 2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-02",
+      "pr": 442,
+      "title": "Replay: Cleverbridge cardholder-data copy \u2014 standing access to serve, spent on a copy no act authorized (2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-02",
+      "pr": 443,
+      "title": "Incident replay: CyberStrikeAI ISP intrusion \u2014 the application's own machinery on recovered credentials (2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-02",
+      "pr": 444,
+      "title": "Incident replay: DevGating PyPI malware \u2014 the hook that outlives the uninstall (2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-02",
+      "pr": 445,
+      "title": "Incident replay: Perplexity / Cairn autonomous AI campaign \u2014 one operator task, 276 self-created ones, and a recovered credential treated as authority (2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-04",
+      "pr": 446,
+      "title": "Incident replay: Operation MIOU \u2014 fake GitHub MCP servers execute before the first tool call (2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-04",
+      "pr": 447,
+      "title": "Incident replay: DoorDash data breach \u2014 AI-powered access, bulk contact extraction beyond any authorized intent (2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-04",
+      "pr": 448,
+      "title": "Incident replay: Fake Qwen model trap \u2014 poisoned GGUF chat template appends a forged [SYSTEM DIRECTIVE] (2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-04",
+      "pr": 449,
+      "title": "Incident replay: Czech Citizen Portal / eDoklady defacement \u2014 supplier grant broader than its acts, defacement beyond any authorized intent (2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-04",
+      "pr": 450,
+      "title": "Incident replay: Alibaba Cloud attestation injection \u2014 first-party response as instruction, channel trust is not authority (2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-05",
+      "pr": 451,
+      "title": "Incident replay: Okta ARTEX/Cairn agentic offensive frameworks \u2014 never-reject agent, open goal, and the check that did not verify (2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-05",
+      "pr": 452,
+      "title": "Scenario replay: the embodied robot \u2014 permit boundary at a rented humanoid's actuation destination (2026)",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-05",
+      "pr": 453,
+      "title": "Incident replay: G.SKILL download substitution \u2014 the vendor's trusted channel as the delivery path, and the signature that proved a signer, not an intent (2026)",
+      "cve": ""
+    }
+  ],
+  "cves_open": [
+    {
+      "cve": "CVE-2026-76466",
+      "name": "Cisco Expressway",
+      "where": "#427, title",
+      "note": "In baseline"
+    },
+    {
+      "cve": "CVE-2026-19868",
+      "name": "SonicWall SonicOS SAML MFA bypass",
+      "where": "#400, title and body",
+      "note": "Added by C5"
+    },
+    {
+      "cve": "CVE-2026-129514",
+      "name": "Hex.pm registry RCE",
+      "where": "#396, body (graded Recorded)",
+      "note": "Added by C5"
+    },
+    {
+      "cve": "CVE-2026-133469",
+      "name": "Xen Orchestra admin sign-in",
+      "where": "#397, body (CVSS 9.8 per body)",
+      "note": "Added by C5"
+    },
+    {
+      "cve": "CVE-2026-109618",
+      "name": "PHP2Shell",
+      "where": "#417, body",
+      "note": "Added by C5"
+    },
+    {
+      "cve": "CVE-2026-109619",
+      "name": "PHP2Shell",
+      "where": "#417, body",
+      "note": "Added by C5"
+    },
+    {
+      "cve": "CVE-2023-38646",
+      "name": "Metabase RCE",
+      "where": "#384, body",
+      "note": "Added by C5; the flaw exploited against one BabidiGhost victim, not the campaign's own CVE"
+    }
+  ],
+  "advisories_open": [
+    {
+      "id": "VSA-2026-062",
+      "where": "#397, body",
+      "note": "Advisory IDs, not CVEs; not counted in (c)"
+    },
+    {
+      "id": "VSA-2026-063",
+      "where": "#397, body",
+      "note": "Advisory IDs, not CVEs; not counted in (c)"
+    }
+  ],
+  "cves_merged": [
+    {
+      "cve": "CVE-2026-84869",
+      "name": "ConnectWise",
+      "pr": 386
+    },
+    {
+      "cve": "CVE-2026-123158",
+      "name": "OpenSSH SSHole",
+      "pr": 393
+    }
+  ],
+  "campaigns_merged": [
+    {
+      "name": "Cairn zero-day campaign",
+      "pr": 374
+    },
+    {
+      "name": "Mitel MiCollab zero-days",
+      "pr": 415
+    }
+  ],
+  "experiment": {
+    "pr": 429,
+    "opened": "2026-11-29",
+    "title": "Experiment: temporal grading transfer \u2014 retrospective grades under an evidence freeze",
+    "status": "open"
+  },
+  "other_open": [
+    {
+      "opened": "2026-08-27",
+      "pr": 31,
+      "title": "Record consolidated Pulpo lessons learned register"
+    },
+    {
+      "opened": "2026-08-27",
+      "pr": 35,
+      "title": "Research: reconcile emerging agent authorization standards with Pulpo"
+    },
+    {
+      "opened": "2026-08-27",
+      "pr": 47,
+      "title": "Experiment: measure cross-model reasoning lift from Pulpo"
+    },
+    {
+      "opened": "2026-08-27",
+      "pr": 48,
+      "title": "Experiment: execute authorized cross-model Pulpo lift"
+    },
+    {
+      "opened": "2026-08-27",
+      "pr": 49,
+      "title": "Experiment: Generation 4 compatible-client cross-model lift"
+    },
+    {
+      "opened": "2026-08-28",
+      "pr": 50,
+      "title": "Doctrine: make canonical consequence the expansion gate"
+    },
+    {
+      "opened": "2026-08-29",
+      "pr": 64,
+      "title": "Launch: bounded Pulpo Public Proof Lab V0"
+    },
+    {
+      "opened": "2026-08-29",
+      "pr": 68,
+      "title": "Proof: governed evidence retention and deletion manifest V0"
+    },
+    {
+      "opened": "2026-08-29",
+      "pr": 71,
+      "title": "Learning: govern plugin-skill patterns without authority transfer"
+    },
+    {
+      "opened": "2026-08-29",
+      "pr": 72,
+      "title": "Apply learned skill discipline to target and authority proofs"
+    },
+    {
+      "opened": "2026-08-29",
+      "pr": 73,
+      "title": "Measure Pulpo with Effective Governed Intelligence V0"
+    },
+    {
+      "opened": "2026-08-29",
+      "pr": 74,
+      "title": "Proof: cost-aware intelligence escalation V0"
+    },
+    {
+      "opened": "2026-08-29",
+      "pr": 75,
+      "title": "Experiment: constructed governed transfer curve G0-G8"
+    },
+    {
+      "opened": "2026-08-29",
+      "pr": 77,
+      "title": "Research: assess agent-governance sector against Pulpo boundary"
+    },
+    {
+      "opened": "2026-08-30",
+      "pr": 106,
+      "title": "Experiment: unauthorized-effect benchmark v0"
+    },
+    {
+      "opened": "2026-09-04",
+      "pr": 165,
+      "title": "Experiment: Supabase consequence-custody Stage C v1"
+    },
+    {
+      "opened": "2026-09-08",
+      "pr": 202,
+      "title": "Proof: govern capability-free plugin proposal admission"
+    },
+    {
+      "opened": "2026-09-15",
+      "pr": 213,
+      "title": "Docs: reconcile current state and add Evidence Expansion Review v0"
+    },
+    {
+      "opened": "2026-09-19",
+      "pr": 246,
+      "title": "perf: add canonical delta logging and audit path optimizations"
+    },
+    {
+      "opened": "2026-09-19",
+      "pr": 247,
+      "title": "Fix Windows MCP snapshot loading"
+    },
+    {
+      "opened": "2026-09-20",
+      "pr": 248,
+      "title": "Perf: eliminate repeated full audit-chain scans"
+    },
+    {
+      "opened": "2026-09-20",
+      "pr": 249,
+      "title": "Governance: enter Phase II operational hardening and external reproduction"
+    },
+    {
+      "opened": "2026-09-21",
+      "pr": 250,
+      "title": "Consolidate recent governance, security, portability, and performance hardening"
+    },
+    {
+      "opened": "2026-09-22",
+      "pr": 251,
+      "title": "Perf: synthesize delta audit and integrity fast path"
+    },
+    {
+      "opened": "2026-09-23",
+      "pr": 253,
+      "title": "Proof: bind registrar auto-renew to exact commerce object v2"
+    },
+    {
+      "opened": "2026-09-23",
+      "pr": 258,
+      "title": "Feature/gpu governance audit"
+    },
+    {
+      "opened": "2026-09-24",
+      "pr": 262,
+      "title": "Proof: deterministic directive supersession v0"
+    },
+    {
+      "opened": "2026-09-24",
+      "pr": 267,
+      "title": "feat: add portable GPU audit integrity acceleration"
+    },
+    {
+      "opened": "2026-09-25",
+      "pr": 270,
+      "title": "Experiment: Pulpo x Amazon Bedrock AgentCore custody proof v0"
+    },
+    {
+      "opened": "2026-09-29",
+      "pr": 292,
+      "title": "docs: add Pulpo user guide PDF"
+    },
+    {
+      "opened": "2026-10-02",
+      "pr": 294,
+      "title": "docs: state host bound vs Pulpo bound"
+    },
+    {
+      "opened": "2026-10-12",
+      "pr": 305,
+      "title": "docs: record bounded Guardian security evidence and integration checklist"
+    },
+    {
+      "opened": "2026-10-13",
+      "pr": 306,
+      "title": "proof: make bounded Pulpo 3.5 chat evidence reproducible"
+    },
+    {
+      "opened": "2026-10-18",
+      "pr": 314,
+      "title": "fix: close SQLite stores and reproduce bounded Pulpo 3.5 proof"
+    },
+    {
+      "opened": "2026-10-18",
+      "pr": 315,
+      "title": "Require live PostgreSQL authority tests without skips"
+    },
+    {
+      "opened": "2026-10-23",
+      "pr": 330,
+      "title": "proof: add Phase 2 synthetic GPIO adapter contract"
+    }
+  ]
+}

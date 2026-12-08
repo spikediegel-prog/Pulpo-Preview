@@ -23,5 +23,5 @@ pulpo-mcp-tunnel = "pulpo.mcp_tunnel:main"
 packages = ["pulpo", "pulpo.verifier", "pulpo.psat", "pulpo.p3"]
 
 [tool.setuptools.package-data]
-pulpo = ["assets/*.png"]
+pulpo = ["assets/*.png", "patches.json"]
 "pulpo.psat" = ["artifacts/*.json"]

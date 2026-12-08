@@ -491,6 +491,37 @@ def _serve_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def _patches_command(args: argparse.Namespace) -> int:
+    """Query the patch-ledger store (snapshot, not live GitHub data)."""
+    from . import patches as patches_mod
+
+    store = patches_mod.load_store(args.store)
+    command = args.patches_command
+    if command == "summary":
+        text = patches_mod.summary_text(store)
+        data = patches_mod.summary_data(store)
+    elif command == "open":
+        text = patches_mod.open_text(store, args.bucket)
+        data = patches_mod.open_data(store, args.bucket)
+    elif command == "blocked":
+        text = patches_mod.blocked_text(store)
+        data = patches_mod.blocked_data(store)
+    elif command == "cves":
+        text = patches_mod.cves_text(store)
+        data = patches_mod.cves_data(store)
+    elif command == "show":
+        pr = int(args.pr.lstrip("#"))
+        text = patches_mod.show_text(store, pr)
+        data = patches_mod.show_data(store, pr)
+    else:
+        raise ValueError(f"unknown patches command: {command}")
+    if args.json:
+        print(json.dumps(data, indent=2))
+    else:
+        print(text)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pulpo")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -640,6 +671,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="record ids this report relates to",
     )
     incidents_report.set_defaults(func=_incidents_report_command)
+
+    patches = subparsers.add_parser(
+        "patches",
+        help="query the Pulpo Patch Ledger store (snapshot as of the last "
+        "verification pass, not live GitHub data)",
+    )
+    patches_sub = patches.add_subparsers(dest="patches_command", required=True)
+    patches_summary = patches_sub.add_parser("summary", help="ledger totals and snapshot date")
+    patches_summary.add_argument("--store", help="patch store JSON path (default: the shipped store)")
+    patches_summary.add_argument("--json", action="store_true", help="machine-readable output")
+    patches_summary.set_defaults(func=_patches_command)
+    patches_open = patches_sub.add_parser("open", help="list open watchlist PRs")
+    patches_open.add_argument("--bucket", choices=["a", "b"], help="only bucket (a) fixes or (b) replays")
+    patches_open.add_argument("--store", help="patch store JSON path (default: the shipped store)")
+    patches_open.add_argument("--json", action="store_true", help="machine-readable output")
+    patches_open.set_defaults(func=_patches_command)
+    patches_blocked = patches_sub.add_parser("blocked", help="list the blocked replays and the blocker")
+    patches_blocked.add_argument("--store", help="patch store JSON path (default: the shipped store)")
+    patches_blocked.add_argument("--json", action="store_true", help="machine-readable output")
+    patches_blocked.set_defaults(func=_patches_command)
+    patches_cves = patches_sub.add_parser("cves", help="list open and merged CVEs")
+    patches_cves.add_argument("--store", help="patch store JSON path (default: the shipped store)")
+    patches_cves.add_argument("--json", action="store_true", help="machine-readable output")
+    patches_cves.set_defaults(func=_patches_command)
+    patches_show = patches_sub.add_parser("show", help="show one PR from the store")
+    patches_show.add_argument("pr", help="PR number, with or without a leading #")
+    patches_show.add_argument("--store", help="patch store JSON path (default: the shipped store)")
+    patches_show.add_argument("--json", action="store_true", help="machine-readable output")
+    patches_show.set_defaults(func=_patches_command)
 
     serve = subparsers.add_parser(
         "serve",
