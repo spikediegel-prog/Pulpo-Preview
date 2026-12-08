@@ -1248,6 +1248,7 @@ def build_proof_bundle(
 ) -> dict[str, Any]:
     """Project portable commerce evidence from domain state and kernel audit."""
 
+    tip = kernel.audit_tip()
     payload = {
         "schema": "pulpo.commerce.proof.v1",
         "request": asdict(request),
@@ -1256,6 +1257,6 @@ def build_proof_bundle(
         "order": asdict(assessment.order) if assessment.order else None,
         "outcome": asdict(outcome) if outcome else None,
         "audit_valid": kernel.verify_audit(),
-        "audit_tip": kernel.audit[-1]["hash"] if kernel.audit else None,
+        "audit_tip": tip["hash"] if tip is not None else None,
     }
     return {**payload, "bundle_hash": _hash(payload)}

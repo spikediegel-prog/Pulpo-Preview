@@ -133,10 +133,10 @@ class GovernedDomainAttemptCoordinator:
         if not self.kernel.consume(permit, exact_intent):
             raise CustodyViolation("canonical_permit_rejected")
 
-        audit = self.kernel.audit
-        if not audit or audit[-1].get("event") != "permit_consumed":
+        tip = self.kernel.audit_tip()
+        if tip is None or tip.get("event") != "permit_consumed":
             raise CustodyViolation("canonical_consumption_evidence_missing")
-        canonical_audit_tip = audit[-1]["hash"]
+        canonical_audit_tip = tip["hash"]
 
         # Forward-only ordering is intentional. If the process dies after the
         # canonical permit is spent or after the reservation becomes attempted,

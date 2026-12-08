@@ -301,10 +301,10 @@ class PulpoOrchestrator:
     def evidence_snapshot(self) -> EvidenceSnapshot:
         """Return a projection of canonical evidence without creating new state."""
 
-        audit = self.kernel.audit
+        tip = self.kernel.audit_tip()
         return EvidenceSnapshot(
             policy_hash=self.kernel.policy_hash,
             audit_valid=self.kernel.verify_audit(),
-            audit_records=len(audit),
-            audit_tip=audit[-1]["hash"] if audit else None,
+            audit_records=self.kernel.audit_count(),
+            audit_tip=tip["hash"] if tip is not None else None,
         )

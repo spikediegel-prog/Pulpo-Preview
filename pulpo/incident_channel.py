@@ -711,7 +711,10 @@ def file_human_incident_report(orchestrator, *, kind, reporter, description, cla
     # The append is synchronous and the audit is append-only: the last
     # record is the event just filed, and its hash is the new record's
     # anchor and id.
-    filed_hash = kernel.audit[-1]["hash"]
+    tip = kernel.audit_tip()
+    if tip is None:
+        raise ValueError("incident_record_not_found")
+    filed_hash = tip["hash"]
     updated = freeze_incident_report(orchestrator, custody=custody)
     for item in updated.records:
         if item.anchor_hash == filed_hash:
