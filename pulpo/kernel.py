@@ -1056,14 +1056,18 @@ class GovernanceKernel:
         forked chain instead of silently governing under the latest
         head. Two heads for one version with the same hash are a
         replayed head, not a fork, and the latest is returned.
+
+        The head events are read through the state layer's targeted
+        lookup, not by materializing the whole audit chain: every
+        transition re-reads the recorded head, and the full-chain
+        read cost ~567 ms at 50,000 records on SQLite. The lookup
+        returns every head event, so the fork check above still sees
+        a fork at any version — a latest-head-only read would not.
         """
 
         head: dict[str, Any] | None = None
         seen: dict[int, str] = {}
-        for record in self.audit:
-            if record.get("event") != "policy_head_accepted":
-                continue
-            payload = record.get("payload", {})
+        for payload in self._state.audit_event_payloads("policy_head_accepted"):
             if not isinstance(payload, dict):
                 raise PolicyEnvelopeError("recorded policy head event is malformed")
             if type(payload.get("policy_version")) is not int:
