@@ -14,6 +14,7 @@ import hmac
 import json
 from os import PathLike
 from pathlib import Path
+import re
 import sqlite3
 from threading import RLock
 from typing import Any, Callable, Collection, Iterator, Mapping, Protocol
@@ -493,6 +494,37 @@ def _payload_matches_filters(payload: dict[str, Any], filters: Mapping[str, Any]
     json_extract pushdown can evaluate the same filters in SQL.
     """
     return all(payload.get(key) == value for key, value in filters.items())
+
+
+# A field name safe to interpolate into a JSON path (`$.<field>`): a
+# plain identifier only. Anything else -- a dotted path, a quoted key,
+# a Unicode name -- falls back to the Python scan in append_unique,
+# where `payload.get(field)` is the literal-key lookup, not a path.
+_IDENTITY_FIELD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _append_unique_pushdown_eligible(identity_field: str, identity_value: Any) -> bool:
+    """Whether the identity can be expressed as a bound SQL parameter
+    over `json_extract(payload_json, '$.<field>')`.
+
+    A JSON scalar only: str, int, float, or bool (a bool binds as 1/0,
+    exactly as Python's True == 1). Two bind limits force a fallback
+    to the Python scan instead of a new error: an int outside signed
+    64-bit raises OverflowError on bind (and json_extract would
+    answer with an imprecise REAL anyway), and a str with a lone
+    surrogate raises UnicodeEncodeError on bind. Both still answer
+    exactly under the Python scan.
+    """
+    if not isinstance(identity_value, (str, int, float)):
+        return False
+    if isinstance(identity_value, int) and not -(2**63) <= identity_value < 2**63:
+        return False
+    if isinstance(identity_value, str):
+        try:
+            identity_value.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+    return _IDENTITY_FIELD_RE.fullmatch(identity_field) is not None
 
 
 class KernelState(Protocol):
@@ -1017,6 +1049,16 @@ class SQLiteKernelState:
         except BaseException:
             self.close()
             raise
+        # `json_valid` (SQLite 3.38+) is the only JSON validity check
+        # that answers instead of raising on malformed input, and the
+        # append_unique pushdown needs it to keep malformed rows
+        # flowing into Python's json.loads. Probe once here: where it
+        # is missing, append_unique uses the Python scan, unchanged.
+        try:
+            self._connection.execute("SELECT json_valid('{}')").fetchone()
+            self._json_valid_available = True
+        except sqlite3.OperationalError:
+            self._json_valid_available = False
 
     @classmethod
     def recover(cls, path: str | PathLike[str], *, expected_checkpoint: str) -> "SQLiteKernelState":
@@ -1598,6 +1640,60 @@ class SQLiteKernelState:
         with self._connection:
             self._connection.execute("BEGIN IMMEDIATE"); self._append(event, payload, timestamp_ns)
 
+    def _append_unique_scan(
+        self, event: str, identity_field: str, identity_value: Any
+    ) -> tuple[str, tuple[Any, ...]]:
+        """The SELECT append_unique scans for its identity, or the old
+        full-event scan when the pushdown cannot express this call.
+
+        The pushdown filters by identity in SQL -- `json_extract`
+        reads one field per row in C, and Python never parses a
+        non-matching payload -- but it is only a filter: the caller
+        still parses every returned row and re-checks the match in
+        Python, so what a match means never changes.
+
+        It applies only when all three hold:
+        * `json_valid` exists (SQLite 3.38+; probed in __init__),
+          because it is the only validity check that answers instead
+          of raising on malformed input;
+        * the identity can be expressed as a bound SQL parameter --
+          see `_append_unique_pushdown_eligible` for the scalar,
+          range, and encodability limits;
+        * the field is a plain identifier, so the interpolated JSON
+          path `$.<field>` is exactly the literal key `payload.get`
+          reads, never a nested path or an injection.
+
+        Otherwise the old scan runs, unchanged: a None identity (SQL
+        `= NULL` never matches, while Python matches a missing or
+        null field), a dict/list identity (unbindable), a >64-bit int
+        or a lone-surrogate str (unbindable), or a dotted or quoted
+        field all keep the Python semantics.
+
+        The CASE is load-bearing. `json_extract` raises OperationalError
+        on malformed JSON, which would replace the json.JSONDecodeError
+        the scan must raise and would hide which row is bad; the CASE
+        short-circuits, so a malformed row takes the ELSE branch and
+        is returned for Python's json.loads to refuse loudly, exactly
+        as before. There is no LIMIT and no early exit: every matching
+        row is returned, so a later duplicate still raises ambiguous
+        and a malformed row is never hidden by an earlier match.
+        """
+        if (
+            getattr(self, "_json_valid_available", False)
+            and _append_unique_pushdown_eligible(identity_field, identity_value)
+        ):
+            return (
+                "SELECT payload_json FROM audit WHERE event = ? "
+                "AND CASE WHEN json_valid(payload_json) "
+                f"THEN json_extract(payload_json, '$.{identity_field}') = ? "
+                "ELSE 1 END ORDER BY sequence",
+                (event, identity_value),
+            )
+        return (
+            "SELECT payload_json FROM audit WHERE event = ? ORDER BY sequence",
+            (event,),
+        )
+
     def append_unique(
         self,
         event: str,
@@ -1620,13 +1716,15 @@ class SQLiteKernelState:
             # rolls the transaction back with nothing written.
             if guard is not None:
                 guard(self.audit)
-            with closing(self._connection.execute(
-                "SELECT payload_json FROM audit WHERE event = ? ORDER BY sequence",
-                (event,),
-            )) as rows:
+            sql, params = self._append_unique_scan(event, identity_field, identity_value)
+            with closing(self._connection.execute(sql, params)) as rows:
                 # Stream raw rows within the same locked transaction. Still scan
                 # every row: later duplicates or malformed JSON must not be hidden.
                 # Close even on failure: a retained traceback must not hold a read lock.
+                # The Python predicate below stays the final arbiter of a
+                # match, so the SQL filter is purely an optimization: it
+                # only decides which rows reach this loop, never what a
+                # match means.
                 matches: list[dict[str, Any]] = []
                 for (encoded,) in rows:
                     candidate = json.loads(str(encoded))
