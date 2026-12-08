@@ -126,7 +126,11 @@ class UniqueAuditScanTests(unittest.TestCase):
         self.state._connection.execute("PRAGMA busy_timeout = 10")
         with closing(sqlite3.connect(self.path)) as reader:
             try:
-                reader.execute("BEGIN")
+                # A write lock, not a read lock: under WAL a read
+                # transaction no longer blocks writers, so the lock
+                # that exercises the rollback path must be held by
+                # a writer. The same lock blocks under DELETE mode.
+                reader.execute("BEGIN IMMEDIATE")
                 reader.execute("SELECT COUNT(*) FROM audit").fetchone()
                 with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
                     self.state.append_unique("reconciled", "id", 0, {"id": 0}, 1)

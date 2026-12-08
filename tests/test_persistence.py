@@ -381,7 +381,11 @@ class RestartSafeStateTests(unittest.TestCase):
         kernel = self.kernel(state)
         envelope = signed_envelope(kernel, self.intent, self.verifier, now_ns=NOW)
         with closing(sqlite3.connect(self.path)) as reader:
-            reader.execute("BEGIN")
+            # A write lock, not a read lock: under WAL a read
+            # transaction no longer blocks writers, so the lock that
+            # exercises the rollback path must be held by a writer.
+            # The same lock blocks under DELETE mode.
+            reader.execute("BEGIN IMMEDIATE")
             reader.execute("SELECT COUNT(*) FROM audit").fetchone()
             with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
                 kernel.evaluate_with_approval(self.intent, envelope)

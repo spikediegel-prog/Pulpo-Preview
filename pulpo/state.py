@@ -1099,6 +1099,25 @@ class SQLiteKernelState:
                 if not hmac.compare_digest(actual, expected_recovery_checkpoint):
                     raise StateRecoveryError("restored state does not match the trusted current checkpoint")
             self._initialize_transaction(index_audit_events=index_audit_events, migrate_schema=migrate_schema)
+        # WAL, after validation and outside any transaction. Two
+        # placements are wrong, so this one is load-bearing:
+        # * before the migration transaction, the pragma would write
+        #   the file header before the recovery/schema checks run,
+        #   and a rejected recovery would mutate a database it must
+        #   leave untouched;
+        # * inside the transaction, SQLite refuses the mode change.
+        # It is also skipped for read-only opens: the pragma raises
+        # "attempt to write a readonly database" there, and a
+        # read-only open must never mutate the file anyway. Best
+        # effort, not a requirement: `:memory:` answers "memory"
+        # and a filesystem without WAL keeps its mode; behavior is
+        # identical either way, only slower. `synchronous = FULL`
+        # above is unchanged, so WAL + FULL keeps the same
+        # durability a committed transaction had under DELETE +
+        # FULL. This aligns the kernel store with the commerce,
+        # custody, proposal, and PSAT stores, which already run WAL.
+        if not self._read_only:
+            self._connection.execute("PRAGMA journal_mode=WAL")
 
     def _initialize_transaction(self, *, index_audit_events: bool, migrate_schema: bool = True) -> None:
         tables = {row[0] for row in self._connection.execute(
