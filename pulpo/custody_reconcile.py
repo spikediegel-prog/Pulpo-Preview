@@ -386,19 +386,15 @@ class GovernedDomainOutcomeMemoryProjection:
         if governed.policy_hash != self.kernel.policy_hash:
             raise CustodyViolation("outcome_memory_policy_mismatch")
 
-        matching = []
+        matching = self.kernel._state.find_audit_payloads(
+            ("target_locked",), {"target_hash": governed.target_hash}
+        )
+        if len(matching) != 1:
+            raise CustodyViolation("outcome_memory_target_evidence_ambiguous")
+        target = matching[0][1]
         expected_intent = asdict(intent)
         if expected_intent.get("provenance_hash") is None:
             expected_intent.pop("provenance_hash", None)
-        for record in self.kernel.audit:
-            if record.get("event") != "target_locked":
-                continue
-            payload = record.get("payload", {})
-            if payload.get("target_hash") == governed.target_hash:
-                matching.append(payload)
-        if len(matching) != 1:
-            raise CustodyViolation("outcome_memory_target_evidence_ambiguous")
-        target = matching[0]
         if (
             target.get("intent_hash") != intent_hash
             or target.get("intent") != expected_intent
@@ -480,20 +476,14 @@ class GovernedDomainOutcomeMemoryProjection:
     def _require_canonical_custody_evidence(self, receipt: TransitionReceipt) -> None:
         if not self.kernel.verify_audit():
             raise CustodyViolation("outcome_memory_canonical_audit_invalid")
-        matches: list[dict[str, Any]] = []
-        for record in self.kernel.audit:
-            if record.get("event") != self.CUSTODY_EVIDENCE_EVENT:
-                continue
-            payload = record.get("payload")
-            if not isinstance(payload, dict):
-                raise CustodyViolation("outcome_memory_custody_evidence_record_invalid")
-            if payload.get("transition_hash") == receipt.transition_hash:
-                matches.append(payload)
+        matches = self.kernel._state.find_audit_payloads(
+            (self.CUSTODY_EVIDENCE_EVENT,), {"transition_hash": receipt.transition_hash}
+        )
         if not matches:
             raise CustodyViolation("outcome_memory_custody_evidence_unprojected")
         if len(matches) != 1:
             raise CustodyViolation("outcome_memory_custody_evidence_ambiguous")
-        evidence = matches[0]
+        evidence = matches[0][1]
         if (
             evidence.get("schema") != "pulpo.custody-evidence-projection.v0"
             or evidence.get("transition_hash") != receipt.transition_hash
@@ -518,12 +508,9 @@ class GovernedDomainOutcomeMemoryProjection:
             raise CustodyViolation("outcome_memory_canonical_audit_invalid")
         records: list[DomainOutcomeMemory] = []
         seen_transitions: set[str] = set()
-        for record in self.kernel.audit:
-            if record.get("event") != self.EVENT:
-                continue
-            payload = record.get("payload")
-            if not isinstance(payload, dict) or payload.get("attempt_id") != attempt_id:
-                continue
+        for _, payload in self.kernel._state.find_audit_payloads(
+            (self.EVENT,), {"attempt_id": attempt_id}
+        ):
             try:
                 memory = DomainOutcomeMemory(**payload)
             except (TypeError, CustodyViolation) as exc:

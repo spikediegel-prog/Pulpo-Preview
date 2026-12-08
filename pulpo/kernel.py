@@ -566,6 +566,22 @@ class GovernanceKernel:
     def audit(self) -> list[dict[str, Any]]:
         return self._state.audit
 
+    def audit_tip(self) -> dict[str, Any] | None:
+        """The last audit record, or None on an empty chain.
+
+        A targeted read: callers that only need the tip use this
+        instead of materializing `audit` for `audit[-1]`. The tip is
+        unverified on its own; callers that trust it verify the chain
+        first, exactly as the targeted-lookup callers do.
+        """
+
+        return self._state.audit_tip()
+
+    def audit_count(self) -> int:
+        """The number of audit records, without materializing the chain."""
+
+        return self._state.audit_count()
+
     @staticmethod
     def intent_hash(intent: Intent) -> str:
         return sha256(_canonical(_intent_payload(intent))).hexdigest()
@@ -638,33 +654,32 @@ class GovernanceKernel:
             return None
         if not self.verify_audit():
             raise StateIntegrityError("kernel state audit chain is invalid")
-        for record in reversed(self.audit):
-            if record.get("event") != "target_locked":
-                continue
-            payload = record.get("payload", {})
-            if payload.get("target_id") != target_id or payload.get("version") != version:
-                continue
-            try:
-                intent_payload = payload["intent"]
-                target = LockedTarget(
-                    target_id=payload["target_id"],
-                    version=payload["version"],
-                    intent=Intent(**intent_payload),
-                    created_at_ns=payload["created_at_ns"],
-                    schema=payload["schema"],
-                )
-                stored_target_hash = payload["target_hash"]
-                stored_intent_hash = payload["intent_hash"]
-            except (KeyError, TypeError, ValueError) as exc:
-                raise StateIntegrityError("locked target record is invalid") from exc
-            if not hmac.compare_digest(target.target_hash, stored_target_hash):
-                raise StateIntegrityError("locked target hash is invalid")
-            if not hmac.compare_digest(self.intent_hash(target.intent), stored_intent_hash):
-                raise StateIntegrityError("locked target intent hash is invalid")
-            if payload.get("authority_effect") != "none":
-                raise StateIntegrityError("locked target cannot carry authority")
-            return target
-        return None
+        found = self._state.find_latest_audit_payload(
+            ("target_locked",), {"target_id": target_id, "version": version}
+        )
+        if found is None:
+            return None
+        payload = found[1]
+        try:
+            intent_payload = payload["intent"]
+            target = LockedTarget(
+                target_id=payload["target_id"],
+                version=payload["version"],
+                intent=Intent(**intent_payload),
+                created_at_ns=payload["created_at_ns"],
+                schema=payload["schema"],
+            )
+            stored_target_hash = payload["target_hash"]
+            stored_intent_hash = payload["intent_hash"]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise StateIntegrityError("locked target record is invalid") from exc
+        if not hmac.compare_digest(target.target_hash, stored_target_hash):
+            raise StateIntegrityError("locked target hash is invalid")
+        if not hmac.compare_digest(self.intent_hash(target.intent), stored_intent_hash):
+            raise StateIntegrityError("locked target intent hash is invalid")
+        if payload.get("authority_effect") != "none":
+            raise StateIntegrityError("locked target cannot carry authority")
+        return target
 
     def resolve_locked_target(
         self,

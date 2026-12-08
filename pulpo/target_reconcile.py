@@ -106,10 +106,7 @@ class GovernedTargetReconciliation:
         return target, "target_exact_match"
 
     @staticmethod
-    def _completion_from_record(record: dict[str, object]) -> ArtifactCompletionEvidence:
-        payload = record.get("payload")
-        if not isinstance(payload, dict):
-            raise StateIntegrityError("target completion record payload is invalid")
+    def _completion_from_payload(payload: dict[str, object]) -> ArtifactCompletionEvidence:
         if payload.get("authority_effect") != "none":
             raise StateIntegrityError("target completion cannot carry authority")
         raw = payload.get("completion")
@@ -136,31 +133,41 @@ class GovernedTargetReconciliation:
             return TargetObligationStatus("deny", reason, target_id, version, expected_target_hash)
 
         expected_intent_hash = self.kernel.intent_hash(target.intent)
-        for record in reversed(self.kernel.audit):
-            if record.get("event") != self.COMPLETION_EVENT:
-                continue
-            completion = self._completion_from_record(record)
-            if completion.target_id != target_id or completion.version != version:
-                continue
-            if not hmac.compare_digest(completion.target_hash, target.target_hash):
-                raise StateIntegrityError("target completion target hash is invalid")
-            if not hmac.compare_digest(completion.intent_hash, expected_intent_hash):
-                raise StateIntegrityError("target completion intent hash is invalid")
+        # The newest completion for this exact target and version: a
+        # targeted lookup, not a backwards scan of the whole chain.
+        # The top-level target_id/version are written by complete_file
+        # (and by the kernel's record_target_completion verb) from the
+        # same values as the nested completion, so matching on them
+        # selects the same record the scan selected. The nested
+        # completion still gets the full validation below, and a
+        # record whose nested completion disagreed with its top-level
+        # fields is corrupt evidence: it fails closed here instead of
+        # silently scanning older records.
+        found = self.kernel._state.find_latest_audit_payload(
+            (self.COMPLETION_EVENT,), {"target_id": target_id, "version": version}
+        )
+        if found is None:
             return TargetObligationStatus(
-                "completed",
-                "completion_evidence_recorded",
+                "unresolved",
+                "completion_evidence_missing",
                 target_id,
                 version,
                 target.target_hash,
-                completion,
             )
-
+        completion = self._completion_from_payload(found[1])
+        if completion.target_id != target_id or completion.version != version:
+            raise StateIntegrityError("target completion record is inconsistent")
+        if not hmac.compare_digest(completion.target_hash, target.target_hash):
+            raise StateIntegrityError("target completion target hash is invalid")
+        if not hmac.compare_digest(completion.intent_hash, expected_intent_hash):
+            raise StateIntegrityError("target completion intent hash is invalid")
         return TargetObligationStatus(
-            "unresolved",
-            "completion_evidence_missing",
+            "completed",
+            "completion_evidence_recorded",
             target_id,
             version,
             target.target_hash,
+            completion,
         )
 
     @staticmethod

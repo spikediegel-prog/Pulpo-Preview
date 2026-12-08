@@ -108,8 +108,8 @@ def execute_dry_run_output(
 
     try:
         # Capture the precise canonical consumption record, not the secret permit.
-        consumed = kernel.audit[-1]
-        if consumed["event"] != "permit_consumed":
+        consumed = kernel.audit_tip()
+        if consumed is None or consumed["event"] != "permit_consumed":
             raise DryRunConsequenceUnknown("consumption_evidence_unavailable")
         adapter.set_output(output)
         observed = adapter.observe()

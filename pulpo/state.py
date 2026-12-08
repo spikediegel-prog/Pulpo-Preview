@@ -16,7 +16,7 @@ from os import PathLike
 from pathlib import Path
 import sqlite3
 from threading import RLock
-from typing import Any, Callable, Collection, Iterator, Protocol
+from typing import Any, Callable, Collection, Iterator, Mapping, Protocol
 
 from .audit_parallel import audit_row_has_valid_types
 from .database_activity import ObservedConnection
@@ -484,6 +484,17 @@ class DirectivePermitBinding:
         return payload
 
 
+def _payload_matches_filters(payload: dict[str, Any], filters: Mapping[str, Any]) -> bool:
+    """Every top-level `filters` entry matches `payload` by equality.
+
+    Shared by the targeted audit lookups on both backends: the filter
+    runs in Python over the payload of one event's rows, exactly as
+    `find_audit_payload` filters its single key today. A later
+    json_extract pushdown can evaluate the same filters in SQL.
+    """
+    return all(payload.get(key) == value for key, value in filters.items())
+
+
 class KernelState(Protocol):
     @property
     def audit(self) -> list[dict[str, Any]]: ...
@@ -497,7 +508,11 @@ class KernelState(Protocol):
     def append(self, event: str, payload: dict[str, Any], timestamp_ns: int) -> None: ...
     def append_unique(self, event: str, identity_field: str, identity_value: Any, payload: dict[str, Any], timestamp_ns: int, *, guard: Callable[[list[dict[str, Any]]], None] | None = None) -> dict[str, Any] | None: ...
     def find_audit_payload(self, events: Collection[str], key: str, value: Any) -> tuple[str, dict[str, Any]] | None: ...
+    def find_latest_audit_payload(self, events: Collection[str], filters: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | None: ...
+    def find_audit_payloads(self, events: Collection[str], filters: Mapping[str, Any]) -> list[tuple[str, dict[str, Any]]]: ...
     def audit_event_payloads(self, event: str) -> list[dict[str, Any]]: ...
+    def audit_tip(self) -> dict[str, Any] | None: ...
+    def audit_count(self) -> int: ...
 
 
 class InMemoryKernelState:
@@ -776,6 +791,60 @@ class InMemoryKernelState:
                     return (record["event"], payload)
         return None
 
+    def find_latest_audit_payload(
+        self, events: Collection[str], filters: Mapping[str, Any]
+    ) -> tuple[str, dict[str, Any]] | None:
+        """Newest audit record whose event is in `events` and whose dict
+        payload matches every `filters` entry, in reverse chain order.
+
+        Reads only the records it inspects: the scan stops at the first
+        match, so a recently locked target answers without touching
+        the rest of the chain. Callers that need the newest record for
+        one identity (for example `get_locked_target`) use this instead
+        of materializing `audit` and scanning it backwards.
+        """
+
+        if not events:
+            raise ValueError("audit event lookup requires at least one event")
+        if not filters:
+            raise ValueError("audit lookup requires at least one filter")
+        with self._audit_lock:
+            for record in reversed(self._audit):
+                payload = record.get("payload")
+                if (
+                    record.get("event") in events
+                    and isinstance(payload, dict)
+                    and _payload_matches_filters(payload, filters)
+                ):
+                    return (record["event"], payload)
+        return None
+
+    def find_audit_payloads(
+        self, events: Collection[str], filters: Mapping[str, Any]
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """Every audit record whose event is in `events` and whose dict
+        payload matches every `filters` entry, in chain order.
+
+        Callers that must count matches -- exactly one target lock for
+        a hash, exactly one custody evidence record for a transition --
+        use this instead of materializing `audit` and filtering it.
+        The list scan here is the whole cost, and it stays trivial at
+        any chain length the in-memory backend holds.
+        """
+
+        if not events:
+            raise ValueError("audit event lookup requires at least one event")
+        if not filters:
+            raise ValueError("audit lookup requires at least one filter")
+        with self._audit_lock:
+            return [
+                (record["event"], record["payload"])
+                for record in self._audit
+                if record.get("event") in events
+                and isinstance(record.get("payload"), dict)
+                and _payload_matches_filters(record["payload"], filters)
+            ]
+
     def audit_event_payloads(self, event: str) -> list[dict[str, Any]]:
         """Payloads of every audit record with the given event, in chain order.
 
@@ -790,6 +859,26 @@ class InMemoryKernelState:
                 for record in self._audit
                 if record.get("event") == event
             ]
+
+    def audit_tip(self) -> dict[str, Any] | None:
+        """The last audit record, or None on an empty chain.
+
+        Callers that only need the tip (the hash just appended, the
+        consumption record just spent) use this instead of
+        materializing `audit` for `audit[-1]`. The record is the live
+        dict, as `audit` returns. The tip is unverified on its own:
+        callers that trust it verify the chain first, exactly as the
+        `find_audit_payload` callers do.
+        """
+
+        with self._audit_lock:
+            return self._audit[-1] if self._audit else None
+
+    def audit_count(self) -> int:
+        """The number of audit records, without materializing the chain."""
+
+        with self._audit_lock:
+            return len(self._audit)
 
 
 class StateRecoveryError(ValueError):
@@ -1578,6 +1667,66 @@ class SQLiteKernelState:
                 return (event, payload)
         return None
 
+    def find_latest_audit_payload(
+        self, events: Collection[str], filters: Mapping[str, Any]
+    ) -> tuple[str, dict[str, Any]] | None:
+        """Newest audit record whose event is in `events` and whose dict
+        payload matches every `filters` entry, in reverse chain order.
+
+        A single SELECT over the matching events only, newest first:
+        the chain is never materialized and the scan stops at the
+        first match, so a recently locked target answers without
+        parsing the rest of the chain. One statement is atomic on its
+        own, so no transaction wrapper is needed. Malformed JSON
+        refuses loudly, as `find_audit_payload` does -- a tampered
+        chain fails closed rather than answering from it.
+        """
+
+        if not events:
+            raise ValueError("audit event lookup requires at least one event")
+        if not filters:
+            raise ValueError("audit lookup requires at least one filter")
+        placeholders = ", ".join("?" for _ in events)
+        rows = self._connection.execute(
+            f"SELECT event, payload_json FROM audit WHERE event IN ({placeholders}) ORDER BY sequence DESC",
+            tuple(events),
+        ).fetchall()
+        for event, encoded in rows:
+            payload = json.loads(str(encoded))
+            if isinstance(payload, dict) and _payload_matches_filters(payload, filters):
+                return (event, payload)
+        return None
+
+    def find_audit_payloads(
+        self, events: Collection[str], filters: Mapping[str, Any]
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """Every audit record whose event is in `events` and whose dict
+        payload matches every `filters` entry, in chain order.
+
+        A single SELECT over the matching events only: the chain is
+        never materialized. Callers that must count matches -- exactly
+        one target lock for a hash, exactly one custody evidence
+        record for a transition -- use this instead of materializing
+        `audit` and filtering it. Malformed JSON refuses loudly, as
+        `find_audit_payload` does.
+        """
+
+        if not events:
+            raise ValueError("audit event lookup requires at least one event")
+        if not filters:
+            raise ValueError("audit lookup requires at least one filter")
+        placeholders = ", ".join("?" for _ in events)
+        rows = self._connection.execute(
+            f"SELECT event, payload_json FROM audit WHERE event IN ({placeholders}) ORDER BY sequence",
+            tuple(events),
+        ).fetchall()
+        found: list[tuple[str, dict[str, Any]]] = []
+        for event, encoded in rows:
+            payload = json.loads(str(encoded))
+            if isinstance(payload, dict) and _payload_matches_filters(payload, filters):
+                found.append((event, payload))
+        return found
+
     def audit_event_payloads(self, event: str) -> list[dict[str, Any]]:
         """Payloads of every audit record with the given event, in chain order.
 
@@ -1595,6 +1744,41 @@ class SQLiteKernelState:
             (event,),
         ).fetchall()
         return [json.loads(str(encoded)) for (encoded,) in rows]
+
+    def audit_tip(self) -> dict[str, Any] | None:
+        """The last audit record, or None on an empty chain.
+
+        One indexed row read: the chain is never materialized. The
+        record shape is the same one `audit` returns (event, payload,
+        previous_hash, timestamp_ns, hash, and signature when one
+        exists). The tip is unverified on its own: callers that trust
+        it verify the chain first, exactly as the `find_audit_payload`
+        callers do.
+        """
+
+        columns = "event, payload_json, previous_hash, timestamp_ns, hash"
+        if self._audit_has_signature:
+            columns += ", signature"
+        row = self._connection.execute(
+            f"SELECT {columns} FROM audit ORDER BY sequence DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return None
+        record: dict[str, Any] = {
+            "event": row[0],
+            "payload": json.loads(str(row[1])),
+            "previous_hash": row[2],
+            "timestamp_ns": row[3],
+            "hash": row[4],
+        }
+        if self._audit_has_signature and row[5] is not None:
+            record["signature"] = row[5]
+        return record
+
+    def audit_count(self) -> int:
+        """The number of audit records, without materializing the chain."""
+
+        return self._connection.execute("SELECT COUNT(*) FROM audit").fetchone()[0]
 
     def _append(self, event: str, payload: dict[str, Any], timestamp_ns: int) -> None:
         self._append_many([(event, payload)], timestamp_ns)
