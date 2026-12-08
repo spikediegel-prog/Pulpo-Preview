@@ -495,7 +495,7 @@ class KernelState(Protocol):
     def revalidate_consumed_permit(self, permit: str, intent_hash: str, timestamp_ns: int, *, policy_hash: str | None = None, issuer_hash: str | None = None) -> str: ...
     def directive_hash_status(self, directive_hash: str) -> str: ...
     def append(self, event: str, payload: dict[str, Any], timestamp_ns: int) -> None: ...
-    def append_unique(self, event: str, identity_field: str, identity_value: Any, payload: dict[str, Any], timestamp_ns: int) -> dict[str, Any] | None: ...
+    def append_unique(self, event: str, identity_field: str, identity_value: Any, payload: dict[str, Any], timestamp_ns: int, *, guard: Callable[[list[dict[str, Any]]], None] | None = None) -> dict[str, Any] | None: ...
 
 
 class InMemoryKernelState:
@@ -719,10 +719,21 @@ class InMemoryKernelState:
         identity_value: Any,
         payload: dict[str, Any],
         timestamp_ns: int,
+        *,
+        guard: Callable[[list[dict[str, Any]]], None] | None = None,
     ) -> dict[str, Any] | None:
         if not event or not identity_field or payload.get(identity_field) != identity_value:
             raise ValueError("unique audit identity invalid")
         with self._audit_lock:
+            # A guard runs under the same lock as the append, against
+            # the chain as it stands now: a caller whose pre-check read
+            # an older chain cannot let a record land after the guarded
+            # condition changed. It runs before the uniqueness match so
+            # a guard refusal keeps the precedence the caller's
+            # pre-check had, and before any mutation, so a refusal
+            # leaves state unchanged.
+            if guard is not None:
+                guard(self.audit)
             matches = [
                 record["payload"]
                 for record in self._audit
@@ -1416,11 +1427,21 @@ class SQLiteKernelState:
         identity_value: Any,
         payload: dict[str, Any],
         timestamp_ns: int,
+        *,
+        guard: Callable[[list[dict[str, Any]]], None] | None = None,
     ) -> dict[str, Any] | None:
         if not event or not identity_field or payload.get(identity_field) != identity_value:
             raise ValueError("unique audit identity invalid")
         with self._connection:
             self._connection.execute("BEGIN IMMEDIATE")
+            # Same guard discipline as the in-memory backend: the
+            # guard reads the chain inside this transaction, so a veto
+            # (or any guarded condition) committed by another
+            # connection before this transaction cannot slip between
+            # the caller's pre-check and the append. A guard refusal
+            # rolls the transaction back with nothing written.
+            if guard is not None:
+                guard(self.audit)
             with closing(self._connection.execute(
                 "SELECT payload_json FROM audit WHERE event = ? ORDER BY sequence",
                 (event,),

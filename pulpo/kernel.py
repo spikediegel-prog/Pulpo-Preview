@@ -1196,7 +1196,10 @@ class GovernanceKernel:
 
         The veto registry is consulted before any append: an acceptance is
         the only moment a head enters the chain, so it is the governed
-        boundary the veto guards. Reopening with the identical head
+        boundary the veto guards. The refusal is re-run inside the
+        append itself (see _append_policy_head_v2), so a veto recorded
+        between the check and the append still bars the head.
+        Reopening with the identical head
         appends nothing and is a restart, not an advance -- the veto halts
         advances, not governance under an already-accepted head.
         """
@@ -1258,12 +1261,21 @@ class GovernanceKernel:
         # head that won and refuses here if it is not its own envelope.
         # A plain append here previously let both conflicting heads
         # land, forking the policy chain.
+        #
+        # The veto check in _accept_policy_head_v2() has the same
+        # shape of hole the atomic append closed for heads: a veto
+        # recorded after the check but before the append used to let a
+        # vetoed head land. The veto refusal is therefore re-run as
+        # the append's guard, inside the state layer's lock /
+        # transaction and against the chain as it stands at append
+        # time, so the check and the append are one atomic step.
         existing = self._state.append_unique(
             "policy_head_accepted",
             "policy_version",
             envelope.version,
             payload,
             timestamp if timestamp is not None else 0,
+            guard=lambda records: self._refuse_if_vetoed(envelope, records),
         )
         if existing is not None and not hmac.compare_digest(
             str(existing.get("policy_hash", "")), envelope.policy_hash
@@ -1290,8 +1302,16 @@ class GovernanceKernel:
         "fallback_request": "policy_veto_fallback_requested",
     }
 
-    def _policy_veto_state(self) -> dict[str, Any]:
-        """Derive the veto registry from the audit chain, in chain order."""
+    def _policy_veto_state(
+        self, records: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
+        """Derive the veto registry from the audit chain, in chain order.
+
+        ``records`` is the chain to derive from; the live audit is used
+        when it is not given. The append guard passes the chain as it
+        stands inside the state layer's lock / transaction, so the veto
+        refusal at append time sees vetoes the pre-check could not.
+        """
 
         targeted: set[str] = set()
         standing_expires_at_ns: int | None = None
@@ -1301,7 +1321,7 @@ class GovernanceKernel:
         veto_act_after_request = False
         dual = self.policy.dual_control_trust
         veto_key_id = dual.veto.key_id if dual is not None else None
-        for record in self.audit:
+        for record in self.audit if records is None else records:
             event = record.get("event")
             payload = record.get("payload", {})
             if not isinstance(payload, dict):
@@ -1340,7 +1360,11 @@ class GovernanceKernel:
             "veto_act_after_request": veto_act_after_request,
         }
 
-    def _refuse_if_vetoed(self, envelope: PolicyEnvelopeV2) -> None:
+    def _refuse_if_vetoed(
+        self,
+        envelope: PolicyEnvelopeV2,
+        records: list[dict[str, Any]] | None = None,
+    ) -> None:
         """Refuse an advancing head the veto registry bars.
 
         A targeted kill names this exact envelope and is permanent. A
@@ -1349,7 +1373,7 @@ class GovernanceKernel:
         a live veto cannot be routed around by the signers.
         """
 
-        state = self._policy_veto_state()
+        state = self._policy_veto_state(records)
         if not state["seen_veto_hashes"] and not state["targeted"]:
             return
         if envelope.envelope_hash in state["targeted"]:
