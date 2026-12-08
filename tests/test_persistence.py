@@ -445,6 +445,56 @@ class RestartSafeStateTests(unittest.TestCase):
         self.assertEqual(original, reopened.audit)
         self.assertTrue(self.kernel(reopened).verify_audit())
 
+    def test_index_is_created_by_default(self):
+        # The index is on by default: a plain open creates it, so the
+        # targeted lookups (#199, #202) run against it without any
+        # caller opting in.
+        state = SQLiteKernelState(self.path)
+        self.addCleanup(state.close)
+        indexes = {
+            row[0]
+            for row in state._connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
+            )
+        }
+        self.assertIn("audit_event_sequence", indexes)
+
+    def test_existing_unindexed_database_gains_index_on_reopen(self):
+        # An existing database built before the flip picks the index
+        # up on its next migrating open — no separate migration step.
+        state = SQLiteKernelState(self.path, index_audit_events=False)
+        state.append("target", {"id": 1}, NOW)
+        state.append("other", {"id": 1}, NOW)
+        original = state.audit
+        state.close()
+        reopened = SQLiteKernelState(self.path)
+        self.addCleanup(reopened.close)
+        self.assertEqual(original, reopened.audit)
+        indexes = {
+            row[0]
+            for row in reopened._connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
+            )
+        }
+        self.assertIn("audit_event_sequence", indexes)
+        self.assertTrue(self.kernel(reopened).verify_audit())
+
+    def test_read_only_open_does_not_create_the_index(self):
+        # A read-only open must never write schema: an unindexed
+        # database stays unindexed when opened without migration.
+        state = SQLiteKernelState(self.path, index_audit_events=False)
+        state.append("target", {"id": 1}, NOW)
+        state.close()
+        readonly = SQLiteKernelState(self.path, migrate_schema=False)
+        self.addCleanup(readonly.close)
+        indexes = {
+            row[0]
+            for row in readonly._connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
+            )
+        }
+        self.assertNotIn("audit_event_sequence", indexes)
+
     def test_issuance_reads_tip_once_and_preserves_event_order(self):
         state = self.make_state()
         self.addCleanup(state.close)
@@ -463,8 +513,11 @@ class RestartSafeStateTests(unittest.TestCase):
         self.assertTrue(kernel.verify_audit())
 
 
-class IndexedRestartSafeStateTests(RestartSafeStateTests):
-    state_options = {"index_audit_events": True}
+class UnindexedRestartSafeStateTests(RestartSafeStateTests):
+    # The base class runs with the index on by default; this subclass
+    # keeps the opt-out path covered, so both configurations are
+    # exercised by the same suite.
+    state_options = {"index_audit_events": False}
 
 
 if __name__ == "__main__":

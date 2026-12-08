@@ -892,7 +892,7 @@ def _recovery_checkpoint(connection: sqlite3.Connection) -> str:
 class SQLiteKernelState:
     def __init__(self, path: str | PathLike[str], *, audit_signer: AuditSigningKey | None = None,
                  legacy_audit_records: int = 0, migrate_schema: bool = True,
-                 index_audit_events: bool = False,
+                 index_audit_events: bool = True,
                  expected_recovery_checkpoint: str | None = None) -> None:
         if expected_recovery_checkpoint is not None:
             _validate_recovery_checkpoint(expected_recovery_checkpoint)
@@ -988,8 +988,13 @@ class SQLiteKernelState:
             required = {"permits", "approvals", "directives", "permit_directives", "audit", "audit_verification_checkpoint"}
             if not required <= tables:
                 raise ValueError("state schema requires migration; open with migration enabled")
-        # Opt in for event-heavy histories: the index speeds filtered reads but
-        # adds maintenance to every durable audit insert. Existing indexes stay.
+        # On by default: the index makes the targeted audit lookups
+        # (find_audit_payload, audit_event_payloads) constant-time
+        # instead of a full table scan, and the benchmark shows no
+        # measurable cost on plain appends. Existing databases gain
+        # it on their next migrating open. Opt out with
+        # index_audit_events=False. A read-only open never creates
+        # it. Existing indexes stay.
         if index_audit_events and migrate_schema:
             self._connection.execute("CREATE INDEX IF NOT EXISTS audit_event_sequence ON audit(event, sequence)")
         if migrate_schema:
