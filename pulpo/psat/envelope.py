@@ -30,7 +30,6 @@ import base64
 import secrets
 import uuid
 
-from pulpo.psat import flags
 from pulpo.psat.canonical import canonical_bytes, hash_obj, sha256_hex
 from pulpo.psat.crc32c import crc32c, crc32c_hex
 from pulpo.psat.keys import NodeKey

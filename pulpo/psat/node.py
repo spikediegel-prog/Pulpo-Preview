@@ -39,7 +39,6 @@ import time
 import uuid
 from types import MappingProxyType
 
-from pulpo.psat import flags
 from pulpo.psat.artifact_store import ArtifactStore
 from pulpo.psat.buffer import BufferFullError, ValidationBuffer
 from pulpo.psat.canonical import canonical_bytes, hash_obj, sha256_hex

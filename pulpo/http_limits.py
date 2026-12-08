@@ -5,6 +5,13 @@ resource-exhaustion inputs without turning the governance service into a
 rate-limit state machine.
 """
 
+# NOTE: this middleware is intentionally duplicated in both
+# pulpo/http_limits.py and
+# authority-service/src/pulpo_authority_service/request_limits.py.
+# The authority service is independent of the pulpo package by design (its
+# image excludes it), so the middleware is vendored, not imported.
+# Keep the two copies in sync.
+
 from __future__ import annotations
 
 from typing import Any, Awaitable, Callable
