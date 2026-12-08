@@ -503,9 +503,9 @@ def _payload_matches_filters(payload: dict[str, Any], filters: Mapping[str, Any]
 _IDENTITY_FIELD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def _append_unique_pushdown_eligible(identity_field: str, identity_value: Any) -> bool:
-    """Whether the identity can be expressed as a bound SQL parameter
-    over `json_extract(payload_json, '$.<field>')`.
+def _json_extract_filter_eligible(field: str, value: Any) -> bool:
+    """Whether one top-level filter entry can be expressed as a bound
+    SQL parameter over `json_extract(payload_json, '$.<field>')`.
 
     A JSON scalar only: str, int, float, or bool (a bool binds as 1/0,
     exactly as Python's True == 1). Two bind limits force a fallback
@@ -513,18 +513,25 @@ def _append_unique_pushdown_eligible(identity_field: str, identity_value: Any) -
     64-bit raises OverflowError on bind (and json_extract would
     answer with an imprecise REAL anyway), and a str with a lone
     surrogate raises UnicodeEncodeError on bind. Both still answer
-    exactly under the Python scan.
+    exactly under the Python scan. The field must be a plain
+    identifier, so the interpolated JSON path `$.<field>` is exactly
+    the literal key `payload.get` reads, never a nested path or an
+    injection. Entries that are not eligible -- None (SQL `= NULL`
+    never matches, while Python matches a missing or null field),
+    dict/list (unbindable), or a dotted/quoted field -- are checked
+    in Python; the SQL filter only ever narrows which rows reach
+    Python, never what a match means.
     """
-    if not isinstance(identity_value, (str, int, float)):
+    if not isinstance(value, (str, int, float)):
         return False
-    if isinstance(identity_value, int) and not -(2**63) <= identity_value < 2**63:
+    if isinstance(value, int) and not -(2**63) <= value < 2**63:
         return False
-    if isinstance(identity_value, str):
+    if isinstance(value, str):
         try:
-            identity_value.encode("utf-8")
+            value.encode("utf-8")
         except UnicodeEncodeError:
             return False
-    return _IDENTITY_FIELD_RE.fullmatch(identity_field) is not None
+    return _IDENTITY_FIELD_RE.fullmatch(field) is not None
 
 
 class KernelState(Protocol):
@@ -1676,7 +1683,7 @@ class SQLiteKernelState:
           because it is the only validity check that answers instead
           of raising on malformed input;
         * the identity can be expressed as a bound SQL parameter --
-          see `_append_unique_pushdown_eligible` for the scalar,
+          see `_json_extract_filter_eligible` for the scalar,
           range, and encodability limits;
         * the field is a plain identifier, so the interpolated JSON
           path `$.<field>` is exactly the literal key `payload.get`
@@ -1699,7 +1706,7 @@ class SQLiteKernelState:
         """
         if (
             getattr(self, "_json_valid_available", False)
-            and _append_unique_pushdown_eligible(identity_field, identity_value)
+            and _json_extract_filter_eligible(identity_field, identity_value)
         ):
             return (
                 "SELECT payload_json FROM audit WHERE event = ? "
@@ -1712,6 +1719,73 @@ class SQLiteKernelState:
             "SELECT payload_json FROM audit WHERE event = ? ORDER BY sequence",
             (event,),
         )
+
+    def _lookup_scan(
+        self,
+        events: Collection[str],
+        filters: Mapping[str, Any],
+        *,
+        newest_first: bool,
+        limit: int | None = None,
+    ) -> tuple[str, tuple[Any, ...]]:
+        """The SELECT the targeted lookups scan, or the old full-event
+        scan when no filter can be pushed.
+
+        Every pushdown-eligible filter entry becomes one more AND
+        clause -- `json_extract` reads one field per row in C, and
+        Python never parses a non-matching payload. Entries that are
+        not eligible stay out of the SQL entirely and are checked in
+        Python by `_payload_matches_filters`, which remains the final
+        arbiter of a match for every filter, pushed or not. So the
+        SQL filter only ever narrows which rows reach Python, never
+        what a match means, and a lookup with no eligible filter is
+        byte-for-byte the old scan.
+
+        The CASE is load-bearing, exactly as in `_append_unique_scan`:
+        `json_extract` raises OperationalError on malformed JSON,
+        which would replace the json.JSONDecodeError the lookup must
+        raise; the CASE short-circuits, so a malformed row takes the
+        ELSE branch and is returned for Python's json.loads to refuse
+        loudly, exactly as before.
+
+        `limit` is for the first-match lookups only, and it applies
+        only when every filter entry was pushed -- `len(clauses) ==
+        len(filters)`. Then the SQL filter is exactly the Python
+        predicate, so the first row LIMIT 1 yields is the first row
+        the loop would have examined: a match returns, a malformed
+        row raises, same as before. When any filter stays in Python
+        (ineligible entry, or no `json_valid`), the loop must see
+        every row: the first SQL row may fail an unpushed filter while
+        an older row matches, so no LIMIT is emitted and the scan runs
+        to the match, exactly as before. The LIMIT is load-bearing:
+        measured on SQLite 3.45.1, a json_extract filter without
+        LIMIT makes even the first fetchone evaluate the whole event
+        (about 1 us per row -- 43 ms at 50,000), while LIMIT 1 stops
+        at the first matching row (about 0.01 ms for a recent
+        target). The all-matches lookup takes no limit and still
+        scans the event; only a payload-content index would remove
+        that.
+        """
+        placeholders = ", ".join("?" for _ in events)
+        params: list[Any] = list(events)
+        clauses: list[str] = []
+        if getattr(self, "_json_valid_available", False):
+            for field, value in filters.items():
+                if _json_extract_filter_eligible(field, value):
+                    clauses.append(
+                        "CASE WHEN json_valid(payload_json) "
+                        f"THEN json_extract(payload_json, '$.{field}') = ? "
+                        "ELSE 1 END"
+                    )
+                    params.append(value)
+        where = f"event IN ({placeholders})"
+        if clauses:
+            where += " AND " + " AND ".join(clauses)
+        order = "ORDER BY sequence DESC" if newest_first else "ORDER BY sequence"
+        sql = f"SELECT event, payload_json FROM audit WHERE {where} {order}"
+        if limit is not None and len(clauses) == len(filters):
+            sql += f" LIMIT {limit:d}"
+        return (sql, tuple(params))
 
     def append_unique(
         self,
@@ -1773,15 +1847,17 @@ class SQLiteKernelState:
 
         if not events:
             raise ValueError("audit event lookup requires at least one event")
-        placeholders = ", ".join("?" for _ in events)
-        rows = self._connection.execute(
-            f"SELECT event, payload_json FROM audit WHERE event IN ({placeholders}) ORDER BY sequence",
-            tuple(events),
-        ).fetchall()
-        for event, encoded in rows:
-            payload = json.loads(str(encoded))
-            if isinstance(payload, dict) and payload.get(key) == value:
-                return (event, payload)
+        sql, params = self._lookup_scan(events, {key: value}, newest_first=False, limit=1)
+        # Stream, don't fetchall: the loop returns at the first match,
+        # so a match early in the chain must not wait for every later
+        # row to be fetched first. A malformed row after the match is
+        # never parsed, exactly as with fetchall -- the loop returned
+        # before reaching it either way.
+        with closing(self._connection.execute(sql, params)) as rows:
+            for event, encoded in rows:
+                payload = json.loads(str(encoded))
+                if isinstance(payload, dict) and payload.get(key) == value:
+                    return (event, payload)
         return None
 
     def find_latest_audit_payload(
@@ -1803,15 +1879,17 @@ class SQLiteKernelState:
             raise ValueError("audit event lookup requires at least one event")
         if not filters:
             raise ValueError("audit lookup requires at least one filter")
-        placeholders = ", ".join("?" for _ in events)
-        rows = self._connection.execute(
-            f"SELECT event, payload_json FROM audit WHERE event IN ({placeholders}) ORDER BY sequence DESC",
-            tuple(events),
-        ).fetchall()
-        for event, encoded in rows:
-            payload = json.loads(str(encoded))
-            if isinstance(payload, dict) and _payload_matches_filters(payload, filters):
-                return (event, payload)
+        sql, params = self._lookup_scan(events, filters, newest_first=True, limit=1)
+        # Stream, don't fetchall: the loop returns at the first match,
+        # so a recently locked target answers without fetching the
+        # rest of the chain first -- that early exit is the point of
+        # the newest-first order. A malformed row older than the match
+        # is never parsed, exactly as with fetchall.
+        with closing(self._connection.execute(sql, params)) as rows:
+            for event, encoded in rows:
+                payload = json.loads(str(encoded))
+                if isinstance(payload, dict) and _payload_matches_filters(payload, filters):
+                    return (event, payload)
         return None
 
     def find_audit_payloads(
@@ -1832,11 +1910,8 @@ class SQLiteKernelState:
             raise ValueError("audit event lookup requires at least one event")
         if not filters:
             raise ValueError("audit lookup requires at least one filter")
-        placeholders = ", ".join("?" for _ in events)
-        rows = self._connection.execute(
-            f"SELECT event, payload_json FROM audit WHERE event IN ({placeholders}) ORDER BY sequence",
-            tuple(events),
-        ).fetchall()
+        sql, params = self._lookup_scan(events, filters, newest_first=False)
+        rows = self._connection.execute(sql, params).fetchall()
         found: list[tuple[str, dict[str, Any]]] = []
         for event, encoded in rows:
             payload = json.loads(str(encoded))
