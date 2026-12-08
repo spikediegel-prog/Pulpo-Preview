@@ -84,3 +84,11 @@
 - **The Nov 27 port records are Preview-side.** The policy envelope port, envelope v2, developer trio, Ed25519 signer, and verification-only addendum records describe work staged in Preview on 2026-11-27. Their canonical counterparts (#418, #419, #421) are open PRs in Pulpo1.0, not merged work.
 - **Change records are not the ledger.** The Pulpo Patch Ledger (canonical security history, 167 items after the Dec 6 evening audit) is the record of what Austin introduced into Pulpo1.0. These 37 change records are the per-PR receipts for the Preview-side ports and records of that work. The ledger lives at `docs/pulpo-security-history-2026-12-06.md` in this repo (Dec 6 snapshot) and as the living ledger on the host.
 - **No record was re-verified here.** This index lists what each record says it records. Test counts, verification, and claim classification live inside each record file and were not re-checked in this task.
+
+## Records added after 2026-12-06
+
+The 37 records above were indexed 2026-12-06. Records below were added later and are not part of that count.
+
+| Date | Subject | Preview branch | What it records | File |
+|---|---|---|---|---|
+| 2026-12-08 | Regulation Pack framework (framework only, no EU rules) | `feature/regulation-pack-framework-2026-12-08` (local, unmerged) | Loader/verifier, both-funnel projection, Shadow, governed enable/disable, export/import, tamper alert; 45 new tests; full suite 2449 passed / 6 pre-existing failures | `docs/CHANGE_RECORD_2026-12-08_REGULATION_PACK_FRAMEWORK.md` |
