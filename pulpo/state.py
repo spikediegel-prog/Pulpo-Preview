@@ -914,6 +914,10 @@ class SQLiteKernelState:
         self._migrate_schema = migrate_schema
         self._read_only = expected_recovery_checkpoint is None and not migrate_schema
         self._audit_has_signature = False
+        # Runtime verification cache (see GovernanceKernel.verify_audit):
+        # the fingerprint a full verification last covered, or None.
+        # (record count, head hash, total_changes, data_version).
+        self._verified_audit: tuple[int, str, int, int] | None = None
         self._connection = sqlite3.connect(path, factory=ObservedConnection,
                                            uri=expected_recovery_checkpoint is not None or not migrate_schema)
         self._closed = False
@@ -1174,6 +1178,45 @@ class SQLiteKernelState:
             (event, payload_json, previous_hash, timestamp_ns, digest)
             for _, event, payload_json, previous_hash, timestamp_ns, digest in rows
         ]
+
+    def audit_verification_snapshot(self) -> tuple[int, str, int, int]:
+        """Cheap fingerprint of the current audit chain for the runtime
+        verification cache (see GovernanceKernel.verify_audit).
+
+        (record count, head hash, total_changes, data_version). A
+        direct SQL write through this connection moves
+        total_changes, so it invalidates the mark even when it leaves
+        count and head unchanged; a write committed by any other
+        connection moves data_version, so an external writer
+        invalidates it too. Appends through this backend refresh the
+        mark in _append_many instead of invalidating it. Two integer
+        index reads and two counters: no payload is parsed and the
+        chain is never materialized.
+        """
+        row = self._connection.execute(
+            "SELECT COUNT(*), (SELECT hash FROM audit ORDER BY sequence DESC LIMIT 1) FROM audit"
+        ).fetchone()
+        data_version = self._connection.execute("PRAGMA data_version").fetchone()[0]
+        return (row[0], row[1] or "0" * 64, self._connection.total_changes, data_version)
+
+    def verified_audit_snapshot(self) -> tuple[int, str, int, int] | None:
+        """The fingerprint recorded by the last full verification, if any."""
+        return self._verified_audit
+
+    def note_audit_verified(self, verified_length: int | None) -> None:
+        """Record that a full verification just covered `verified_length`
+        records, or clear the record when `verified_length` is None.
+
+        Only stores the mark when the chain still has exactly the
+        verified length: records appended after the verification
+        leave the mark unset, so the next check verifies the whole
+        chain once and marks the longer prefix then.
+        """
+        if verified_length is None:
+            self._verified_audit = None
+            return
+        snapshot = self.audit_verification_snapshot()
+        self._verified_audit = snapshot if snapshot[0] == verified_length else None
 
     def verify_audit_bootstrap(self, secret: bytes, full_verify: Callable[[], bool]) -> bool:
         """Use a disposable authenticated cache, never a source of authority.
@@ -1564,8 +1607,8 @@ class SQLiteKernelState:
             # unsigned records: the chain would then verify as unsigned
             # under a signer that expects every record signed.
             raise RuntimeError("audit signing is enabled but the state schema has no signature column")
-        row = self._connection.execute("SELECT hash FROM audit ORDER BY sequence DESC LIMIT 1").fetchone()
-        previous = row[0] if row else "0" * 64
+        pre_snapshot = self.audit_verification_snapshot()
+        previous = pre_snapshot[1]
         rows = []
         for event, payload in events:
             record = _audit_record(previous, event, payload, timestamp_ns, signer=self.audit_signer)
@@ -1584,6 +1627,28 @@ class SQLiteKernelState:
                 "INSERT INTO audit (event, payload_json, previous_hash, timestamp_ns, hash) VALUES (?, ?, ?, ?, ?)",
                 [row[:5] for row in rows],
             )
+        # The appended records are hash-chained by construction, so a
+        # verified prefix that still matches the fingerprint taken
+        # before this batch extends over it without re-reading the
+        # chain. The full fingerprint is compared, not just the
+        # length: a SQL write that landed between the verification
+        # and this batch moves total_changes or data_version, so it
+        # blocks the advance and the next check falls back to full
+        # verification. The batch must also be well-formed -- a
+        # malformed record appended through the backend is refused
+        # by verification, so it must never extend a verified prefix.
+        # The snapshot is taken after the inserts, so it already
+        # includes this batch's writes.
+        if (
+            self._verified_audit is not None
+            and self._verified_audit == pre_snapshot
+            and type(timestamp_ns) is int
+            and all(
+                type(event) is str and isinstance(payload, dict)
+                for event, payload in events
+            )
+        ):
+            self._verified_audit = self.audit_verification_snapshot()
 
     def close(self) -> None:
         if not self._closed:

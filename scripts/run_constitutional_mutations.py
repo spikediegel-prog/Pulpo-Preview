@@ -35,10 +35,16 @@ class Mutation:
 
 MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
+        # The verify_audit cache (PR #205) split the old one-liner
+        # `return engine.verify_rows(raw_reader())` so a full
+        # verification can record the fingerprint it covered. The
+        # anchor follows the consultation there: bypassing it must
+        # skip both the read and the verify, or the tamper test
+        # would still pass via the head check in raw_reader().
         "accelerated_kernel_verification_bypassed",
         "pulpo/kernel.py",
-        'return engine.verify_rows(raw_reader())',
-        'return True',
+        'rows = raw_reader()\n            ok = engine.verify_rows(rows)',
+        'rows = []\n            ok = True',
         ("tests.test_audit_acceleration_boundary.AccelerationBoundaryTests.test_kernel_checks_accelerated_sqlite_hash_on_every_pass",),
     ),
     Mutation(
