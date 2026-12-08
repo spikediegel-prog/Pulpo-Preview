@@ -1049,9 +1049,17 @@ class GovernanceKernel:
         contents are valid, and silently dropping it would let the
         kernel govern under a view of authority history that omits a
         head event.
+
+        A chain holding two heads for one version with different
+        hashes is a fork: authority history is ambiguous, and no
+        reader may pick a winner. The kernel refuses to boot on a
+        forked chain instead of silently governing under the latest
+        head. Two heads for one version with the same hash are a
+        replayed head, not a fork, and the latest is returned.
         """
 
         head: dict[str, Any] | None = None
+        seen: dict[int, str] = {}
         for record in self.audit:
             if record.get("event") != "policy_head_accepted":
                 continue
@@ -1062,6 +1070,15 @@ class GovernanceKernel:
                 raise PolicyEnvelopeError("recorded policy head event is malformed")
             if not _is_sha256(payload.get("policy_hash")):
                 raise PolicyEnvelopeError("recorded policy head event is malformed")
+            version = payload["policy_version"]
+            digest = payload["policy_hash"]
+            previous = seen.get(version)
+            if previous is not None and not hmac.compare_digest(previous, digest):
+                raise PolicyEnvelopeError(
+                    f"policy chain forked at version {version}: "
+                    "two recorded heads disagree"
+                )
+            seen[version] = digest
             head = payload
         return head
 
