@@ -444,6 +444,12 @@ class GovernanceKernel:
         self._explicit_secret = secret is not None
         self._clock = clock or time.time_ns
         self._state = state if state is not None else InMemoryKernelState()
+        # Boot must prove the chain itself: a state carried over from
+        # another kernel may hold a runtime verification mark, and a
+        # mark must never let construction skip the boot verification.
+        # Clearing it here forces the check below to run the full path
+        # and establish a fresh mark for this kernel.
+        self._note_audit_verified(None)
         self._audit_verification_engine = audit_verification_engine
         self._gpu_audit_verifier = gpu_audit_verifier
         self._policy_envelope: PolicyEnvelope | None = None
@@ -1972,6 +1978,20 @@ class GovernanceKernel:
     def verify_audit_report(self) -> dict[str, Any]:
         """Verify the audit chain and report its signing coverage.
 
+        Always re-reads the whole chain; never consults the runtime
+        verification cache (see _verify_audit_report_full for the
+        full contract). A failed report clears any cached mark, so a
+        later verify_audit() cannot answer True from a fingerprint
+        the report just proved wrong.
+        """
+        report = self._verify_audit_report_full()
+        if not report["ok"]:
+            self._note_audit_verified(None)
+        return report
+
+    def _verify_audit_report_full(self) -> dict[str, Any]:
+        """Verify the audit chain and report its signing coverage.
+
         Returns ``ok`` plus, for every record, whether it was accepted
         as signed or as legacy. The signature field is excluded from
         the hashed body (it is a sibling of ``hash``, not part of it),
@@ -2082,6 +2102,31 @@ class GovernanceKernel:
         return report
 
     def verify_audit(self) -> bool:
+        # Runtime verification cache: a full verification (report,
+        # engine, or GPU) records the chain fingerprint it covered in
+        # the state backend, and a later call whose fingerprint still
+        # matches returns True without re-reading the chain. The cache
+        # lives only in backends that expose the snapshot methods --
+        # SQLite, where the fingerprint is (length, head hash,
+        # total_changes, data_version): appends through the backend
+        # advance it, a same-connection SQL write moves total_changes,
+        # and any other connection's write moves data_version, so any
+        # of those invalidates the mark and the next call verifies the
+        # whole chain again. InMemory deliberately has no snapshot
+        # methods: its audit property returns the live list, so a
+        # direct in-process edit is a first-class tamper vector the
+        # suite pins (test_kernel.py edits a payload in place and
+        # expects refusal), and no fingerprint can see it without
+        # re-reading the records -- which is the full check. The cache
+        # never applies when an audit verification engine or a GPU
+        # verifier is configured: their wiring contract is
+        # consultation on every call, so those kernels always take the
+        # full path below. verify_audit_report() never consults the
+        # cache: it always re-reads the chain. Boot never inherits a
+        # cached mark either: construction clears it first (see
+        # __init__), so a state carried over from another kernel is
+        # always proved again before this kernel trusts it.
+        #
         # Boot verification is the signing-aware report: a present
         # signature must verify, and a signer-configured chain must
         # carry one on every record past the legacy prefix. The
@@ -2111,15 +2156,51 @@ class GovernanceKernel:
         engine = self._audit_verification_engine
         raw_reader = getattr(self._state, "audit_verification_rows", None)
         signer = getattr(self._state, "audit_signer", None)
+        if engine is None and self._gpu_audit_verifier is None:
+            try:
+                snapshot = getattr(self._state, "audit_verification_snapshot", None)
+                stored = getattr(self._state, "verified_audit_snapshot", None)
+                if callable(snapshot) and callable(stored):
+                    current = snapshot()
+                    marked = stored()
+                    if marked is not None and marked == current:
+                        return True
+            except Exception:
+                pass
         if engine is not None and callable(raw_reader) and signer is None:
-            return engine.verify_rows(raw_reader())
+            rows = raw_reader()
+            ok = engine.verify_rows(rows)
+            self._note_audit_verified(len(rows) if ok else None)
+            return ok
         if signer is None and self._gpu_audit_verifier is not None:
             try:
                 if self._gpu_audit_verifier.available():
-                    return self._gpu_audit_verifier.verify_records(self.audit)
+                    records = self.audit
+                    ok = self._gpu_audit_verifier.verify_records(records)
+                    self._note_audit_verified(len(records) if ok else None)
+                    return ok
             except Exception:
                 pass
-        return bool(self.verify_audit_report()["ok"])
+        report = self.verify_audit_report()
+        ok = bool(report["ok"])
+        self._note_audit_verified(report["total_records"] if ok else None)
+        return ok
+
+    def _note_audit_verified(self, verified_length: int | None) -> None:
+        """Record a full verification in the state backend's cache, if it has one.
+
+        Marking must never change a verdict: any failure to read or
+        store the mark is swallowed, and the next call simply verifies
+        the whole chain again. A state without the cache methods
+        (older backends, test doubles) verifies fully on every call,
+        exactly as before.
+        """
+        try:
+            note = getattr(self._state, "note_audit_verified", None)
+            if callable(note):
+                note(verified_length)
+        except Exception:
+            pass
 
     def directive_status(self, directive_id: str, version: int, directive_hash: str) -> str:
         """Facade read: the recorded status of one exact directive version."""
