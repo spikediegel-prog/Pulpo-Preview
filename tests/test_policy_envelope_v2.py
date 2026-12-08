@@ -255,6 +255,72 @@ class PolicyEnvelopeV2Tests(unittest.TestCase):
             finally:
                 loser_state.close()
 
+    def test_veto_recorded_between_check_and_append_cannot_land_the_head(self):
+        # Veto TOCTOU: _accept_policy_head_v2() checks the veto registry,
+        # then _append_policy_head_v2() appends. A veto recorded between
+        # the two used to let a vetoed head land. The interleaving is
+        # pinned deterministically: a patched _refuse_if_vetoed runs the
+        # real check (it passes -- no veto yet), records a targeted veto
+        # through a second kernel sharing the state, and returns. The
+        # advancing kernel must then refuse, and the genesis head stays.
+        import os
+        import tempfile
+
+        from pulpo.state import SQLiteKernelState
+
+        def attempt(genesis_state, advance_state):
+            genesis = self.make_kernel(state=genesis_state, veto=True)
+            policy_v2 = self.advance_policy()
+            envelope_v2 = dual_signed_policy_envelope(
+                policy_v2, self.signer_a, self.signer_b
+            )
+            original = GovernanceKernel._refuse_if_vetoed
+            injected: list[bool] = []
+
+            def checked_then_vetoed(kernel_self, envelope, records=None):
+                original(kernel_self, envelope, records)
+                if envelope.version == 2 and not injected:
+                    genesis.record_policy_veto(
+                        self.veto_record(
+                            self.veto,
+                            "targeted",
+                            nonce="t1",
+                            envelope_hash=envelope_v2.envelope_hash,
+                        )
+                    )
+                    injected.append(True)
+
+            GovernanceKernel._refuse_if_vetoed = checked_then_vetoed
+            try:
+                with self.assertRaisesRegex(
+                    PolicyEnvelopeError, "permanently vetoed"
+                ):
+                    self.make_kernel(
+                        policy=policy_v2, envelope=envelope_v2, state=advance_state
+                    )
+            finally:
+                GovernanceKernel._refuse_if_vetoed = original
+            self.assertTrue(
+                injected, "the veto was never recorded between check and append"
+            )
+            head = genesis._recorded_policy_head()
+            self.assertIsNotNone(head)
+            self.assertEqual(1, head["policy_version"])
+            self.assertEqual(self.envelope.policy_hash, head["policy_hash"])
+
+        # In-memory state is per-object, so both kernels share one.
+        shared = InMemoryKernelState()
+        attempt(shared, shared)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "state.sqlite")
+            genesis_state = SQLiteKernelState(path)
+            advance_state = SQLiteKernelState(path)
+            try:
+                attempt(genesis_state, advance_state)
+            finally:
+                advance_state.close()
+                genesis_state.close()
+
     def test_single_signature_envelope_is_refused(self):
         single = replace(
             self.envelope, signatures=(self.envelope.signatures[0],)
