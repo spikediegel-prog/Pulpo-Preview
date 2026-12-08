@@ -162,6 +162,41 @@ class PolicyEnvelopeV2Tests(unittest.TestCase):
         with self.assertRaisesRegex(PolicyEnvelopeError, "forked"):
             self.make_kernel(state=state)
 
+    def test_v2_head_is_read_without_materializing_the_full_audit(self):
+        # Same targeted read as the v1 path: the head lookup must
+        # return v2 heads too, and a v2 fork must still refuse.
+        from types import SimpleNamespace
+
+        from pulpo.kernel import GovernanceKernel
+
+        state = InMemoryKernelState()
+        for i in range(20):
+            state.append("decision", {"n": i}, 100 + i)
+        state.append(
+            "policy_head_accepted",
+            {
+                "schema": "pulpo.policy-envelope.v2",
+                "policy_version": 1,
+                "policy_hash": "a" * 64,
+            },
+            200,
+        )
+        kernel = SimpleNamespace(_state=state)
+        head = GovernanceKernel._recorded_policy_head(kernel)
+        self.assertEqual("pulpo.policy-envelope.v2", head["schema"])
+        self.assertEqual("a" * 64, head["policy_hash"])
+        state.append(
+            "policy_head_accepted",
+            {
+                "schema": "pulpo.policy-envelope.v2",
+                "policy_version": 1,
+                "policy_hash": "b" * 64,
+            },
+            201,
+        )
+        with self.assertRaisesRegex(PolicyEnvelopeError, "forked"):
+            GovernanceKernel._recorded_policy_head(kernel)
+
     # Finding: the v2 admission path validated the predecessor and then
     # used an ordinary append, while the v1 path admits through the
     # state layer's atomic append_unique. Two kernels sharing one

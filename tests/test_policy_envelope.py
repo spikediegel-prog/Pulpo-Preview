@@ -250,6 +250,120 @@ class PolicyEnvelopeTests(unittest.TestCase):
         self.assertEqual(first.policy_hash, second.policy_hash)
         self.assertEqual(first.policy_head, second.policy_head)
 
+    def test_recorded_head_is_read_without_materializing_the_full_audit(self):
+        # _recorded_policy_head used to iterate kernel.audit, so every
+        # transition re-read the whole chain (~567 ms at 50,000 records
+        # on SQLite). It now asks the state for head events only. A
+        # kernel exposing only _state — no audit attribute at all —
+        # must still read its head.
+        from types import SimpleNamespace
+
+        for state in self._states_with_filler_head():
+            kernel = SimpleNamespace(_state=state)
+            head = GovernanceKernel._recorded_policy_head(kernel)
+            self.assertEqual(1, head["policy_version"])
+            self.assertEqual("a" * 64, head["policy_hash"])
+
+    def test_forked_chain_is_refused_without_materializing_the_full_audit(self):
+        # The fork refusal from #200 must survive the targeted read:
+        # the head lookup returns every head event, so a fork at any
+        # version is still detected — not just a fork at the tip.
+        from types import SimpleNamespace
+
+        for state in self._states_with_filler_head(forked=True):
+            kernel = SimpleNamespace(_state=state)
+            with self.assertRaisesRegex(PolicyEnvelopeError, "forked"):
+                GovernanceKernel._recorded_policy_head(kernel)
+
+    def test_identical_duplicate_head_is_not_a_fork_on_the_targeted_read(self):
+        from types import SimpleNamespace
+
+        for state in self._states_with_filler_head(duplicate=True):
+            kernel = SimpleNamespace(_state=state)
+            head = GovernanceKernel._recorded_policy_head(kernel)
+            self.assertEqual(1, head["policy_version"])
+            self.assertEqual("a" * 64, head["policy_hash"])
+
+    def test_audit_event_payloads_returns_only_the_requested_event(self):
+        from pulpo.state import SQLiteKernelState
+
+        import pathlib
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            states = [
+                InMemoryKernelState(),
+                SQLiteKernelState(pathlib.Path(folder) / "events.sqlite"),
+            ]
+            for state in states:
+                state.append("decision", {"n": 1}, 1)
+                state.append(
+                    "policy_head_accepted",
+                    {"policy_version": 1, "policy_hash": "a" * 64},
+                    2,
+                )
+                state.append("decision", {"n": 2}, 3)
+                state.append(
+                    "policy_head_accepted",
+                    {"policy_version": 2, "policy_hash": "b" * 64},
+                    4,
+                )
+                state.append("decision", {"n": 3}, 5)
+                payloads = state.audit_event_payloads("policy_head_accepted")
+                self.assertEqual(
+                    [
+                        {"policy_version": 1, "policy_hash": "a" * 64},
+                        {"policy_version": 2, "policy_hash": "b" * 64},
+                    ],
+                    payloads,
+                )
+                self.assertEqual([], state.audit_event_payloads("no_such_event"))
+
+    def _states_with_filler_head(self, *, forked=False, duplicate=False):
+        """Both backends holding filler records plus head event(s).
+
+        The filler records are decisions, so the only head events are
+        the ones this helper appends. The returned states have no
+        kernel attached: the caller reads the head through a fake
+        kernel exposing only _state.
+        """
+        from pulpo.state import SQLiteKernelState
+
+        import pathlib
+        import tempfile
+
+        self._filler_tmp = tempfile.TemporaryDirectory()
+        states = [
+            InMemoryKernelState(),
+            SQLiteKernelState(
+                pathlib.Path(self._filler_tmp.name) / "filler.sqlite"
+            ),
+        ]
+        for state in states:
+            for i in range(50):
+                state.append("decision", {"n": i}, 100 + i)
+            state.append(
+                "policy_head_accepted",
+                {"policy_version": 1, "policy_hash": "a" * 64},
+                200,
+            )
+            if forked:
+                state.append(
+                    "policy_head_accepted",
+                    {"policy_version": 1, "policy_hash": "b" * 64},
+                    201,
+                )
+            if duplicate:
+                state.append(
+                    "policy_head_accepted",
+                    {"policy_version": 1, "policy_hash": "a" * 64},
+                    201,
+                )
+            for i in range(50):
+                state.append("decision", {"n": 100 + i}, 300 + i)
+        self.addCleanup(self._filler_tmp.cleanup)
+        return states
+
     def test_reopening_with_the_identical_head_is_a_restart_not_a_fork(self):
         state = InMemoryKernelState()
         first = self.make_kernel(state=state)
