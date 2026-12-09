@@ -1,0 +1,8 @@
+{
+  "france-patient-information-medical-ai": "Une IA a participe a cette decision medicale. A medical AI system assisted this decision; the patient is informed of its use and of the human oversight in place.",
+  "notice-art26-7-workers-representatives": "An AI system will be used at this workplace. Workers and their representatives are informed before deployment, with the system's purpose, the data it uses, and the human oversight in place.",
+  "notice-art26-8-affected-person": "A decision about you was taken with the assistance of an AI system. You may contact a named human about it, express your point of view, and contest the decision.",
+  "notice-art50-ai-interaction": "You are interacting with an AI system. This system takes your input, produces an output under Pulpo's governance, and no consequential action happens without a permit.",
+  "notice-art50-deepfake": "This content was generated or manipulated by an AI system. It is marked machine-readably as synthetic content.",
+  "notice-sren-deepfake": "Contenu genere ou manipule par un systeme d'IA (loi SREN). This content was generated or manipulated by an AI system and is disclosed as such."
+}
