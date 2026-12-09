@@ -7,6 +7,7 @@ reconciliation, or any other governance rule.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import asdict, dataclass
 import json
 import math
@@ -16,6 +17,7 @@ from pathlib import Path
 import statistics
 import sys
 import time
+from threading import RLock
 from typing import Iterable, Sequence
 
 from .audit_parallel import AuditRow, AuditVerificationEngine
@@ -63,6 +65,26 @@ class PerformanceProfile:
             raise ValueError("batch_size must be positive")
         if self.parallel_threshold <= 0:
             raise ValueError("parallel_threshold must be positive")
+
+
+@dataclass(frozen=True)
+class VerificationObservation:
+    """One observed verify call: compute timing only, never a verdict.
+
+    ``records`` is the actual row count verified; ``bucket`` is the tuner
+    size bucket (the profile ``max_records``) the call fell into.
+    ``records_per_second`` is derived, never stored separately.
+    """
+
+    records: int
+    bucket: int
+    workers: int
+    batch_size: int
+    elapsed_seconds: float
+
+    @property
+    def records_per_second(self) -> float:
+        return self.records / self.elapsed_seconds
 
 
 class AuditPerformanceTuner:
@@ -381,27 +403,218 @@ class AuditPerformanceTuner:
 
 
 class AdaptiveAuditVerificationEngine:
-    """Reuse warm verification engines selected by workload size."""
+    """Reuse warm verification engines selected by workload size, and learn.
 
-    def __init__(self, tuner: AuditPerformanceTuner, *, cache_size: int = 4096) -> None:
+    The engine starts from the tuner's calibrated profiles and then learns
+    from its own observed verify timings:
+
+    - Every verify call that actually does digest work is recorded as one
+      observation (record count, size bucket, workers, batch size, elapsed
+      time) in a bounded in-memory ring. Pure cache-hit calls are not
+      compute samples and are not recorded; failed verifications are not
+      recorded either. A call with the digest cache disabled records every
+      passing call, because every call does full work.
+    - Between calls, each size bucket re-selects its (workers, batch) from
+      the medians of its observations. A challenger configuration must have
+      at least ``min_samples`` observations and beat the current
+      configuration's median throughput by more than ``min_improvement``
+      before it is adopted. One slow (or fast) run cannot move a median.
+    - So there is something to compare against, the engine explores: once a
+      bucket has enough observations of its current configuration, every
+      ``explore_every``-th call tries one adjacent candidate (one worker
+      step or one batch step, inside the tuner bounds) and records the
+      outcome. Exploration chooses the configuration for the *next* call
+      only; it never changes a verdict in flight. At most one call in
+      ``explore_every`` runs a possibly slower configuration, so the
+      exploration overhead is bounded: on the measured 2-vs-4 gap
+      (~25% at 100k records) that is roughly 3% average at the default
+      cadence of 8.
+    - Learned choices live only in this engine instance, as overrides on
+      top of the tuner's calibrated profiles. The tuner is never mutated.
+      With no observations, behavior is exactly the static profile
+      selection. Closing the engine does not persist anything.
+
+    Why the 5% rule is the noise floor (Beta bench 2026-12-08c, 2 vs 4
+    workers, same build dac5522): the worker-count curve is shallow. At
+    100k records 4 workers beats 2 by ~20-25% and serial by ~30%; at 10k
+    the gap is only ~9-15% uncached, and cached 10k is a tie within noise
+    (0.97-0.99x) — a tie the 5% rule correctly refuses to chase. Re-selection
+    compares medians of observations collected by this one engine instance,
+    in one window, so a whole-box shift (the same run measured 6-12% faster
+    than the prior run on a quieter box) lifts every configuration's median
+    together and cancels in the ratio. Medians, not means or tails: the
+    p95 gap at 100k is only ~5-7% while the median gap is 25-30%, so tails
+    are pool-scheduling noise.
+    The per-row shape validation added by PR #192 runs in the coordinator
+    pass before any dispatch, so it is serial work no worker count removes
+    (Amdahl serial fraction ~0.6-0.8); workers only shrink the
+    parallelizable hashing portion. The loop can pick the best worker count,
+    but it cannot remove that cost — and it never tries to.
+    Cache size is not learned: the bench shows the digest cache matters
+    more than workers at 10k and hurts at 100k (cached slower than
+    uncached), so cache size stays a construction-time setting and
+    observations are blended production behavior, not a clean cached /
+    uncached split.
+
+    Bounds, unchanged from the tuner: workers never exceed the tuner's
+    ``max_workers`` (itself capped at cpu_count), batch sizes only from the
+    tuner's allowed set, parallel_threshold unchanged, profiles stay
+    machine-fingerprinted, authority_effect is none. Learning adjusts
+    compute settings only; verification correctness is untouched — the
+    verdict is computed first, and only then is the timing recorded.
+    """
+
+    # Candidate worker counts for exploration, mirroring calibrate().
+    _WORKER_STEPS = (1, 2, 4, 8)
+
+    def __init__(
+        self,
+        tuner: AuditPerformanceTuner,
+        *,
+        cache_size: int = 4096,
+        max_observations: int = 512,
+        min_samples: int = 3,
+        explore_every: int = 8,
+        min_improvement: float = 0.05,
+    ) -> None:
+        if type(max_observations) is not int or max_observations <= 0:
+            raise ValueError("max_observations must be a positive integer")
+        if type(min_samples) is not int or min_samples < 2:
+            raise ValueError("min_samples must be an integer of at least 2")
+        if type(explore_every) is not int or explore_every <= 0:
+            raise ValueError("explore_every must be a positive integer")
+        if (
+            isinstance(min_improvement, bool)
+            or not isinstance(min_improvement, (int, float))
+            or not math.isfinite(min_improvement)
+            or not 0 <= min_improvement < 1
+        ):
+            raise ValueError("min_improvement must be between zero and one")
         self.tuner = tuner
         self.cache_size = cache_size
+        self.max_observations = max_observations
+        self.min_samples = min_samples
+        self.explore_every = explore_every
+        self.min_improvement = float(min_improvement)
         self._engines: dict[tuple[int, int, int], AuditVerificationEngine] = {}
+        self._observations: deque[VerificationObservation] = deque(maxlen=max_observations)
+        self._learned: dict[int, PerformanceProfile] = {}
+        self._calls_since_explore: dict[int, int] = {}
+        self._explore_index: dict[int, int] = {}
+        self._lock = RLock()
+
+    @property
+    def observations(self) -> tuple[VerificationObservation, ...]:
+        with self._lock:
+            return tuple(self._observations)
+
+    @property
+    def learned_profiles(self) -> tuple[PerformanceProfile, ...]:
+        with self._lock:
+            return tuple(
+                sorted(self._learned.values(), key=lambda profile: profile.max_records)
+            )
+
+    def record_observation(
+        self, records: int, workers: int, batch_size: int, elapsed_seconds: float
+    ) -> None:
+        """Record one observed verify timing, then re-select for its bucket.
+
+        Opt-in: bench harnesses and offline runs can feed timings directly.
+        Inputs are bounded at this boundary — workers must fit the tuner,
+        batch sizes must come from its allowed set — so a poisoned
+        observation can at worst pick a slower compute configuration, never
+        a different verdict or a setting outside the tuner bounds.
+        """
+        if type(records) is not int or records <= 0:
+            raise ValueError("records must be a positive integer")
+        if (
+            type(workers) is not int
+            or workers < 1
+            or workers > self.tuner.max_workers
+        ):
+            raise ValueError("workers must fit the tuner worker bound")
+        if type(batch_size) is not int or batch_size not in self.tuner.allowed_batch_sizes:
+            raise ValueError("batch_size must come from the tuner allowed set")
+        if (
+            isinstance(elapsed_seconds, bool)
+            or not isinstance(elapsed_seconds, (int, float))
+            or not math.isfinite(elapsed_seconds)
+            or elapsed_seconds <= 0
+        ):
+            raise ValueError("elapsed_seconds must be a positive finite number")
+        bucket = self.tuner.profile_for(records).max_records
+        with self._lock:
+            self._record_locked(records, bucket, workers, batch_size, float(elapsed_seconds))
+            self._reselect_locked(bucket)
+
+    def export_benchmark_document(self) -> dict[str, object]:
+        """Export observations as a benchmark document (opt-in, not automatic).
+
+        The document uses schema ``pulpo.memory-scaling-benchmark.v2``, so a
+        later run can rebuild profiles offline via
+        ``AuditPerformanceTuner.from_benchmark_document``.
+        """
+        with self._lock:
+            if not self._observations:
+                raise ValueError("no observations to export")
+            grouped: dict[tuple[int, int, int], list[float]] = {}
+            for observation in self._observations:
+                key = (observation.records, observation.workers, observation.batch_size)
+                grouped.setdefault(key, []).append(observation.elapsed_seconds)
+            results = []
+            for (records, workers, batch_size), samples in sorted(grouped.items()):
+                median_seconds = statistics.median(samples)
+                results.append(
+                    {
+                        "records": records,
+                        "workers": workers,
+                        "batch_size": batch_size,
+                        "median_seconds": median_seconds,
+                        "records_per_second": records / median_seconds,
+                        "samples_seconds": list(samples),
+                    }
+                )
+            return {
+                "schema": "pulpo.memory-scaling-benchmark.v2",
+                "machine": asdict(self.tuner.fingerprint),
+                "parallel_threshold": self.tuner.profiles[0].parallel_threshold,
+                "results": results,
+            }
 
     def verify_rows(self, rows: Iterable[AuditRow]) -> bool:
         row_list = list(rows)
-        profile = self.tuner.profile_for(len(row_list))
-        key = (profile.workers, profile.batch_size, profile.parallel_threshold)
-        engine = self._engines.get(key)
-        if engine is None:
-            engine = AuditVerificationEngine(
-                workers=profile.workers,
-                cache_size=self.cache_size,
-                parallel_threshold=profile.parallel_threshold,
-                batch_size=profile.batch_size,
-            )
-            self._engines[key] = engine
-        return engine.verify_rows(row_list)
+        with self._lock:
+            profile = self._effective_profile_locked(len(row_list))
+            bucket = profile.max_records
+            config = (profile.workers, profile.batch_size, profile.parallel_threshold)
+            if len(row_list) >= profile.parallel_threshold:
+                explored = self._maybe_explore_locked(bucket, config)
+                if explored is not None:
+                    config = explored
+            engine = self._engine_for_locked(config)
+            cache_before = len(engine.cache)
+        # The verdict is computed exactly as before; timing and learning
+        # happen only after it exists and never change it.
+        started = time.perf_counter()
+        result = engine.verify_rows(row_list)
+        elapsed = time.perf_counter() - started
+        if result and elapsed > 0 and len(row_list) >= config[2]:
+            with self._lock:
+                # Record only calls that did digest work. A pure cache-hit
+                # call is not a compute sample: recording it would make a
+                # configuration look fast because of the cache, not the
+                # workers. With the cache disabled every passing call does
+                # full work, so every passing call is a sample. Under
+                # concurrent use a racing call may grow the cache between
+                # the two reads; that only adds a fast sample, and medians
+                # over at least min_samples bound its effect.
+                if self.cache_size == 0 or len(engine.cache) > cache_before:
+                    self._record_locked(
+                        len(row_list), bucket, config[0], config[1], elapsed
+                    )
+                    self._reselect_locked(bucket)
+        return result
 
     def close(self) -> None:
         engines = tuple(self._engines.values())
@@ -415,3 +628,133 @@ class AdaptiveAuditVerificationEngine:
 
     def __exit__(self, exc_type, exc, tb) -> None:
         self.close()
+
+    def _effective_profile_locked(self, record_count: int) -> PerformanceProfile:
+        base = self.tuner.profile_for(record_count)
+        return self._learned.get(base.max_records, base)
+
+    def _engine_for_locked(
+        self, config: tuple[int, int, int]
+    ) -> AuditVerificationEngine:
+        engine = self._engines.get(config)
+        if engine is None:
+            engine = AuditVerificationEngine(
+                workers=config[0],
+                cache_size=self.cache_size,
+                parallel_threshold=config[2],
+                batch_size=config[1],
+            )
+            self._engines[config] = engine
+        return engine
+
+    def _candidate_workers(self) -> tuple[int, ...]:
+        return tuple(
+            worker for worker in self._WORKER_STEPS if worker <= self.tuner.max_workers
+        )
+
+    @staticmethod
+    def _neighbors(value: int, options: Sequence[int]) -> list[int]:
+        below = [option for option in options if option < value]
+        above = [option for option in options if option > value]
+        neighbors: list[int] = []
+        if below:
+            neighbors.append(max(below))
+        if above:
+            neighbors.append(min(above))
+        return neighbors
+
+    def _adjacent_candidates(
+        self, config: tuple[int, int, int]
+    ) -> list[tuple[int, int, int]]:
+        workers, batch_size, threshold = config
+        candidates: list[tuple[int, int, int]] = []
+        for neighbor in self._neighbors(workers, self._candidate_workers()):
+            candidates.append((neighbor, batch_size, threshold))
+        for neighbor in self._neighbors(batch_size, self.tuner.allowed_batch_sizes):
+            candidates.append((workers, neighbor, threshold))
+        return candidates
+
+    def _maybe_explore_locked(
+        self, bucket: int, config: tuple[int, int, int]
+    ) -> tuple[int, int, int] | None:
+        current_samples = [
+            observation
+            for observation in self._observations
+            if observation.bucket == bucket
+            and observation.workers == config[0]
+            and observation.batch_size == config[1]
+        ]
+        if len(current_samples) < self.min_samples:
+            self._calls_since_explore[bucket] = 0
+            return None
+        calls = self._calls_since_explore.get(bucket, 0) + 1
+        if calls < self.explore_every:
+            self._calls_since_explore[bucket] = calls
+            return None
+        self._calls_since_explore[bucket] = 0
+        candidates = self._adjacent_candidates(config)
+        if not candidates:
+            return None
+        index = self._explore_index.get(bucket, 0)
+        chosen = candidates[index % len(candidates)]
+        self._explore_index[bucket] = index + 1
+        return chosen
+
+    def _record_locked(
+        self,
+        records: int,
+        bucket: int,
+        workers: int,
+        batch_size: int,
+        elapsed_seconds: float,
+    ) -> None:
+        self._observations.append(
+            VerificationObservation(
+                records=records,
+                bucket=bucket,
+                workers=workers,
+                batch_size=batch_size,
+                elapsed_seconds=elapsed_seconds,
+            )
+        )
+
+    def _reselect_locked(self, bucket: int) -> None:
+        by_config: dict[tuple[int, int], list[float]] = {}
+        for observation in self._observations:
+            if observation.bucket != bucket:
+                continue
+            key = (observation.workers, observation.batch_size)
+            by_config.setdefault(key, []).append(observation.records_per_second)
+        medians = {
+            config: statistics.median(throughputs)
+            for config, throughputs in by_config.items()
+            if len(throughputs) >= self.min_samples
+        }
+        if not medians:
+            return
+        current = self._effective_profile_locked_for_bucket(bucket)
+        current_key = (current.workers, current.batch_size)
+        current_median = medians.get(current_key)
+        if current_median is None:
+            return
+        best_key, best_median = max(medians.items(), key=lambda item: item[1])
+        if best_key == current_key:
+            return
+        if best_median <= current_median * (1.0 + self.min_improvement):
+            return
+        base = self.tuner.profile_for(bucket)
+        if best_key == (base.workers, base.batch_size):
+            # The calibrated profile is best again: drop the override.
+            self._learned.pop(bucket, None)
+        else:
+            self._learned[bucket] = PerformanceProfile(
+                max_records=bucket,
+                workers=best_key[0],
+                batch_size=best_key[1],
+                parallel_threshold=current.parallel_threshold,
+                source="learned-observed",
+            )
+
+    def _effective_profile_locked_for_bucket(self, bucket: int) -> PerformanceProfile:
+        base = self.tuner.profile_for(bucket)
+        return self._learned.get(bucket, base)
