@@ -534,6 +534,38 @@ def _json_extract_filter_eligible(field: str, value: Any) -> bool:
     return _IDENTITY_FIELD_RE.fullmatch(field) is not None
 
 
+# The production append_unique identity fields, one per caller: policy
+# head admission (kernel.py) keys on policy_version, outcome memory
+# (custody_reconcile.py, kernel.py) keys on
+# reconciliation_transition_hash. Each gets a payload-content
+# expression index, so the uniqueness guard seeks instead of scanning
+# the event's rows. Any other field falls back to the json_extract
+# pushdown scan -- correct, just slower -- and a future change can
+# add its field to this list. The list is a constant, not derived
+# from callers, so adding an index is a deliberate, reviewable step.
+_INDEXED_IDENTITY_FIELDS = ("policy_version", "reconciliation_transition_hash")
+
+
+def _identity_index_name(field: str) -> str:
+    return f"audit_identity_{field}"
+
+
+def _identity_index_expr(field: str) -> str:
+    """The indexed value of one identity field: the field itself for
+    valid JSON, NULL for malformed JSON or a missing/null field.
+
+    The CASE is load-bearing -- json_extract raises on malformed
+    input, so an unguarded expression index could not even be built
+    on a tampered chain. The expression text is shared verbatim
+    between the CREATE INDEX and the queries, so the planner matches
+    it; a differently-worded equivalent would not use the index.
+    """
+    return (
+        "CASE WHEN json_valid(payload_json) "
+        f"THEN json_extract(payload_json, '$.{field}') END"
+    )
+
+
 class KernelState(Protocol):
     @property
     def audit(self) -> list[dict[str, Any]]: ...
@@ -1066,6 +1098,23 @@ class SQLiteKernelState:
             self._json_valid_available = True
         except sqlite3.OperationalError:
             self._json_valid_available = False
+        # Which append_unique identity indexes exist on this database:
+        # the indexed guard is only taken for fields whose index is
+        # present. A read-only open of a database that never had a
+        # migrating open simply reports none, and the guard falls
+        # back to the pushdown scan -- correct, just slower.
+        placeholders = ", ".join("?" for _ in _INDEXED_IDENTITY_FIELDS)
+        present = {
+            row[0]
+            for row in self._connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index' "
+                f"AND name IN ({placeholders})",
+                tuple(_identity_index_name(f) for f in _INDEXED_IDENTITY_FIELDS),
+            )
+        }
+        self._identity_indexes = {
+            name[len("audit_identity_"):] for name in present
+        }
 
     @classmethod
     def recover(cls, path: str | PathLike[str], *, expected_checkpoint: str) -> "SQLiteKernelState":
@@ -1158,6 +1207,17 @@ class SQLiteKernelState:
         # it. Existing indexes stay.
         if index_audit_events and migrate_schema:
             self._connection.execute("CREATE INDEX IF NOT EXISTS audit_event_sequence ON audit(event, sequence)")
+            # The same gate covers the append_unique identity
+            # indexes: one payload-content expression index per
+            # production identity field, so the uniqueness guard
+            # seeks on (event, identity value) instead of scanning
+            # the event's rows. Existing databases gain them on
+            # their next migrating open, same as audit_event_sequence.
+            for field in _INDEXED_IDENTITY_FIELDS:
+                self._connection.execute(
+                    f"CREATE INDEX IF NOT EXISTS {_identity_index_name(field)} "
+                    f"ON audit(event, ({_identity_index_expr(field)}))"
+                )
         if migrate_schema:
             permit_columns = {row[1] for row in self._connection.execute("PRAGMA table_info(permits)")}
             for name, kind in (("policy_hash", "TEXT"), ("issued_at_ns", "INTEGER"), ("expires_at_ns", "INTEGER"), ("issuer_hash", "TEXT")):
@@ -1787,6 +1847,71 @@ class SQLiteKernelState:
             sql += f" LIMIT {limit:d}"
         return (sql, tuple(params))
 
+    def _append_unique_indexed(
+        self, event: str, identity_field: str, identity_value: Any
+    ) -> list[dict[str, Any]] | None:
+        """Matching payloads via the identity index, or None when the
+        indexed path cannot apply.
+
+        Applies only when all four hold: the field is one of the
+        indexed production fields, its index exists on this database
+        (probed once at open), the value can be expressed as a bound
+        SQL parameter (see `_json_extract_filter_eligible`), and
+        `json_valid` exists. Otherwise the caller falls back to the
+        pushdown scan, unchanged.
+
+        Two queries, both index seeks. First the malformed probe:
+        rows whose indexed value is NULL are either malformed,
+        missing the field, or null in the field. Each is parsed: a
+        malformed one raises, exactly as the full scan did -- the
+        probe runs before the match query, so a malformed row raises
+        even when a match exists, as the scan's no-early-exit rule
+        requires. A missing/null field cannot match a non-null
+        scalar identity, so it is skipped -- except the probe also
+        collects matches, because the value may still match in
+        Python where SQL's expression said NULL: a payload holding
+        JSON Infinity, which json_valid rejects but json.loads
+        accepts, would otherwise be missed by both queries and a
+        duplicate would be appended. Then the match query seeks the
+        value itself. The probe's rows and the match query's rows
+        are disjoint (NULL versus equal to a non-null value), so no
+        row is counted twice, and together they are exactly the rows
+        the pushdown scan would have parsed -- the indexed path
+        never parses more rows than the scan it replaces.
+        """
+        if identity_field not in _INDEXED_IDENTITY_FIELDS:
+            return None
+        if identity_field not in getattr(self, "_identity_indexes", set()):
+            return None
+        if not _json_extract_filter_eligible(identity_field, identity_value):
+            return None
+        expr = _identity_index_expr(identity_field)
+        matches: list[dict[str, Any]] = []
+        probe_sql = (
+            "SELECT payload_json FROM audit WHERE event = ? "
+            f"AND ({expr}) IS NULL ORDER BY sequence"
+        )
+        with closing(self._connection.execute(probe_sql, (event,))) as rows:
+            for (encoded,) in rows:
+                candidate = json.loads(str(encoded))
+                if (
+                    isinstance(candidate, dict)
+                    and candidate.get(identity_field) == identity_value
+                ):
+                    matches.append(candidate)
+        match_sql = (
+            "SELECT payload_json FROM audit WHERE event = ? "
+            f"AND ({expr}) = ? ORDER BY sequence"
+        )
+        with closing(
+            self._connection.execute(match_sql, (event, identity_value))
+        ) as rows:
+            for (encoded,) in rows:
+                candidate = json.loads(str(encoded))
+                if isinstance(candidate, dict) and candidate.get(identity_field) == identity_value:
+                    matches.append(candidate)
+        return matches
+
     def append_unique(
         self,
         event: str,
@@ -1809,20 +1934,26 @@ class SQLiteKernelState:
             # rolls the transaction back with nothing written.
             if guard is not None:
                 guard(self.audit)
-            sql, params = self._append_unique_scan(event, identity_field, identity_value)
-            with closing(self._connection.execute(sql, params)) as rows:
-                # Stream raw rows within the same locked transaction. Still scan
-                # every row: later duplicates or malformed JSON must not be hidden.
-                # Close even on failure: a retained traceback must not hold a read lock.
-                # The Python predicate below stays the final arbiter of a
-                # match, so the SQL filter is purely an optimization: it
-                # only decides which rows reach this loop, never what a
-                # match means.
-                matches: list[dict[str, Any]] = []
-                for (encoded,) in rows:
-                    candidate = json.loads(str(encoded))
-                    if isinstance(candidate, dict) and candidate.get(identity_field) == identity_value:
-                        matches.append(candidate)
+            # The indexed guard first: two index seeks when the field
+            # has an identity index, else None and the pushdown scan
+            # below runs unchanged. Either way the same `matches`
+            # list feeds the ambiguity check and the replay return.
+            matches = self._append_unique_indexed(event, identity_field, identity_value)
+            if matches is None:
+                sql, params = self._append_unique_scan(event, identity_field, identity_value)
+                with closing(self._connection.execute(sql, params)) as rows:
+                    # Stream raw rows within the same locked transaction. Still scan
+                    # every row: later duplicates or malformed JSON must not be hidden.
+                    # Close even on failure: a retained traceback must not hold a read lock.
+                    # The Python predicate below stays the final arbiter of a
+                    # match, so the SQL filter is purely an optimization: it
+                    # only decides which rows reach this loop, never what a
+                    # match means.
+                    matches = []
+                    for (encoded,) in rows:
+                        candidate = json.loads(str(encoded))
+                        if isinstance(candidate, dict) and candidate.get(identity_field) == identity_value:
+                            matches.append(candidate)
             if len(matches) > 1:
                 raise ValueError("unique audit identity ambiguous")
             if matches:
