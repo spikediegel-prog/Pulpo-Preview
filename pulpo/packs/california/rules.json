@@ -1,0 +1,219 @@
+[
+  {
+    "rule_id": "CA1-classification",
+    "effect": "add_evidence",
+    "match": {},
+    "evidence": [
+      "admt-classification-domain",
+      "admt-classification-significant-decision"
+    ]
+  },
+  {
+    "rule_id": "CA1-unclassified",
+    "effect": "require_approval",
+    "approval": "pre_execution",
+    "match": {
+      "risk_class": "unclassified"
+    },
+    "evidence": [
+      "admt-classification-required"
+    ]
+  },
+  {
+    "rule_id": "CA1-admt-employment",
+    "effect": "add_evidence",
+    "match": {
+      "domain": "employment"
+    },
+    "evidence": [
+      "admt-significant-decision",
+      "admt-risk-assessment-required"
+    ]
+  },
+  {
+    "rule_id": "CA1-admt-finance",
+    "effect": "add_evidence",
+    "match": {
+      "domain": "finance"
+    },
+    "evidence": [
+      "admt-significant-decision",
+      "admt-risk-assessment-required"
+    ]
+  },
+  {
+    "rule_id": "CA1-admt-housing",
+    "effect": "add_evidence",
+    "match": {
+      "domain": "housing"
+    },
+    "evidence": [
+      "admt-significant-decision",
+      "admt-risk-assessment-required"
+    ]
+  },
+  {
+    "rule_id": "CA1-admt-education",
+    "effect": "add_evidence",
+    "match": {
+      "domain": "education"
+    },
+    "evidence": [
+      "admt-significant-decision",
+      "admt-risk-assessment-required"
+    ]
+  },
+  {
+    "rule_id": "CA1-admt-healthcare",
+    "effect": "add_evidence",
+    "match": {
+      "domain": "healthcare"
+    },
+    "evidence": [
+      "admt-significant-decision",
+      "admt-risk-assessment-required"
+    ]
+  },
+  {
+    "rule_id": "CA2-sole-reliance",
+    "effect": "narrow",
+    "prohibited": true,
+    "match": {
+      "action": "ads-discipline-terminate-sole-reliance"
+    }
+  },
+  {
+    "rule_id": "CA2-primary-reliance",
+    "effect": "require_approval",
+    "approval": "pre_execution",
+    "match": {
+      "action": "ads-discipline-terminate-primary-reliance"
+    },
+    "evidence": [
+      "human-corroboration-underlying-data",
+      "notice-sb947-post-use-written",
+      "human-contact",
+      "data-description-on-request",
+      "anti-retaliation"
+    ]
+  },
+  {
+    "rule_id": "CA2-uncorroborated",
+    "effect": "narrow",
+    "prohibited": true,
+    "match": {
+      "action": "ads-discipline-terminate-uncorroborated"
+    }
+  },
+  {
+    "rule_id": "CA2-data-description",
+    "effect": "add_evidence",
+    "match": {
+      "action": "request-data-description"
+    },
+    "evidence": [
+      "data-description-meaningful-objective"
+    ]
+  },
+  {
+    "rule_id": "CA2-infer-protected-status",
+    "effect": "narrow",
+    "prohibited": true,
+    "match": {
+      "action": "ads-infer-protected-status"
+    }
+  },
+  {
+    "rule_id": "CA2-predict-retaliate",
+    "effect": "narrow",
+    "prohibited": true,
+    "match": {
+      "action": "ads-predict-retaliate-legal-rights"
+    }
+  },
+  {
+    "rule_id": "CA3-pre-use-notice",
+    "effect": "add_evidence",
+    "match": {
+      "action": "admt-significant-decision"
+    },
+    "evidence": [
+      "notice-ccpa-admt-pre-use",
+      "notice-admt-purpose-opt-out-access",
+      "notice-alternative-process"
+    ]
+  },
+  {
+    "rule_id": "CA3-opt-out-honoured",
+    "effect": "add_evidence",
+    "match": {
+      "action": "admt-opt-out"
+    },
+    "evidence": [
+      "opt-out-honoured-15-days",
+      "opt-out-downstream-notice"
+    ]
+  },
+  {
+    "rule_id": "CA3-human-reviewer-appeal",
+    "effect": "require_approval",
+    "approval": "post_decision_review",
+    "match": {
+      "action": "admt-human-reviewer-appeal"
+    },
+    "evidence": [
+      "human-reviewer-can-overturn",
+      "appeal-decision-recorded"
+    ]
+  },
+  {
+    "rule_id": "CA3-opted-out-no-appeal",
+    "effect": "narrow",
+    "prohibited": true,
+    "match": {
+      "action": "admt-decision-opted-out-no-appeal"
+    }
+  },
+  {
+    "rule_id": "CA3-access-logic",
+    "effect": "add_evidence",
+    "match": {
+      "action": "admt-access-request"
+    },
+    "evidence": [
+      "access-admt-logic-parameters-output"
+    ]
+  },
+  {
+    "rule_id": "CA4-employment-ads",
+    "effect": "add_evidence",
+    "match": {
+      "domain": "employment"
+    },
+    "evidence": [
+      "feha-non-discrimination-check",
+      "employment-records-4-years"
+    ]
+  },
+  {
+    "rule_id": "CA5-bot-disclosure",
+    "effect": "add_evidence",
+    "match": {
+      "action": "bot-interaction"
+    },
+    "evidence": [
+      "notice-sb1001-bot-disclosure"
+    ]
+  },
+  {
+    "rule_id": "CA6-synthetic-content-provenance",
+    "effect": "add_evidence",
+    "match": {
+      "action": "generate-synthetic-content"
+    },
+    "evidence": [
+      "notice-sb942-provenance",
+      "machine-readable-marking"
+    ]
+  }
+]

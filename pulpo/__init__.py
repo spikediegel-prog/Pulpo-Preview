@@ -75,6 +75,7 @@ from .regulation_packs import (
     load_pack_bundle,
     shadow_evaluate,
 )
+from .packs.california import CA_PACK_ID, CA_PACK_VERSION, write_california_pack_bundle
 from .packs.eu_ai_act import EU_PACK_ID, EU_PACK_VERSION, write_eu_pack_bundle
 from .resources import ResourceScope
 from .target_reconcile import (
@@ -154,6 +155,9 @@ __all__ = [
     "EU_PACK_ID",
     "EU_PACK_VERSION",
     "write_eu_pack_bundle",
+    "CA_PACK_ID",
+    "CA_PACK_VERSION",
+    "write_california_pack_bundle",
     "PulpoOrchestrator",
     "policy_hash_for",
     "SQLiteBudgetAccount",
