@@ -9,6 +9,14 @@ when a deployment enables it through the governed lifecycle in
 ``pulpo.regulation_packs``.
 """
 
+from .california import CA_PACK_ID, CA_PACK_VERSION, write_california_pack_bundle
 from .eu_ai_act import EU_PACK_ID, EU_PACK_VERSION, write_eu_pack_bundle
 
-__all__ = ["EU_PACK_ID", "EU_PACK_VERSION", "write_eu_pack_bundle"]
+__all__ = [
+    "EU_PACK_ID",
+    "EU_PACK_VERSION",
+    "write_eu_pack_bundle",
+    "CA_PACK_ID",
+    "CA_PACK_VERSION",
+    "write_california_pack_bundle",
+]

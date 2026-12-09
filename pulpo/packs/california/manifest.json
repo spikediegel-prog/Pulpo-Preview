@@ -1,0 +1,39 @@
+{
+  "arch_version_max": null,
+  "arch_version_min": "0.1.0",
+  "core_provenance": {
+    "git_commit": "5410ea7",
+    "note": "Versions are like a kernel version and an arch version number (Mike 2026-12-08): core_version is the Pulpo kernel version, arch_version is the pack-framework architecture version, both semantic major.minor.patch. Git hash is provenance only, never the compatibility comparison."
+  },
+  "core_version_max": null,
+  "core_version_min": "0.1.0",
+  "coverage": {
+    "CA": "California CCPA ADMT Regulations + SB 947 No Robo Bosses + FEHA ADS employment regs, deployer-facing only. Covers ADMT significant decisions (finance, housing, education, employment, healthcare) with pre-use notice, opt-out honoured within 15 days or a compliant human-reviewer appeal, access to ADMT logic/parameters/output, and risk assessments; the SB 947 sole-reliance ban for discipline/termination with human corroboration, post-use notice, and anti-retaliation; FEHA anti-discrimination for ADS with 4-year employment records; SB 1001 bot disclosure; SB 942 content provenance only where Pulpo itself emits content. SB 947's effective date is disputed (1 Jul 2027 vs 1 Jan 2027) \u2014 flagged Unknown, verify against leginfo. SB 53 (frontier developers) is out. California is its own pack: US states cannot be one US pack."
+  },
+  "expires_note": "Unix nanoseconds, checked against the kernel's trusted clock, not the wall clock (decision #3, Mike 2026-12-08). Past this, the pack fails closed and does not load.",
+  "expires_ns": 1810000000000000,
+  "hash": "1f59b22fb4736897b2ffeafe585ce479f259b00fc71a8eb7d46262dc523de533",
+  "jurisdiction": "CA",
+  "languages": [
+    "en"
+  ],
+  "law": {
+    "dates": {
+      "admt_compliance": "2027-01-01",
+      "admt_regs_approved": "2025-09-23",
+      "admt_regs_effective": "2026-01-01",
+      "feha_ads_effective": "2025-10-01",
+      "sb1001": "2019 (in force)",
+      "sb942_operative": "2026-08-02",
+      "sb947_effective": "UNKNOWN \u2014 disputed: DLA Piper and Crowell say 1 Jul 2027; Foley says 1 Jan 2027, verify against leginfo",
+      "sb947_signed": "2026-09-30"
+    },
+    "parallel": "SB 1001 B.O.T. Act; SB 942 CA AI Transparency Act (content only)",
+    "primary": "CCPA ADMT Regulations (11 CCR Div. 6, Art. 11) + SB 947 No Robo Bosses (Lab. Code \u00a7\u00a71520\u20131526.7) + FEHA ADS regs (tit. 2, \u00a7\u00a711008\u201311079)",
+    "status": "in force, staggered"
+  },
+  "pack_id": "california",
+  "pack_name": "California CCPA ADMT + SB 947 + FEHA ADS",
+  "signature": "<Iron-&-Ember signature \u2014 this reference bundle is unsigned; sign it before loading>",
+  "version": "1.0.0"
+}
