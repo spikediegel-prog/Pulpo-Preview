@@ -366,8 +366,9 @@ class EuPackShadowTests(unittest.TestCase):
         # One record per prohibited intent; each names its R10 rule
         # among the firing rules (R1-classification fires on every
         # permit, so it shares the record). The record's single
-        # ``reason`` names the first firing rule, not the strictest —
-        # a framework recording shape, not a pack property.
+        # ``reason`` names the strictest firing rule — the R10
+        # prohibition, not R1-classification (enforcing step,
+        # 2026-12-08).
         r10_rules = {rule for rec in records for rule in rec["rule_ids"] if rule.startswith("R10-")}
         self.assertEqual(9, len(r10_rules))
         self.assertTrue(all(item.startswith("R10-") for item in r10_rules))
