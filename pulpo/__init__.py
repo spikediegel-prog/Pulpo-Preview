@@ -75,6 +75,7 @@ from .regulation_packs import (
     load_pack_bundle,
     shadow_evaluate,
 )
+from .packs.eu_ai_act import EU_PACK_ID, EU_PACK_VERSION, write_eu_pack_bundle
 from .resources import ResourceScope
 from .target_reconcile import (
     ArtifactCompletionEvidence,
@@ -150,6 +151,9 @@ __all__ = [
     "TamperAlert",
     "load_pack_bundle",
     "shadow_evaluate",
+    "EU_PACK_ID",
+    "EU_PACK_VERSION",
+    "write_eu_pack_bundle",
     "PulpoOrchestrator",
     "policy_hash_for",
     "SQLiteBudgetAccount",

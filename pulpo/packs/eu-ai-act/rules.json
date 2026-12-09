@@ -1,0 +1,321 @@
+[
+  {
+    "rule_id": "R1-classification",
+    "effect": "add_evidence",
+    "match": {},
+    "evidence": [
+      "risk-classification-domain",
+      "risk-classification-risk-class"
+    ]
+  },
+  {
+    "rule_id": "R1-unclassified",
+    "effect": "require_approval",
+    "approval": "pre_execution",
+    "match": {
+      "risk_class": "unclassified"
+    },
+    "evidence": [
+      "risk-classification-required"
+    ]
+  },
+  {
+    "rule_id": "R2-human-oversight",
+    "effect": "require_approval",
+    "approval": "pre_execution",
+    "match": {
+      "risk_class": "high-risk"
+    },
+    "evidence": [
+      "human-oversight-override-reverse-stop",
+      "automation-bias-awareness",
+      "human-oversight-anomaly-monitoring"
+    ]
+  },
+  {
+    "rule_id": "R3-competent-oversight",
+    "effect": "add_evidence",
+    "match": {
+      "risk_class": "high-risk"
+    },
+    "evidence": [
+      "named-approver",
+      "approver-competence-training-authority",
+      "approver-authority-to-change-outcome"
+    ]
+  },
+  {
+    "rule_id": "R4-two-person-biometric",
+    "effect": "require_approval",
+    "approval": "two_person",
+    "match": {
+      "action": "identify",
+      "domain": "biometric-identification"
+    },
+    "evidence": [
+      "two-person-verification"
+    ]
+  },
+  {
+    "rule_id": "R5-logging-retention",
+    "effect": "add_evidence",
+    "match": {
+      "risk_class": "high-risk"
+    },
+    "evidence": [
+      "automatic-event-logging",
+      "retention-6-months"
+    ]
+  },
+  {
+    "rule_id": "R6-ai-interaction",
+    "effect": "add_evidence",
+    "match": {
+      "action": "ai-interaction"
+    },
+    "evidence": [
+      "notice-art50-ai-interaction"
+    ]
+  },
+  {
+    "rule_id": "R6-synthetic-content",
+    "effect": "add_evidence",
+    "match": {
+      "action": "generate-synthetic-content"
+    },
+    "evidence": [
+      "notice-art50-deepfake",
+      "machine-readable-marking"
+    ]
+  },
+  {
+    "rule_id": "R6-decision-about-person",
+    "effect": "add_evidence",
+    "match": {
+      "action": "decide-about-person"
+    },
+    "evidence": [
+      "notice-art26-8-affected-person",
+      "human-contact"
+    ]
+  },
+  {
+    "rule_id": "R6-workplace-deployment",
+    "effect": "add_evidence",
+    "match": {
+      "action": "deploy-workplace"
+    },
+    "evidence": [
+      "notice-art26-7-workers-representatives"
+    ]
+  },
+  {
+    "rule_id": "R6-FR-video-surveillance",
+    "effect": "add_evidence",
+    "match": {
+      "action": "algorithmic-video-surveillance",
+      "resource_prefix": "fr:"
+    },
+    "evidence": [
+      "france-video-surveillance-experiment",
+      "notice-sren-deepfake"
+    ]
+  },
+  {
+    "rule_id": "R6-FR-medical-ai",
+    "effect": "add_evidence",
+    "match": {
+      "action": "medical-ai-decision",
+      "resource_prefix": "fr:"
+    },
+    "evidence": [
+      "france-patient-information-medical-ai"
+    ]
+  },
+  {
+    "rule_id": "R7-input-data",
+    "effect": "add_evidence",
+    "match": {
+      "risk_class": "high-risk"
+    },
+    "evidence": [
+      "input-data-relevant",
+      "input-data-representative"
+    ]
+  },
+  {
+    "rule_id": "R8-incident-15d",
+    "effect": "add_evidence",
+    "match": {
+      "action": "report-serious-incident",
+      "resource_prefix": "incident:general"
+    },
+    "evidence": [
+      "incident-clock-15-days",
+      "incident-recipient-market-surveillance-authority",
+      "incident-notify-provider-importer-distributor"
+    ]
+  },
+  {
+    "rule_id": "R8-incident-death-10d",
+    "effect": "add_evidence",
+    "match": {
+      "action": "report-serious-incident",
+      "resource_prefix": "incident:death"
+    },
+    "evidence": [
+      "incident-clock-10-days",
+      "incident-recipient-market-surveillance-authority",
+      "incident-notify-provider-importer-distributor"
+    ]
+  },
+  {
+    "rule_id": "R8-incident-widespread-2d",
+    "effect": "add_evidence",
+    "match": {
+      "action": "report-serious-incident",
+      "resource_prefix": "incident:widespread-infringement"
+    },
+    "evidence": [
+      "incident-clock-2-days",
+      "incident-recipient-market-surveillance-authority",
+      "incident-notify-provider-importer-distributor"
+    ]
+  },
+  {
+    "rule_id": "R8-incident-critical-2d",
+    "effect": "add_evidence",
+    "match": {
+      "action": "report-serious-incident",
+      "resource_prefix": "incident:critical-infrastructure"
+    },
+    "evidence": [
+      "incident-clock-2-days",
+      "incident-recipient-market-surveillance-authority",
+      "incident-notify-provider-importer-distributor"
+    ]
+  },
+  {
+    "rule_id": "R8-suspend-on-risk",
+    "effect": "add_evidence",
+    "match": {
+      "action": "suspend-use"
+    },
+    "evidence": [
+      "suspend-use-on-risk",
+      "no-alteration-before-notification"
+    ]
+  },
+  {
+    "rule_id": "R9-fria",
+    "effect": "require_approval",
+    "approval": "pre_execution",
+    "match": {
+      "action": "first-use",
+      "risk_class": "high-risk"
+    },
+    "evidence": [
+      "fria-reference",
+      "fria-notify-market-surveillance-authority",
+      "fria-dpia-complemented"
+    ]
+  },
+  {
+    "rule_id": "R10-manipulative",
+    "effect": "narrow",
+    "prohibited": true,
+    "match": {
+      "action": "manipulate-subliminal"
+    }
+  },
+  {
+    "rule_id": "R10-exploit-vulnerability",
+    "effect": "narrow",
+    "prohibited": true,
+    "match": {
+      "action": "exploit-vulnerability"
+    }
+  },
+  {
+    "rule_id": "R10-social-scoring",
+    "effect": "narrow",
+    "prohibited": true,
+    "match": {
+      "action": "social-score"
+    }
+  },
+  {
+    "rule_id": "R10-predictive-policing",
+    "effect": "narrow",
+    "prohibited": true,
+    "match": {
+      "action": "predictive-policing"
+    }
+  },
+  {
+    "rule_id": "R10-facial-scraping",
+    "effect": "narrow",
+    "prohibited": true,
+    "match": {
+      "action": "scrape-facial-untargeted"
+    }
+  },
+  {
+    "rule_id": "R10-emotion-inference",
+    "effect": "narrow",
+    "prohibited": true,
+    "match": {
+      "action": "emotion-inference-work-education"
+    }
+  },
+  {
+    "rule_id": "R10-biometric-categorisation",
+    "effect": "narrow",
+    "prohibited": true,
+    "match": {
+      "action": "biometric-categorisation"
+    }
+  },
+  {
+    "rule_id": "R10-nc-intimate-imagery",
+    "effect": "narrow",
+    "prohibited": true,
+    "match": {
+      "action": "generate-nc-intimate-imagery"
+    }
+  },
+  {
+    "rule_id": "R10-csam",
+    "effect": "narrow",
+    "prohibited": true,
+    "match": {
+      "action": "generate-csam"
+    }
+  },
+  {
+    "rule_id": "R11-solely-automated",
+    "effect": "require_approval",
+    "approval": "post_decision_review",
+    "match": {
+      "action": "solely-automated-decision"
+    },
+    "evidence": [
+      "human-intervention",
+      "express-point-of-view",
+      "contest-decision"
+    ]
+  },
+  {
+    "rule_id": "R11-decisive-score",
+    "effect": "require_approval",
+    "approval": "post_decision_review",
+    "match": {
+      "action": "decisive-score"
+    },
+    "evidence": [
+      "human-intervention",
+      "express-point-of-view",
+      "contest-decision"
+    ]
+  }
+]

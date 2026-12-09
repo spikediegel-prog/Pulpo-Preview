@@ -1,0 +1,37 @@
+{
+  "arch_version_max": null,
+  "arch_version_min": "0.1.0",
+  "core_provenance": {
+    "git_commit": "1c6d46b",
+    "note": "Versions are like a kernel version and an arch version number (Mike 2026-12-08): core_version is the Pulpo kernel version, arch_version is the pack-framework architecture version, both semantic major.minor.patch. Git hash is provenance only, never the compatibility comparison."
+  },
+  "core_version_max": null,
+  "core_version_min": "0.1.0",
+  "coverage": {
+    "EU": "EU AI Act (Regulation (EU) 2024/1689) + GDPR Art. 22, deployer-facing only. Covers all 27 member states: risk classification, human oversight that can override/reverse/stop, competent oversight staffing, two-person biometric verification, 6-month logging retention, transparency notices, input-data relevance, 15/10/2-day incident clocks with suspend on risk, FRIA, the Art. 5 prohibited-practice block, and GDPR Art. 22 post-decision review. Provider conformity duties are out of v1.",
+    "FR": "France, inside the EU pack (no separate France pack). CNIL is the lead AI supervisor / GDPR enforcer; national authority designation is still pending in the DDADUE bill (Senat, 18 Feb 2026, stalled in the Assemblee nationale). French specifics: deepfakes (loi SREN, 21 May 2024), algorithmic video surveillance (experiment extended to 1 Mar 2027), and patient information on medical AI."
+  },
+  "expires_note": "Unix nanoseconds, checked against the kernel's trusted clock, not the wall clock (decision #3, Mike 2026-12-08). Past this, the pack fails closed and does not load.",
+  "expires_ns": 1810000000000000000,
+  "hash": "297ba34748767869ee59bc4f17b8634fb08368167eb8644389f5e7a29926f38b",
+  "jurisdiction": "EU",
+  "languages": [
+    "en"
+  ],
+  "law": {
+    "dates": {
+      "gpai": "2025-08-02",
+      "high_risk_annex_i": "2028-08-02",
+      "high_risk_annex_iii": "2027-12-02",
+      "prohibitions": "2025-02-02",
+      "transparency_art50": "2026-08-02"
+    },
+    "parallel": "GDPR, Art. 22",
+    "primary": "Regulation (EU) 2024/1689",
+    "status": "in force, staggered"
+  },
+  "pack_id": "eu-ai-act",
+  "pack_name": "EU AI Act + GDPR",
+  "signature": "<Iron-&-Ember signature \u2014 this reference bundle is unsigned; sign it before loading>",
+  "version": "1.0.0"
+}
