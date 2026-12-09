@@ -43,9 +43,13 @@ this paragraph.
 Legal content (retention periods, incident clocks, notice wording)
 is **Unknown** for engineering purposes: the spec's values are
 index-based survey values, to be re-checked against primary law
-(EUR-Lex) before the EU rules step enforces anything. This step is
-Shadow only: the pack logs what it *would* have done, and changes
-no permit outcome. Enforcing is a separate step.
+(EUR-Lex) before a customer-facing enforcing release. This rules
+file is the same in both modes: in Shadow it logs what it *would*
+have done and changes no permit outcome; in Enforcing (2026-12-08,
+same rules through the enforcing projection) a deny burns the
+permit and a two-person rule needs a second distinct approval
+ceremony. Enforcing does not change these values — they are still
+the spec's survey values, flagged Unknown.
 """
 
 from __future__ import annotations

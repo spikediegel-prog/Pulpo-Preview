@@ -650,6 +650,53 @@ class TamperAlert:
     detail: str = ""
 
 
+def _rule_severity(rule: PackRule) -> tuple[int, int]:
+    """How strict one firing rule is, for naming a single reason.
+
+    The single ``reason`` on a pack record must name the strictest
+    firing rule, not the first rule in pack order — the match-all
+    R1-classification evidence rule fires on every permit, so
+    "first firing rule" would always name R1 even when a
+    prohibition or a two-person rule also fired. Ordering: a deny
+    beats an approval requirement, which beats add-evidence. Within
+    a deny, a prohibited-practice refusal beats a plain deny;
+    within an approval requirement, two-person beats pre-execution,
+    which beats post-decision review. Ties keep the earliest rule
+    in pack order (first wins, deterministic).
+    """
+
+    if rule.effect == "narrow":
+        return (3, 1 if rule.prohibited else 0)
+    if rule.effect == "require_approval":
+        return (2, {"two_person": 2, "pre_execution": 1, "post_decision_review": 0}.get(rule.approval or "", 0))
+    return (1, 0)
+
+
+def _strictest_rule(rules: list[PackRule]) -> PackRule:
+    """The strictest rule in ``rules``; earliest wins ties."""
+
+    best = rules[0]
+    for rule in rules[1:]:
+        if _rule_severity(rule) > _rule_severity(best):
+            best = rule
+    return best
+
+
+def _strictest_observation(
+    observations: list[ShadowObservation], pack: RegulationPack
+) -> ShadowObservation:
+    """The strictest Shadow observation, by the rule that made it."""
+
+    best = observations[0]
+    best_severity = _rule_severity(pack.rule(best.rule_id)) if pack.rule(best.rule_id) is not None else ({"deny": 3, "require_approval": 2}.get(best.would, 1), 0)
+    for obs in observations[1:]:
+        rule = pack.rule(obs.rule_id)
+        severity = _rule_severity(rule) if rule is not None else ({"deny": 3, "require_approval": 2}.get(obs.would, 1), 0)
+        if severity > best_severity:
+            best, best_severity = obs, severity
+    return best
+
+
 def _firing_rules(
     pack: RegulationPack,
     intent: Intent,
@@ -834,9 +881,14 @@ class RegulationPackProjection:
                 else "shadow_would_require_approval" if would_approve
                 else "shadow_would_add_evidence"
             )
+            # The record's single reason names the strictest firing
+            # rule, not the first in pack order (the match-all
+            # R1-classification rule fires on every permit and would
+            # otherwise name every record). Rule ids and outcome
+            # carry the full strict result either way.
             self._record(
                 intent, pack, outcome=outcome,
-                reason=observations[0].reason, mode="shadow",
+                reason=_strictest_observation(observations, pack).reason, mode="shadow",
                 rule_ids=tuple(obs.rule_id for obs in observations),
                 evidence=tuple(item for obs in observations for item in obs.evidence),
             )
@@ -878,22 +930,28 @@ class RegulationPackProjection:
                 pack_denies = [rule for rule in rules if rule.effect == "narrow"]
                 if not pack_denies:
                     continue
+                strictest = _strictest_rule(pack_denies)
                 reason = (
-                    f"regulation_pack_prohibited:{pack_denies[0].rule_id}"
-                    if pack_denies[0].prohibited
-                    else f"regulation_pack_denied:{pack_denies[0].rule_id}"
+                    f"regulation_pack_prohibited:{strictest.rule_id}"
+                    if strictest.prohibited
+                    else f"regulation_pack_denied:{strictest.rule_id}"
                 )
                 self._record(
                     intent, pack, outcome="denied", reason=reason, mode="enforcing",
                     rule_ids=tuple(rule.rule_id for rule in pack_denies),
+                    # The evidence names the denying rules require
+                    # (usually none for a narrow rule) — a held or
+                    # denied intent's record must say what was
+                    # required, not only which rule fired.
+                    evidence=tuple(item for rule in pack_denies for item in rule.evidence),
                 )
             if decision.permit is not None:
                 self._burn(decision.permit, intent)
-            first = denies[0][1]
+            strictest = _strictest_rule([rule for _pack, rule in denies])
             reason = (
-                f"regulation_pack_prohibited:{first.rule_id}"
-                if first.prohibited
-                else f"regulation_pack_denied:{first.rule_id}"
+                f"regulation_pack_prohibited:{strictest.rule_id}"
+                if strictest.prohibited
+                else f"regulation_pack_denied:{strictest.rule_id}"
             )
             return Decision("deny", reason, digest)
 
@@ -911,15 +969,21 @@ class RegulationPackProjection:
                     continue
                 self._record(
                     intent, pack, outcome="require_approval",
-                    reason=f"regulation_pack_approval_required:{pack_approvals[0].rule_id}",
+                    reason=f"regulation_pack_approval_required:{_strictest_rule(pack_approvals).rule_id}",
                     mode="enforcing",
                     rule_ids=tuple(rule.rule_id for rule in pack_approvals),
+                    # Evidence names the holding rules require (e.g.
+                    # the FRIA reference for R9, the two-person
+                    # verification for R4): the hold must be
+                    # explainable from its own record, not only from
+                    # the record of the later allowed decision.
+                    evidence=tuple(item for rule in pack_approvals for item in rule.evidence),
                 )
             if decision.permit is not None:
                 self._burn(decision.permit, intent)
             return Decision(
                 "require_approval",
-                f"regulation_pack_approval_required:{approvals[0][1].rule_id}",
+                f"regulation_pack_approval_required:{_strictest_rule([rule for _pack, rule in approvals]).rule_id}",
                 digest,
             )
 
@@ -992,6 +1056,7 @@ class RegulationPackProjection:
                 reason=f"regulation_pack_two_person:{rules[0].rule_id}",
                 mode="enforcing",
                 rule_ids=tuple(rule.rule_id for rule in rules),
+                evidence=tuple(item for rule in rules for item in rule.evidence),
             )
         return decision
 

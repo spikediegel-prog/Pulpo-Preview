@@ -471,6 +471,27 @@ class RegulationPackTests(unittest.TestCase):
         self.assertEqual(1, len(records))
         self.assertEqual("shadow", records[0]["mode"])
 
+    def test_shadow_record_reason_names_strictest_rule_not_first(self):
+        # The match-all evidence rule is first in pack order and fires
+        # on the same intent as the prohibition. The Shadow record's
+        # single reason must name the prohibition (the strictest
+        # firing rule), not the evidence rule that happens to come
+        # first. Decided 2026-12-08, EU enforcing step.
+        kernel, _ = self.governed()
+        controller = self.controller(kernel)
+        self.load_enabled(kernel, controller, mode="shadow", rules=[
+            {"rule_id": "log-it", "effect": "add_evidence",
+             "evidence": ["notice-given"], "match": {"action": "write"}},
+            {"rule_id": "no-write", "effect": "narrow", "prohibited": True,
+             "match": {"action": "write"}},
+        ])
+        decision = controller.projection().evaluate(Intent("agent:a", "write", "repo:file", 1))
+        self.assertEqual("allow", decision.outcome)  # Shadow never changes the outcome
+        records = self.pack_decisions(kernel, outcome="shadow_would_deny")
+        self.assertEqual(1, len(records))
+        self.assertEqual("regulation_pack_prohibited:no-write", records[0]["reason"])
+        self.assertEqual(["log-it", "no-write"], records[0]["rule_ids"])
+
     def test_required_jurisdiction_missing_fails_closed(self):
         kernel, _ = self.governed()
         controller = self.controller(kernel, required=("EU",))
