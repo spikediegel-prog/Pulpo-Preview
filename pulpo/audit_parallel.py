@@ -9,6 +9,7 @@ compares every stored hash on every verification pass.
 from __future__ import annotations
 
 from collections import OrderedDict
+from itertools import islice
 from .audit_worker_pool import DigestWorkerPool
 import json
 import sys
@@ -133,11 +134,17 @@ class AuditVerificationEngine:
             return self._verify_rows(rows)
 
     def _verify_rows(self, rows: Iterable[AuditRow]) -> bool:
-        row_list = list(rows)
-        previous = "0" * 64
-        misses: list[tuple[int, AuditBodyKey]] = []
-        expected: list[str | None] = [None] * len(row_list)
-
+        # Streamed, chunked verification: rows are consumed in chunks
+        # of at most max(batch_size, parallel_threshold) and each chunk
+        # is shape/link/cache-checked, digested, and compared before
+        # the next chunk is read, so the whole chain is never held in
+        # memory at once. Verdicts are identical to the materialized
+        # path: every row is type/shape/link-checked in order, every
+        # stored hash is compared against its recomputed digest, and
+        # the first failure returns False. A one-shot iterable (such
+        # as the state's checked row stream) is closed here, whether
+        # verification succeeds, fails, or raises.
+        iterator = iter(rows)
         # The digest LRU only pays when the chain fits in it. Above the
         # cache size a re-verified chain thrashes the cache while every
         # row still pays a locked get/put (Beta M6: warm 1.01 s vs 0.98 s
@@ -146,13 +153,56 @@ class AuditVerificationEngine:
         # oversized chains; the fingerprint short-circuit (kernel, no
         # engine) is what saves repeat verifies there (Beta: 0.95 ms
         # at 100k). Verdict-neutral: the cache only supplies expected
-        # digests, and bypassing recomputes them.
-        use_cache = len(row_list) <= self.cache.max_entries
+        # digests, and bypassing recomputes them. The decision still
+        # uses the whole-chain length -- a stream's row_count, or
+        # len() for a sized iterable. For an unsized iterable of
+        # unknown length the cache stays off, which is likewise
+        # verdict-neutral.
+        total = getattr(rows, "row_count", None)
+        if total is None:
+            try:
+                total = len(rows)  # type: ignore[arg-type]
+            except TypeError:
+                total = None
+        use_cache = total is not None and total <= self.cache.max_entries
+        previous = "0" * 64
+        try:
+            while True:
+                chunk = list(
+                    islice(iterator, max(self.batch_size, self.parallel_threshold))
+                )
+                if not chunk:
+                    break
+                ok, previous = self._verify_chunk(chunk, previous, use_cache)
+                if not ok:
+                    return False
+            self._primed = True
+        finally:
+            close = getattr(rows, "close", None)
+            if callable(close):
+                close()
+        return True
+
+    def _verify_chunk(
+        self, chunk: list[AuditRow], previous: str, use_cache: bool
+    ) -> tuple[bool, str]:
+        """Verify one chunk; returns (ok, previous hash after the chunk).
+
+        The coordinator loop, the digest dispatch, and the compare are
+        the materialized path's, scoped to one chunk: shape check
+        (#192) before any digest is trusted, chain links checked in
+        order, cache lookups only for exact body keys, digests via the
+        pool exactly when the whole-chain path would use it for a miss
+        batch of this size (primed, unfrozen, workers > 1, misses >=
+        parallel_threshold), then every stored hash compared.
+        """
+        misses: list[tuple[int, AuditBodyKey]] = []
+        expected: list[str | None] = [None] * len(chunk)
 
         # These checks are deliberately coordinator-side and repeat on every pass.
-        for index, row in enumerate(row_list):
+        for index, row in enumerate(chunk):
             if not audit_row_has_valid_types(row):
-                return False
+                return False, previous
             event, payload_json, previous_hash, timestamp_ns, stored_hash = row
             # The digest covers the payload JSON as given, so a
             # hash-consistent row whose payload is not a dict (or
@@ -162,13 +212,13 @@ class AuditVerificationEngine:
             try:
                 payload = json.loads(payload_json)
             except (TypeError, ValueError):
-                return False
+                return False, previous
             if not isinstance(payload, dict):
-                return False
+                return False, previous
             if previous_hash != previous:
-                return False
+                return False, previous
             if not isinstance(stored_hash, str) or len(stored_hash) != 64:
-                return False
+                return False, previous
             key: AuditBodyKey = (event, payload_json, previous_hash, timestamp_ns)
             cached = self.cache.get(key) if use_cache else None
             if cached is None:
@@ -198,17 +248,25 @@ class AuditVerificationEngine:
             else:
                 digests = [_digest_body(key) for key in keys]
 
+            # Digest work happened for this chunk, so a later call may
+            # use the pool -- the same priming the materialized path
+            # does once its digests are computed. One verdict-neutral
+            # difference: a verify that fails in a later chunk's
+            # coordinator loop leaves the engine primed here, where the
+            # materialized path would have computed no digests at all
+            # and stayed unprimed. Priming only chooses pool vs local
+            # digests on later calls; it never changes a verdict.
+            self._primed = True
+
             for (index, key), digest in zip(misses, digests):
                 expected[index] = digest
                 if use_cache:
                     self.cache.put(key, digest)
 
-        self._primed = True
-
-        for row, digest in zip(row_list, expected):
+        for row, digest in zip(chunk, expected):
             if digest is None or row[4] != digest:
-                return False
-        return True
+                return False, previous
+        return True, previous
 
     def close(self) -> None:
         with self._lock:
