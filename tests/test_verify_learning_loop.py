@@ -279,6 +279,52 @@ class LearningLoopTests(unittest.TestCase):
         self.assertEqual(4, learned[100000].workers)
         self.assertNotIn(10000, learned)
 
+    def test_six_workers_is_reachable_and_selectable(self):
+        """Pins the Condition C finding (bench-2026-12-09-ab / 08e).
+
+        100k LLM-shaped verify, median seconds, Beta 6 vCPUs, idle:
+        serial 1.3374 s, 2 workers 1.1484 s, 4 workers 0.9154 s,
+        6 workers 0.8467 s, 8 workers 0.8526 s. Six workers is the
+        measured optimum — 7.5% faster than 4, so it clears the loop's
+        5% rule — but the old (1, 2, 4, 8) grid could never explore
+        it. The loop must be able to reach 6, try it as a neighbor of
+        4, and select it from observations.
+        """
+        tuner = AuditPerformanceTuner(
+            (PerformanceProfile(max_records=100000, workers=1, batch_size=256, source="test"),),
+            fingerprint=SystemFingerprint(platform="test", python="3.12", cpu_count=6),
+            max_workers=6,
+        )
+        adaptive = AdaptiveAuditVerificationEngine(tuner, cache_size=0)
+        self.addCleanup(adaptive.close)
+        self.assertIn(6, adaptive._candidate_workers())
+        neighbors = [config[0] for config in adaptive._adjacent_candidates((4, 256, 256))]
+        self.assertIn(6, neighbors)
+        for _ in range(3):
+            adaptive.record_observation(100000, 1, 256, 1.3374)
+        for _ in range(3):
+            adaptive.record_observation(100000, 2, 256, 1.1484)
+        for _ in range(3):
+            adaptive.record_observation(100000, 4, 256, 0.9154)
+        for _ in range(3):
+            adaptive.record_observation(100000, 6, 256, 0.8467)
+        learned = {profile.max_records: profile for profile in adaptive.learned_profiles}
+        self.assertEqual(6, learned[100000].workers)
+
+    def test_six_workers_stays_out_of_reach_below_the_cap(self):
+        # The grid is filtered by the tuner bound: on a box capped at
+        # 4 workers, 6 is not a candidate and cannot be recorded.
+        tuner = AuditPerformanceTuner(
+            (PerformanceProfile(max_records=100000, workers=1, batch_size=256, source="test"),),
+            fingerprint=SystemFingerprint(platform="test", python="3.12", cpu_count=6),
+            max_workers=4,
+        )
+        adaptive = AdaptiveAuditVerificationEngine(tuner, cache_size=0)
+        self.addCleanup(adaptive.close)
+        self.assertEqual((1, 2, 4), adaptive._candidate_workers())
+        with self.assertRaises(ValueError):
+            adaptive.record_observation(100000, 6, 256, 0.1)
+
 
 if __name__ == "__main__":
     unittest.main()
