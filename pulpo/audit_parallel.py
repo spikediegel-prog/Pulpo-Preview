@@ -132,6 +132,17 @@ class AuditVerificationEngine:
         misses: list[tuple[int, AuditBodyKey]] = []
         expected: list[str | None] = [None] * len(row_list)
 
+        # The digest LRU only pays when the chain fits in it. Above the
+        # cache size a re-verified chain thrashes the cache while every
+        # row still pays a locked get/put (Beta M6: warm 1.01 s vs 0.98 s
+        # cache-free at 100k, and the LRU measurement in
+        # bench-2026-12-10-profile/lru-decision). Skip the cache for
+        # oversized chains; the fingerprint short-circuit (kernel, no
+        # engine) is what saves repeat verifies there (Beta: 0.95 ms
+        # at 100k). Verdict-neutral: the cache only supplies expected
+        # digests, and bypassing recomputes them.
+        use_cache = len(row_list) <= self.cache.max_entries
+
         # These checks are deliberately coordinator-side and repeat on every pass.
         for index, row in enumerate(row_list):
             if not audit_row_has_valid_types(row):
@@ -153,7 +164,7 @@ class AuditVerificationEngine:
             if not isinstance(stored_hash, str) or len(stored_hash) != 64:
                 return False
             key: AuditBodyKey = (event, payload_json, previous_hash, timestamp_ns)
-            cached = self.cache.get(key)
+            cached = self.cache.get(key) if use_cache else None
             if cached is None:
                 misses.append((index, key))
             else:
@@ -183,7 +194,8 @@ class AuditVerificationEngine:
 
             for (index, key), digest in zip(misses, digests):
                 expected[index] = digest
-                self.cache.put(key, digest)
+                if use_cache:
+                    self.cache.put(key, digest)
 
         self._primed = True
 

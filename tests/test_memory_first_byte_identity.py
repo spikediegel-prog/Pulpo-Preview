@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 
 from pulpo import GovernanceKernel, Policy, SQLiteKernelState
+from pulpo._audit_calculation import digest_body
 from pulpo.audit_parallel import AuditVerificationEngine
 from pulpo.state import (
     AuditSigner,
@@ -149,6 +150,124 @@ class SingleSerializationTests(unittest.TestCase):
                 POLICY, secret=KERNEL_SECRET, clock=lambda: NOW, state=state
             )
             self.assertTrue(kernel.verify_audit())
+
+
+def oracle_digest_body(key):
+    """The old digest_body, written out: parse + rebuild + canonical dump."""
+    event, payload_json, previous_hash, timestamp_ns = key
+    body = {
+        "event": event,
+        "payload": json.loads(payload_json),
+        "previous_hash": previous_hash,
+        "timestamp_ns": timestamp_ns,
+    }
+    return hashlib.sha256(
+        json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def build_rows(payloads, event="event", start_ts=1):
+    """Canonical rows chained from payloads, digests via the oracle."""
+    rows = []
+    previous = "0" * 64
+    for index, payload in enumerate(payloads):
+        payload_json = _canonical(payload).decode()
+        key = (event, payload_json, previous, start_ts + index)
+        rows.append((*key, oracle_digest_body(key)))
+        previous = rows[-1][4]
+    return rows
+
+
+class BytesOnlyDigestTests(unittest.TestCase):
+    def test_digest_matches_oracle_across_adversarial_corpus(self):
+        previous = "0" * 64
+        for index, payload in enumerate(ADVERSARIAL_PAYLOADS):
+            key = ("event", _canonical(payload).decode(), previous, 10_000 + index)
+            self.assertEqual(oracle_digest_body(key), digest_body(key))
+            previous = oracle_digest_body(key)
+
+    def test_digest_matches_oracle_across_synthetic_corpus(self):
+        previous = "0" * 64
+        for index, payload in enumerate(synthetic_payloads(1000)):
+            key = ("event", _canonical(payload).decode(), previous, index + 1)
+            self.assertEqual(oracle_digest_body(key), digest_body(key))
+            previous = oracle_digest_body(key)
+
+    def test_non_canonical_payload_json_fails_closed(self):
+        # A row whose stored payload JSON is valid and hash-consistent
+        # over its canonical form, but not itself canonical, must fail:
+        # digest_body hashes the bytes as stored and never normalizes.
+        # No in-repo writer can produce such a row (both writers store
+        # _canonical bytes); this pins the contract change.
+        payload = {"b": 2, "a": 1}
+        canonical_digest = oracle_digest_body(
+            ("event", _canonical(payload).decode(), "0" * 64, 1)
+        )
+        for payload_json in ('{"b": 2, "a": 1}', '{"b":2,"a":1}', '{"a": 1, "b": 2}'):
+            row = ("event", payload_json, "0" * 64, 1, canonical_digest)
+            engine = AuditVerificationEngine(workers=0, cache_size=0)
+            try:
+                self.assertFalse(engine.verify_rows([row]), payload_json)
+            finally:
+                engine.close()
+        # Control: the canonical spelling of the same row verifies.
+        engine = AuditVerificationEngine(workers=0, cache_size=0)
+        try:
+            self.assertTrue(
+                engine.verify_rows(
+                    [("event", _canonical(payload).decode(), "0" * 64, 1, canonical_digest)]
+                )
+            )
+        finally:
+            engine.close()
+
+    def test_tampered_payload_still_fails(self):
+        rows = build_rows([{"index": 0}, {"index": 1}])
+        tampered = (rows[1][0], _canonical({"index": 999}).decode(), *rows[1][2:])
+        engine = AuditVerificationEngine(workers=0, cache_size=0)
+        try:
+            self.assertTrue(engine.verify_rows(rows))
+            self.assertFalse(engine.verify_rows([rows[0], tampered]))
+        finally:
+            engine.close()
+
+    def test_pool_path_uses_bytes_only_digest(self):
+        # The isolated workers run _audit_calculation.digest_body too:
+        # prove the bytes-only digest verifies through worker IPC.
+        rows = build_rows(synthetic_payloads(300))
+        engine = AuditVerificationEngine(
+            workers=2, cache_size=0, parallel_threshold=1, batch_size=256
+        )
+        try:
+            engine.verify_rows(rows)  # prime: first uncached pass is local
+            self.assertTrue(engine.verify_rows(rows))
+        finally:
+            engine.close()
+
+
+class DigestCacheBypassTests(unittest.TestCase):
+    def test_oversized_chain_skips_cache(self):
+        # Chain (100 rows) exceeds the cache (16 entries): no row may
+        # be cached, so a repeat verify recomputes instead of thrashing.
+        rows = build_rows(synthetic_payloads(100))
+        engine = AuditVerificationEngine(workers=0, cache_size=16)
+        try:
+            self.assertTrue(engine.verify_rows(rows))
+            self.assertEqual(0, len(engine.cache))
+            self.assertTrue(engine.verify_rows(rows))
+            self.assertEqual(0, len(engine.cache))
+        finally:
+            engine.close()
+
+    def test_small_chain_still_uses_cache(self):
+        rows = build_rows(synthetic_payloads(10))
+        engine = AuditVerificationEngine(workers=0, cache_size=16)
+        try:
+            self.assertTrue(engine.verify_rows(rows))
+            self.assertEqual(10, len(engine.cache))
+            self.assertTrue(engine.verify_rows(rows))
+        finally:
+            engine.close()
 
 
 if __name__ == "__main__":
