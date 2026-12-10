@@ -274,7 +274,11 @@ class RestartSafeStateTests(unittest.TestCase):
         second_record_started = threading.Event()
         record_count = 0
         record_count_lock = threading.Lock()
-        original_audit_record = state_module._audit_record
+        # The choke point moved with the memory-first slice (layer 1):
+        # _append_many now builds records through
+        # _audit_record_with_payload_bytes, so observe that seam instead.
+        # The serialization the test pins is unchanged.
+        original_audit_record = state_module._audit_record_with_payload_bytes
 
         def observed_audit_record(previous_hash, event, payload, timestamp_ns, signer=None):
             nonlocal record_count
@@ -299,7 +303,7 @@ class RestartSafeStateTests(unittest.TestCase):
             finally:
                 state.close()
 
-        with patch.object(state_module, "_audit_record", observed_audit_record):
+        with patch.object(state_module, "_audit_record_with_payload_bytes", observed_audit_record):
             first = threading.Thread(target=append_from_connection, args=("first",))
             second = threading.Thread(target=append_from_connection, args=("second",))
             first.start()
