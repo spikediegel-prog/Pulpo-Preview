@@ -464,8 +464,13 @@ class AdaptiveAuditVerificationEngine:
     verdict is computed first, and only then is the timing recorded.
     """
 
-    # Candidate worker counts for exploration, mirroring calibrate().
-    _WORKER_STEPS = (1, 2, 4, 8)
+    # Candidate worker counts for exploration. Six is listed explicitly:
+    # calibrate() reaches it on a 6-core box through its cpu-capped 8,
+    # but this grid is a fixed step list filtered by the tuner bound, so
+    # an unlisted count can never be explored — and 6 workers is the
+    # measured optimum on the 6-vCPU Beta box (Condition C, 2026-12-09:
+    # 100k LLM-shaped 0.8467 s vs 0.9154 s at 4 workers).
+    _WORKER_STEPS = (1, 2, 4, 6, 8)
 
     def __init__(
         self,
