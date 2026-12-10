@@ -6,8 +6,9 @@ This avoids fork custody duplication; it is not an OS filesystem/network sandbox
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
+import logging
 import os
-from queue import Queue
+from queue import Empty, Queue
 from pathlib import Path
 import subprocess
 import sys
@@ -16,6 +17,14 @@ from threading import Lock, Thread
 
 
 _WORKER_PATH = str(Path(__file__).with_name("_audit_calculation.py").resolve())
+
+# Poll interval for waiting on a free worker. A busy pool (workers exist
+# but all out on digests) must keep waiting, so the wait re-checks the
+# roster each round instead of timing out on a single get(): see
+# _draw_worker.
+_WORKER_DRAW_POLL_SECONDS = 0.5
+
+_logger = logging.getLogger(__name__)
 
 
 class _DigestWorker:
@@ -90,8 +99,37 @@ class DigestWorkerPool:
             self.shutdown()
             raise
 
+    def _draw_worker(self):
+        """Wait for a free worker; raise only when no worker exists.
+
+        The raise condition is the pool being EMPTY (no workers left),
+        not "no worker free right now". A busy pool — workers exist
+        but all out on digests — must keep waiting: a timeout that
+        fired while workers were merely busy would turn legitimate
+        loaded operation into spurious fallback. So the wait polls
+        with a short timeout and re-checks the roster each round,
+        under the same lock _replace_dead uses to remove and add
+        workers; it raises only when the roster is empty, i.e.
+        every worker has died and no replacement could be spawned.
+        A missing worker is the only unbounded wait on the verify
+        path — a busy worker is already bounded by the 30 s exchange
+        timeout inside digest() — and the raise is the fail-visible
+        path: the kernel fallback then fires and the serial report
+        returns the verdict.
+        """
+        while True:
+            with self._replace_lock:
+                if not self._workers:
+                    raise RuntimeError(
+                        "audit calculation pool exhausted: no workers remain"
+                    )
+            try:
+                return self._available.get(timeout=_WORKER_DRAW_POLL_SECONDS)
+            except Empty:
+                continue
+
     def _digest(self, keys):
-        worker = self._available.get()
+        worker = self._draw_worker()
         try:
             result = worker.digest(keys)
         except Exception:
@@ -128,6 +166,17 @@ class DigestWorkerPool:
             try:
                 replacement = _DigestWorker(self._directory.name)
             except Exception:
+                # The shrink used to be silent: nothing logged it, so
+                # the pool could bleed to zero with no signal until
+                # the next digest hung (now: raises). Log the shrink
+                # with the surviving count so it is visible before
+                # the pool is empty. Observability only — no verdict,
+                # no retry, no behaviour change beyond the log line.
+                _logger.warning(
+                    "audit calculation worker replacement failed; "
+                    "pool shrank to %d worker(s)",
+                    len(self._workers),
+                )
                 return
             self._workers.append(replacement)
             self._available.put(replacement)
