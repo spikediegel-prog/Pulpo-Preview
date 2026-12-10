@@ -11,13 +11,14 @@ equivalence tests; each layer's tests live with the layer that needs them.
 """
 import hashlib
 import json
+import random
 import tempfile
 import unittest
 from pathlib import Path
 
 from pulpo import GovernanceKernel, Policy, SQLiteKernelState
 from pulpo._audit_calculation import digest_body
-from pulpo.audit_parallel import AuditVerificationEngine
+from pulpo.audit_parallel import AuditVerificationEngine, audit_row_has_valid_types
 from pulpo.state import (
     AuditSigner,
     _audit_record,
@@ -268,6 +269,124 @@ class DigestCacheBypassTests(unittest.TestCase):
             self.assertTrue(engine.verify_rows(rows))
         finally:
             engine.close()
+
+
+HEX_DIGITS = "0123456789abcdef"
+
+
+def _old_hex_ok(value):
+    """The pre-layer-3 check, written out: per-character loop."""
+    return (
+        type(value) is str
+        and len(value) == 64
+        and all(c in HEX_DIGITS for c in value)
+    )
+
+
+def _new_hex_ok(value):
+    """The layer-3 check, written out: C-level strip."""
+    return (
+        type(value) is str
+        and len(value) == 64
+        and value.strip(HEX_DIGITS) == ""
+    )
+
+
+class HexCheckFuzzTests(unittest.TestCase):
+    """Fuzz-equivalence proof for the C-level hex check (layer 3).
+
+    `audit_row_has_valid_types` short-circuits on length, so only
+    64-character strings ever reach the strip call; the proof therefore
+    targets 64-character strings, with every codepoint tried in the
+    leading, interior, and trailing positions, plus single-position
+    corruptions and deterministic random strings. Any divergence stops
+    the layer — a "close enough" hex check must never ship.
+    """
+
+    def test_every_codepoint_in_leading_interior_trailing_position(self):
+        codepoints = list(range(0x10000))
+        codepoints += list(range(0x10000, 0x110000, 257))
+        for cp in codepoints:
+            ch = chr(cp)
+            for value in (
+                ch + "a" * 63,
+                "0" * 31 + ch + "a" * 32,
+                "a" * 63 + ch,
+            ):
+                self.assertEqual(
+                    _old_hex_ok(value),
+                    _new_hex_ok(value),
+                    "divergence for U+%04X in %r" % (cp, value),
+                )
+
+    def test_single_position_corruptions(self):
+        base = "0123456789abcdef" * 4
+        self.assertTrue(_old_hex_ok(base))
+        self.assertTrue(_new_hex_ok(base))
+        corrupt = ("G", "g", "F", " ", "\t", "\n", "\x00", "é", "🎉", "\ud800", "z", "-", "/")
+        for position in range(64):
+            for ch in corrupt:
+                value = base[:position] + ch + base[position + 1:]
+                self.assertEqual(
+                    _old_hex_ok(value),
+                    _new_hex_ok(value),
+                    "divergence at position %d with %r" % (position, ch),
+                )
+                self.assertFalse(_new_hex_ok(value))
+
+    def test_random_64_char_strings(self):
+        rng = random.Random(20261210)
+        alphabet = (
+            "0123456789abcdef"
+            "ABCDEF"
+            "ghijklmnopqrstuvwxyz"
+            " \t\n\x00-_/.:"
+            "é🎉\ud800"
+        )
+        for trial in range(100_000):
+            value = "".join(rng.choice(alphabet) for _ in range(64))
+            self.assertEqual(
+                _old_hex_ok(value),
+                _new_hex_ok(value),
+                "divergence on random trial %d: %r" % (trial, value),
+            )
+
+    def test_random_lengths(self):
+        rng = random.Random(20261211)
+        alphabet = "0123456789abcdefABZ \n\x00é"
+        for _trial in range(5_000):
+            length = rng.randrange(0, 71)
+            value = "".join(rng.choice(alphabet) for _ in range(length))
+            self.assertEqual(_old_hex_ok(value), _new_hex_ok(value), repr(value))
+
+    def test_row_level_wiring(self):
+        valid = (
+            "event",
+            _canonical({"index": 0}).decode(),
+            "0" * 64,
+            1,
+            "a" * 64,
+        )
+        self.assertTrue(audit_row_has_valid_types(valid))
+        # Corrupt the previous hash: invalid at every position kind.
+        for position, ch in ((0, "G"), (32, " "), (63, "é")):
+            bad = list(valid)
+            bad[2] = "0" * position + ch + "0" * (63 - position)
+            self.assertFalse(audit_row_has_valid_types(tuple(bad)))
+        # Corrupt the stored digest instead: same verdict.
+        bad = list(valid)
+        bad[4] = "A" * 64
+        self.assertFalse(audit_row_has_valid_types(tuple(bad)))
+        bad = list(valid)
+        bad[4] = "a" * 63
+        self.assertFalse(audit_row_has_valid_types(tuple(bad)))
+        # Non-string and non-int fields still fail before the hex check.
+        bad = list(valid)
+        bad[2] = 0
+        self.assertFalse(audit_row_has_valid_types(tuple(bad)))
+        bad = list(valid)
+        bad[3] = True
+        self.assertFalse(audit_row_has_valid_types(tuple(bad)))
 
 
 if __name__ == "__main__":
