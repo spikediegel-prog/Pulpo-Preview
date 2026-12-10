@@ -41,10 +41,15 @@ MUTATIONS: tuple[Mutation, ...] = (
         # anchor follows the consultation there: bypassing it must
         # skip both the read and the verify, or the tamper test
         # would still pass via the head check in raw_reader().
+        # Re-anchored 2026-12-09 (poisoned-pool fix): the
+        # consultation is now a try/except that falls back to the
+        # serial report on engine failure, so the anchor spans the
+        # try line as well. The mutation still returns True
+        # immediately without reading or verifying anything.
         "accelerated_kernel_verification_bypassed",
         "pulpo/kernel.py",
-        'rows = raw_reader()\n            ok = engine.verify_rows(rows)',
-        'rows = []\n            ok = True',
+        'rows = raw_reader()\n            try:\n                ok = engine.verify_rows(rows)',
+        'rows = []\n            try:\n                ok = True',
         ("tests.test_audit_acceleration_boundary.AccelerationBoundaryTests.test_kernel_checks_accelerated_sqlite_hash_on_every_pass",),
     ),
     Mutation(
