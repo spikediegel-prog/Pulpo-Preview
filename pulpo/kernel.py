@@ -2207,9 +2207,23 @@ class GovernanceKernel:
                 pass
         if engine is not None and callable(raw_reader) and signer is None:
             rows = raw_reader()
-            ok = engine.verify_rows(rows)
-            self._note_audit_verified(len(rows) if ok else None)
-            return ok
+            try:
+                ok = engine.verify_rows(rows)
+            except Exception:
+                # The engine is a verification accelerator, never
+                # authority: a dead worker raises rather than
+                # returning False. An accelerator failure is not a
+                # verdict, so fall through to the authoritative serial
+                # CPU report below — the same boundary the GPU path
+                # uses, where a GPU failure "can never change the
+                # verdict". Returning False here would report a valid
+                # chain as invalid and deny legitimate governance
+                # operations; the serial report still fails closed on
+                # malformed records.
+                pass
+            else:
+                self._note_audit_verified(len(rows) if ok else None)
+                return ok
         if signer is None and self._gpu_audit_verifier is not None:
             try:
                 if self._gpu_audit_verifier.available():

@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Lock, Thread
 
 
 _WORKER_PATH = str(Path(__file__).with_name("_audit_calculation.py").resolve())
@@ -79,6 +79,7 @@ class DigestWorkerPool:
         self._workers = []
         self._available = Queue()
         self._closed = False
+        self._replace_lock = Lock()
         self._executor = ThreadPoolExecutor(max_workers=workers)
         try:
             for _ in range(workers):
@@ -92,9 +93,44 @@ class DigestWorkerPool:
     def _digest(self, keys):
         worker = self._available.get()
         try:
-            return worker.digest(keys)
-        finally:
+            result = worker.digest(keys)
+        except Exception:
+            # A worker that raised is failed — timed out, killed, or
+            # returning garbage — and must never be re-queued: the old
+            # finally re-queued it, so the dead worker was
+            # re-dispatched forever and every parallel verify raised.
+            # Close it and replace it with a fresh worker; the pool
+            # heals, and the current call still raises so the failure
+            # stays visible to the caller (the kernel falls back to
+            # the serial report; see GovernanceKernel.verify_audit).
+            self._replace_dead(worker)
+            raise
+        else:
             self._available.put(worker)
+            return result
+
+    def _replace_dead(self, worker):
+        """Remove a failed worker and spawn a replacement for it.
+
+        If the replacement cannot be spawned, the pool shrinks by
+        one rather than re-queueing a dead worker. Only ever called
+        for a worker whose digest() just raised.
+        """
+        with self._replace_lock:
+            if worker in self._workers:
+                self._workers.remove(worker)
+            try:
+                worker.close()
+            except Exception:
+                pass
+            if self._closed:
+                return
+            try:
+                replacement = _DigestWorker(self._directory.name)
+            except Exception:
+                return
+            self._workers.append(replacement)
+            self._available.put(replacement)
 
     def digest_batches(self, batches):
         if self._closed:
