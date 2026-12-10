@@ -441,9 +441,34 @@ class CompositeAuditSigner:
         return verifier.verify(record_hash, signature)
 
 
-def _audit_record(previous_hash: str, event: str, payload: dict[str, Any], timestamp_ns: int, signer: AuditSigningKey | None = None) -> dict[str, Any]:
-    body = {"event": event, "payload": payload, "previous_hash": previous_hash, "timestamp_ns": timestamp_ns}
-    record = {**body, "hash": sha256(_canonical(body)).hexdigest()}
+def _audit_record_with_payload_bytes(previous_hash: str, event: str, payload: dict[str, Any], timestamp_ns: int, signer: AuditSigningKey | None = None) -> tuple[dict[str, Any], bytes]:
+    """Build one audit record and its canonical payload bytes, serializing once.
+
+    The canonical body keys sort as event < payload < previous_hash <
+    timestamp_ns, so the canonical body bytes are exactly the concatenation
+    below: one canonical dump of the payload, reused for the hash and for
+    storage, instead of a body dump plus a second payload dump. The small
+    scalars are still dumped per field, so their encoding is exactly the
+    canonical one for any JSON value. Byte-identical to the two-dump path
+    by construction; pinned by tests/test_memory_first_byte_identity.py
+    across the adversarial corpus (lone surrogates, non-ASCII, emoji,
+    nested payloads, big ints).
+    """
+    payload_bytes = _canonical(payload)
+    body_bytes = (
+        b'{"event":' + _canonical(event)
+        + b',"payload":' + payload_bytes
+        + b',"previous_hash":' + _canonical(previous_hash)
+        + b',"timestamp_ns":' + _canonical(timestamp_ns)
+        + b'}'
+    )
+    record: dict[str, Any] = {
+        "event": event,
+        "payload": payload,
+        "previous_hash": previous_hash,
+        "timestamp_ns": timestamp_ns,
+        "hash": sha256(body_bytes).hexdigest(),
+    }
     if signer is not None:
         # The signature is computed over the record hash and stored as a
         # sibling field: it is NOT part of the hashed body, so the
@@ -452,6 +477,19 @@ def _audit_record(previous_hash: str, event: str, payload: dict[str, Any], times
         # signature is the kernel's job (verify_audit), not this
         # constructor's.
         record["signature"] = signer.sign(record["hash"])
+    return record, payload_bytes
+
+
+def _audit_record(previous_hash: str, event: str, payload: dict[str, Any], timestamp_ns: int, signer: AuditSigningKey | None = None) -> dict[str, Any]:
+    """Single-record constructor; the payload bytes are discarded here.
+
+    Callers that also store the payload (SQLiteKernelState._append_many)
+    use _audit_record_with_payload_bytes directly so the payload is
+    canonicalized once, not twice.
+    """
+    record, _payload_bytes = _audit_record_with_payload_bytes(
+        previous_hash, event, payload, timestamp_ns, signer=signer
+    )
     return record
 
 
@@ -2118,8 +2156,12 @@ class SQLiteKernelState:
         previous = pre_snapshot[1]
         rows = []
         for event, payload in events:
-            record = _audit_record(previous, event, payload, timestamp_ns, signer=self.audit_signer)
-            rows.append((event, _canonical(payload).decode(), previous, timestamp_ns, record["hash"], record.get("signature")))
+            # Single serialization: the canonical payload bytes built for
+            # the hash are the stored payload_json, not a second dump.
+            record, payload_bytes = _audit_record_with_payload_bytes(
+                previous, event, payload, timestamp_ns, signer=self.audit_signer
+            )
+            rows.append((event, payload_bytes.decode(), previous, timestamp_ns, record["hash"], record.get("signature")))
             previous = record["hash"]
         if self._audit_has_signature:
             self._connection.executemany(
