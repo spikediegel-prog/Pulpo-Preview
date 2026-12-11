@@ -2192,7 +2192,18 @@ class GovernanceKernel:
         # fail-hard behaviour; the fallback lives at this boundary,
         # so a GPU failure can never change the verdict.
         engine = self._audit_verification_engine
-        raw_reader = getattr(self._state, "audit_verification_rows", None)
+        # Prefer the streaming reader: it verifies the chain from one
+        # snapshot without materializing it (see
+        # _CheckedAuditRowStream). States without it (older backends,
+        # test doubles) keep the list path. Resolving the preference
+        # here keeps the `rows = raw_reader()` lines below verbatim:
+        # they are the anchor of the constitutional mutation
+        # `accelerated_kernel_verification_bypassed`
+        # (scripts/run_constitutional_mutations.py), which must keep
+        # finding exactly one occurrence.
+        raw_reader = getattr(self._state, "iter_audit_verification_rows", None)
+        if not callable(raw_reader):
+            raw_reader = getattr(self._state, "audit_verification_rows", None)
         signer = getattr(self._state, "audit_signer", None)
         if engine is None and self._gpu_audit_verifier is None:
             try:
@@ -2222,7 +2233,13 @@ class GovernanceKernel:
                 # malformed records.
                 pass
             else:
-                self._note_audit_verified(len(rows) if ok else None)
+                count = getattr(rows, "row_count", None)
+                if count is None:
+                    try:
+                        count = len(rows)
+                    except TypeError:
+                        count = None
+                self._note_audit_verified(count if ok else None)
                 return ok
         if signer is None and self._gpu_audit_verifier is not None:
             try:

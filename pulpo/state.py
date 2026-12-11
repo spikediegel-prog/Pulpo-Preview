@@ -1087,6 +1087,113 @@ def _recovery_checkpoint(connection: sqlite3.Connection) -> str:
     return _RECOVERY_PREFIX + digest.hexdigest()
 
 
+
+class _CheckedAuditRowStream:
+    """One-shot iterator over checked audit rows, inside one read transaction.
+
+    The streaming counterpart of ``_checked_audit_rows``: construction
+    opens a read transaction (unless the connection is already inside
+    one), records the snapshot's row count, and asserts the audit head
+    -- all before the first row is yielded -- and iteration then
+    streams rows from the cursor in sequence order, validating each
+    row's types as it arrives. The rows, the type checks and the head
+    assertion all see the same snapshot, so a concurrent append
+    committed by another connection mid-iteration is invisible here
+    and can never shift rows under the consumer: the stream yields
+    exactly the snapshot's rows, in order, and nothing else.
+
+    The transaction is held for the stream's lifetime. Exhausting the
+    stream ends it; closing the stream early (or abandoning it) rolls
+    it back -- the rows already yielded were still snapshot-consistent,
+    and no verdict may be drawn from a partial stream: the consumer
+    must treat an abandoned stream as no verification at all. The
+    stream is one-shot and cannot be re-iterated; ``row_count`` is the
+    snapshot's row count at open and ``rows_yielded`` counts what was
+    actually delivered.
+    """
+
+    def __init__(self, state: "SQLiteKernelState", *, with_signature: bool = False) -> None:
+        self._state = state
+        self._connection = state._connection
+        self._with_signature = with_signature
+        self._owns_transaction = not self._connection.in_transaction
+        self._cursor: sqlite3.Cursor | None = None
+        self._exhausted = False
+        self._closed = False
+        self.rows_yielded = 0
+        self.row_count: int | None = None
+        if self._owns_transaction:
+            self._connection.execute("BEGIN")
+        try:
+            self.row_count = self._connection.execute(
+                "SELECT COUNT(*) FROM audit"
+            ).fetchone()[0]
+            # Head assertion up front, inside the same transaction and
+            # snapshot as the rows below: the head must match the
+            # snapshot's tip before any row is trusted.
+            self._state._assert_audit_head()
+            columns = "sequence, event, payload_json, previous_hash, timestamp_ns, hash"
+            if with_signature:
+                columns += ", signature"
+            self._cursor = self._connection.execute(
+                f"SELECT {columns} FROM audit ORDER BY sequence"
+            )
+        except Exception:
+            self.close()
+            raise
+
+    def __iter__(self) -> "_CheckedAuditRowStream":
+        return self
+
+    def __next__(self) -> tuple:
+        if self._closed or self._exhausted:
+            raise StopIteration
+        assert self._cursor is not None
+        row = self._cursor.fetchone()
+        if row is None:
+            self._exhausted = True
+            self.close()
+            raise StopIteration
+        sequence = row[0]
+        body = row[1:6]
+        if type(sequence) is not int or not audit_row_has_valid_types(body):
+            self.close()
+            raise ValueError("audit row types invalid")
+        self.rows_yielded += 1
+        if self._with_signature:
+            return (row[1], row[2], row[3], row[4], row[5], row[6])
+        return (row[1], row[2], row[3], row[4], row[5])
+
+    def close(self) -> None:
+        """End the stream's transaction and release the cursor.
+
+        Safe to call repeatedly and after exhaustion. A stream closed
+        early never verifies anything: the consumer must not draw a
+        verdict from the rows it yielded. The transaction is rolled
+        back (it is read-only, so there is nothing to lose); when the
+        stream inherited an outer transaction it is left to its owner.
+        """
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self._cursor is not None:
+                self._cursor.close()
+        finally:
+            self._cursor = None
+            if self._owns_transaction:
+                try:
+                    self._connection.rollback()
+                except sqlite3.Error:
+                    pass
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
 class SQLiteKernelState:
     def __init__(self, path: str | PathLike[str], *, audit_signer: AuditSigningKey | None = None,
                  legacy_audit_records: int = 0, migrate_schema: bool = True,
@@ -1433,6 +1540,24 @@ class SQLiteKernelState:
             (event, payload_json, previous_hash, timestamp_ns, digest)
             for _, event, payload_json, previous_hash, timestamp_ns, digest in rows
         ]
+
+
+    def iter_audit_verification_rows(self) -> "_CheckedAuditRowStream":
+        """Stream checked raw audit row bodies for optional decode/hash workers.
+
+        The streaming counterpart of :meth:`audit_verification_rows`:
+        yields ``(event, payload_json, previous_hash, timestamp_ns,
+        digest)`` rows in sequence order from one snapshot, without
+        materializing the chain -- the read transaction is held for
+        the stream's lifetime, so a concurrent append cannot shift
+        rows mid-read (see ``_CheckedAuditRowStream``). The stream is
+        one-shot: consume it once, then close it (the verification
+        engine closes it for you). ``row_count`` is the snapshot's
+        row count at open. The list-returning
+        :meth:`audit_verification_rows` is unchanged for callers that
+        need a re-usable list.
+        """
+        return _CheckedAuditRowStream(self)
 
     def audit_verification_snapshot(self) -> tuple[int, str, int, int]:
         """Cheap fingerprint of the current audit chain for the runtime
