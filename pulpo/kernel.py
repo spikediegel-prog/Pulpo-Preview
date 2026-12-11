@@ -2074,69 +2074,74 @@ class GovernanceKernel:
         previous = "0" * 64
         max_era_rank = -1
         try:
-            records = self.audit
+            records_iter = getattr(self._state, "iter_audit_records", None)
+            records = records_iter() if callable(records_iter) else self.audit
         except Exception:
             report.update({"ok": False, "reason": "audit_record_malformed"})
             return report
-        for index, record in enumerate(records):
-            report["total_records"] = index + 1
-            try:
-                body = {key: value for key, value in record.items() if key not in ("hash", "signature")}
-                # A hash-consistent record is not necessarily a
-                # well-formed one: the digest covers the body as
-                # given, so a non-dict payload, a non-string event,
-                # a non-integer timestamp, or a non-SHA-256 link or
-                # hash would recompute consistently and pass. The
-                # chain's record shape is part of what verification
-                # proves.
-                if (
-                    type(body.get("event")) is not str
-                    or not isinstance(body.get("payload"), dict)
-                    or type(body.get("timestamp_ns")) is not int
-                    or not _is_sha256(body.get("previous_hash"))
-                    or not _is_sha256(record.get("hash"))
-                ):
+        try:
+            for index, record in enumerate(records):
+                report["total_records"] = index + 1
+                try:
+                    body = {key: value for key, value in record.items() if key not in ("hash", "signature")}
+                    # A hash-consistent record is not necessarily a
+                    # well-formed one: the digest covers the body as
+                    # given, so a non-dict payload, a non-string event,
+                    # a non-integer timestamp, or a non-SHA-256 link or
+                    # hash would recompute consistently and pass. The
+                    # chain's record shape is part of what verification
+                    # proves.
+                    if (
+                        type(body.get("event")) is not str
+                        or not isinstance(body.get("payload"), dict)
+                        or type(body.get("timestamp_ns")) is not int
+                        or not _is_sha256(body.get("previous_hash"))
+                        or not _is_sha256(record.get("hash"))
+                    ):
+                        report.update({"ok": False, "reason": "audit_record_malformed", "failed_record": index})
+                        return report
+                    if body["previous_hash"] != previous:
+                        report.update({"ok": False, "reason": "audit_previous_hash_mismatch", "failed_record": index})
+                        return report
+                    expected = sha256(_canonical(body)).hexdigest()
+                    if not hmac.compare_digest(str(record["hash"]), expected):
+                        report.update({"ok": False, "reason": "audit_hash_mismatch", "failed_record": index})
+                        return report
+                except (AttributeError, KeyError, TypeError, ValueError):
                     report.update({"ok": False, "reason": "audit_record_malformed", "failed_record": index})
                     return report
-                if body["previous_hash"] != previous:
-                    report.update({"ok": False, "reason": "audit_previous_hash_mismatch", "failed_record": index})
+                signature = record.get("signature") if isinstance(record, dict) else None
+                if signature is not None:
+                    algorithm = audit_signature_algorithm(signature)
+                    era_rank = (
+                        AUDIT_SIGNATURE_ALGORITHMS.index(algorithm)
+                        if algorithm is not None
+                        else None
+                    )
+                    if era_rank is not None and era_rank < max_era_rank:
+                        report.update({"ok": False, "reason": "audit_signature_downgrade", "failed_record": index})
+                        return report
+                    if signer is None or signer.verify(record["hash"], signature) is not True:
+                        # With no signer configured there is nothing a
+                        # signature could be verified against, so a present
+                        # signature on an unsigned chain is itself a
+                        # forgery-shaped anomaly: fail rather than ignore.
+                        # Strict, as on every other verifier path: only
+                        # literal True verifies.
+                        report.update({"ok": False, "reason": "audit_signature_invalid", "failed_record": index})
+                        return report
+                    if era_rank is not None:
+                        max_era_rank = max(max_era_rank, era_rank)
+                    report["signed_records"] += 1
+                elif signer is not None and index >= legacy_records:
+                    report.update({"ok": False, "reason": "audit_signature_missing", "failed_record": index})
                     return report
-                expected = sha256(_canonical(body)).hexdigest()
-                if not hmac.compare_digest(str(record["hash"]), expected):
-                    report.update({"ok": False, "reason": "audit_hash_mismatch", "failed_record": index})
-                    return report
-            except (AttributeError, KeyError, TypeError, ValueError):
-                report.update({"ok": False, "reason": "audit_record_malformed", "failed_record": index})
-                return report
-            signature = record.get("signature") if isinstance(record, dict) else None
-            if signature is not None:
-                algorithm = audit_signature_algorithm(signature)
-                era_rank = (
-                    AUDIT_SIGNATURE_ALGORITHMS.index(algorithm)
-                    if algorithm is not None
-                    else None
-                )
-                if era_rank is not None and era_rank < max_era_rank:
-                    report.update({"ok": False, "reason": "audit_signature_downgrade", "failed_record": index})
-                    return report
-                if signer is None or signer.verify(record["hash"], signature) is not True:
-                    # With no signer configured there is nothing a
-                    # signature could be verified against, so a present
-                    # signature on an unsigned chain is itself a
-                    # forgery-shaped anomaly: fail rather than ignore.
-                    # Strict, as on every other verifier path: only
-                    # literal True verifies.
-                    report.update({"ok": False, "reason": "audit_signature_invalid", "failed_record": index})
-                    return report
-                if era_rank is not None:
-                    max_era_rank = max(max_era_rank, era_rank)
-                report["signed_records"] += 1
-            elif signer is not None and index >= legacy_records:
-                report.update({"ok": False, "reason": "audit_signature_missing", "failed_record": index})
-                return report
-            else:
-                report["unsigned_records"] += 1
-            previous = record["hash"]
+                else:
+                    report["unsigned_records"] += 1
+                previous = record["hash"]
+        except Exception:
+            report.update({"ok": False, "reason": "audit_record_malformed"})
+            return report
         return report
 
     def verify_audit(self) -> bool:

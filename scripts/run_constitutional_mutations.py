@@ -196,8 +196,8 @@ MUTATIONS: tuple[Mutation, ...] = (
         # fail, or the mutation survives.
         "audit_record_hash_check_removed",
         "pulpo/kernel.py",
-        'if not hmac.compare_digest(str(record["hash"]), expected):\n                    report.update({"ok": False, "reason": "audit_hash_mismatch", "failed_record": index})\n                    return report',
-        'if False and not hmac.compare_digest(str(record["hash"]), expected):\n                    report.update({"ok": False, "reason": "audit_hash_mismatch", "failed_record": index})\n                    return report',
+        'if not hmac.compare_digest(str(record["hash"]), expected):\n                        report.update({"ok": False, "reason": "audit_hash_mismatch", "failed_record": index})\n                        return report',
+        'if False and not hmac.compare_digest(str(record["hash"]), expected):\n                        report.update({"ok": False, "reason": "audit_hash_mismatch", "failed_record": index})\n                        return report',
         ("tests.test_kernel.GovernanceKernelTests.test_audit_chain_detects_tampering",),
     ),
     Mutation(

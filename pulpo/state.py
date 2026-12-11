@@ -1559,6 +1559,41 @@ class SQLiteKernelState:
         """
         return _CheckedAuditRowStream(self)
 
+    def iter_audit_records(self) -> Iterator[dict[str, Any]]:
+        """Stream checked audit records (dicts, with signatures) from one snapshot.
+
+        The streaming counterpart of the :attr:`audit` property: yields
+        one record dict per row in sequence order, without
+        materializing the chain -- the read transaction is held for
+        the stream's lifetime, so a concurrent append cannot shift
+        rows mid-read (see ``_CheckedAuditRowStream``). The signature
+        is read in the same SELECT as the row, so no second pass is
+        needed. The stream is one-shot; closing it early ends the
+        transaction and no verdict may be drawn from the records it
+        yielded. The :attr:`audit` property is unchanged for callers
+        that need a re-usable list.
+        """
+        stream = _CheckedAuditRowStream(self, with_signature=True)
+        try:
+            for event, payload_json, previous_hash, timestamp_ns, digest, signature in stream:
+                record: dict[str, Any] = {
+                    "event": event,
+                    "payload": json.loads(payload_json),
+                    "previous_hash": previous_hash,
+                    "timestamp_ns": timestamp_ns,
+                    "hash": digest,
+                }
+                # The key exists only when a signature exists: an
+                # unsigned record carries no "signature" key at all
+                # (not None), so the record shape is identical to the
+                # pre-signing shape and hash recomputation over the
+                # body is unchanged.
+                if signature is not None:
+                    record["signature"] = signature
+                yield record
+        finally:
+            stream.close()
+
     def audit_verification_snapshot(self) -> tuple[int, str, int, int]:
         """Cheap fingerprint of the current audit chain for the runtime
         verification cache (see GovernanceKernel.verify_audit).
