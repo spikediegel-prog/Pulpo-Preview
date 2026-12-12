@@ -122,6 +122,7 @@ class AuditVerificationEngine:
         parallel_threshold: int = 256,
         batch_size: int = 4096,
         max_pipeline_depth: int = _MAX_PIPELINE_DEPTH,
+        sideband=None,
     ) -> None:
         if not isinstance(workers, int) or isinstance(workers, bool) or workers < 0:
             raise ValueError("workers must be a non-negative integer")
@@ -135,6 +136,11 @@ class AuditVerificationEngine:
         self.parallel_threshold = parallel_threshold
         self.batch_size = batch_size
         self.max_pipeline_depth = max_pipeline_depth
+        # Optional sideband bus (pulpo.sideband): dispatch observations
+        # are published beside the verify path for schedulers to consume.
+        # Duck-typed publish(); the engine neither needs nor gets any
+        # authority back from it. None keeps the pre-sideband behavior.
+        self._sideband = sideband
         self.cache = AuditDigestCache(cache_size)
         self._executor: DigestWorkerPool | None = None
         self._primed = False
@@ -452,18 +458,23 @@ class AuditVerificationEngine:
             if span > 0 and workers > 0:
                 utilization = (busy_after - busy_before) / (workers * span)
         load = self._box_load()
-        self._observations.append(
-            {
-                "rows": group["rows"],
-                "depth": depth,
-                "pool": group["futures"] is not None,
-                "utilization": utilization,
-                "load": load,
-                "collect_wait_s": collect_wait_s,
-                "digest_s": time.monotonic() - group["dispatched_at"],
-                "coord_s": group["coord_s"],
-            }
-        )
+        observation = {
+            "rows": group["rows"],
+            "depth": depth,
+            "pool": group["futures"] is not None,
+            "utilization": utilization,
+            "load": load,
+            "collect_wait_s": collect_wait_s,
+            "digest_s": time.monotonic() - group["dispatched_at"],
+            "coord_s": group["coord_s"],
+        }
+        self._observations.append(observation)
+        if self._sideband is not None:
+            # Sideband publish is non-blocking and never raises by
+            # design; telemetry loss degrades scheduling, never verdicts.
+            self._sideband.publish(
+                "audit.dispatch", "audit_verification_engine", observation
+            )
         if group["futures"] is None:
             return depth
         if load is not None and load >= (os.cpu_count() or 1):
