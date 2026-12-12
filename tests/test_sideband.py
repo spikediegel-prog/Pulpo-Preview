@@ -175,3 +175,124 @@ class EngineSidebandTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CoalescingAndRateLimitTests(unittest.TestCase):
+    """Noise hardening: coalescing + rate-limit backstop (2026-12-12)."""
+
+    def test_coalescing_latest_wins_and_counts(self):
+        bus = SidebandBus(capacity=64)
+        try:
+            bus.configure_topic("net.hello", coalesce_window_ms=50.0)
+            received = []
+            bus.subscribe("net.hello", received.append)
+            for i in range(20):
+                self.assertTrue(bus.publish("net.hello", "alpha", {"load": i}))
+            bus.flush_pending()
+            self.assertTrue(wait_for(lambda: len(received) == 1))
+            self.assertEqual(received[0].fields["load"], 19)
+            stats = bus.stats()
+            self.assertEqual(stats["coalesced"], 19)
+            self.assertEqual(stats["published"], 20)
+        finally:
+            bus.close()
+
+    def test_coalescing_is_per_source(self):
+        bus = SidebandBus(capacity=64)
+        try:
+            bus.configure_topic("net.hello", coalesce_window_ms=50.0)
+            received = []
+            bus.subscribe("net.hello", received.append)
+            bus.publish("net.hello", "alpha", {"load": 1})
+            bus.publish("net.hello", "beta", {"load": 2})
+            bus.publish("net.hello", "alpha", {"load": 3})
+            bus.flush_pending()
+            self.assertTrue(wait_for(lambda: len(received) == 2))
+            by_source = {obs.source: obs.fields["load"] for obs in received}
+            self.assertEqual(by_source, {"alpha": 3, "beta": 2})
+        finally:
+            bus.close()
+
+    def test_unconfigured_topic_is_not_coalesced(self):
+        bus = SidebandBus(capacity=64)
+        try:
+            received = []
+            bus.subscribe("events", received.append)
+            for i in range(5):
+                bus.publish("events", "alpha", {"i": i})
+            self.assertTrue(wait_for(lambda: len(received) == 5))
+            self.assertEqual(bus.stats()["coalesced"], 0)
+        finally:
+            bus.close()
+
+    def test_close_flushes_latest_value(self):
+        bus = SidebandBus(capacity=64)
+        bus.configure_topic("net.hello", coalesce_window_ms=60_000.0)
+        received = []
+        bus.subscribe("net.hello", received.append)
+        bus.publish("net.hello", "alpha", {"load": 7})
+        bus.close()
+        self.assertEqual(len(received), 1)
+        self.assertEqual(received[0].fields["load"], 7)
+
+    def test_rate_limit_backstop_counts_and_never_raises(self):
+        bus = SidebandBus(
+            capacity=1024, default_rate_limit_per_s=100.0, rate_burst=4
+        )
+        try:
+            results = [
+                bus.publish("flood", "alpha", {"i": i}) for i in range(50)
+            ]
+            self.assertTrue(any(results))
+            self.assertTrue(any(not r for r in results))
+            stats = bus.stats()
+            self.assertGreater(stats["rate_dropped"], 0)
+            self.assertEqual(
+                stats["published"] + stats["rate_dropped"], 50
+            )
+        finally:
+            bus.close()
+
+    def test_rate_limit_burst_allowance(self):
+        bus = SidebandBus(
+            capacity=1024, default_rate_limit_per_s=20_000.0, rate_burst=128
+        )
+        try:
+            results = [
+                bus.publish("t", "alpha", {"i": i}) for i in range(100)
+            ]
+            self.assertTrue(all(results))
+            self.assertEqual(bus.stats()["rate_dropped"], 0)
+        finally:
+            bus.close()
+
+    def test_rate_limit_applies_after_coalescing(self):
+        # Coalesced updates are not rate-limited; only enqueues are.
+        bus = SidebandBus(
+            capacity=1024, default_rate_limit_per_s=100.0, rate_burst=2
+        )
+        try:
+            bus.configure_topic("net.hello", coalesce_window_ms=50.0)
+            results = [
+                bus.publish("net.hello", "alpha", {"load": i})
+                for i in range(50)
+            ]
+            self.assertTrue(all(results))
+            self.assertEqual(bus.stats()["rate_dropped"], 0)
+            bus.flush_pending()
+            self.assertEqual(bus.stats()["rate_dropped"], 0)
+        finally:
+            bus.close()
+
+    def test_topic_rate_override_and_disable(self):
+        bus = SidebandBus(
+            capacity=1024, default_rate_limit_per_s=100.0, rate_burst=2
+        )
+        try:
+            bus.configure_topic("free", rate_limit_per_s=0)
+            results = [
+                bus.publish("free", "alpha", {"i": i}) for i in range(50)
+            ]
+            self.assertTrue(all(results))
+        finally:
+            bus.close()

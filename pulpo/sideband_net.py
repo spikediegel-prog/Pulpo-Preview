@@ -177,6 +177,11 @@ class HelloService:
         self._capabilities = tuple(capabilities)
         self._load_source = load_source
         self.table = table if table is not None else NeighborTable()
+        # Hellos are state, not events: latest-wins coalescing is safe
+        # here and bounds dispatcher load under hello floods.
+        configure = getattr(bus, "configure_topic", None)
+        if configure is not None:
+            configure(HELLO_TOPIC, coalesce_window_ms=2.0)
         bus.subscribe(HELLO_TOPIC, self.table.observe)
 
     def tick(self) -> bool:
