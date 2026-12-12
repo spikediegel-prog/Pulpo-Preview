@@ -170,7 +170,8 @@ class StreamingEquivalenceTests(unittest.TestCase):
         # 3.9x slower than one grouped dispatch, and the Dec 10 record
         # broke the wrong way. Miss batches must be buffered across
         # chunks until there is a batch per worker, then sent in ONE
-        # digest_batches call.
+        # dispatch (submit_batches since the idle-aware pipeline; the
+        # grouping invariant is unchanged).
         rows = build_rows(synthetic_payloads(300))
         engine = AuditVerificationEngine(
             workers=2, cache_size=0, parallel_threshold=1, batch_size=32
@@ -180,13 +181,13 @@ class StreamingEquivalenceTests(unittest.TestCase):
             self.assertIsNone(engine._executor)
             pool = engine._executor_for_work()
             calls = []
-            real_digest_batches = pool.digest_batches
+            real_submit_batches = pool.submit_batches
 
             def recording(batches):
                 calls.append(len(batches))
-                return real_digest_batches(batches)
+                return real_submit_batches(batches)
 
-            pool.digest_batches = recording
+            pool.submit_batches = recording
             self.assertTrue(engine.verify_rows(iter(rows)))
             # 300 rows / 32 per batch = 10 miss batches, buffered two at
             # a time (a batch per worker): five dispatches, never one

@@ -14,6 +14,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Lock, Thread
+import time
 
 
 _WORKER_PATH = str(Path(__file__).with_name("_audit_calculation.py").resolve())
@@ -89,6 +90,13 @@ class DigestWorkerPool:
         self._available = Queue()
         self._closed = False
         self._replace_lock = Lock()
+        # Worker-busy accounting for the idle-aware dispatch monitor:
+        # cumulative seconds workers spent held on digests. Observability
+        # only -- it schedules digest work, never a verdict. The engine
+        # diffs snapshots to learn whether workers are starved (idle
+        # capacity to feed) or saturated (cap the pipeline).
+        self._stats_lock = Lock()
+        self._busy_seconds = 0.0
         self._executor = ThreadPoolExecutor(max_workers=workers)
         try:
             for _ in range(workers):
@@ -130,6 +138,7 @@ class DigestWorkerPool:
 
     def _digest(self, keys):
         worker = self._draw_worker()
+        drawn_at = time.monotonic()
         try:
             result = worker.digest(keys)
         except Exception:
@@ -146,6 +155,11 @@ class DigestWorkerPool:
         else:
             self._available.put(worker)
             return result
+        finally:
+            # The worker was held from draw to return (or failure);
+            # that span is busy time whether the digest succeeded.
+            with self._stats_lock:
+                self._busy_seconds += time.monotonic() - drawn_at
 
     def _replace_dead(self, worker):
         """Remove a failed worker and spawn a replacement for it.
@@ -185,6 +199,35 @@ class DigestWorkerPool:
         if self._closed:
             raise RuntimeError("audit calculation pool closed")
         return self._executor.map(self._digest, batches)
+
+    def submit_batches(self, batches):
+        """Queue batches without blocking; returns one future per batch.
+
+        The executor queues excess batches internally; each thread still
+        draws a worker process via _draw_worker, so worker count -- not
+        thread count -- remains the real parallelism limit, and the
+        bounded-wait/roster semantics are unchanged. This is what lets
+        the engine pipeline groups: dispatch the next group while the
+        previous one digests, instead of idling the coordinator in a
+        barrier collect. Futures raise exactly what digest_batches
+        would raise, on result().
+        """
+        if self._closed:
+            raise RuntimeError("audit calculation pool closed")
+        return [self._executor.submit(self._digest, batch) for batch in batches]
+
+    def busy_snapshot(self):
+        """(busy_seconds, monotonic_now, worker_count) for idle accounting.
+
+        busy_seconds is cumulative worker-held time; the caller diffs
+        two snapshots to get utilization over an interval:
+        delta_busy / (workers * delta_wall). Observability only.
+        """
+        with self._stats_lock:
+            busy = self._busy_seconds
+        with self._replace_lock:
+            workers = len(self._workers)
+        return busy, time.monotonic(), workers
 
     def shutdown(self, **_kwargs):
         self._closed = True
