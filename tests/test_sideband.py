@@ -1,0 +1,177 @@
+"""Sideband bus tests: telemetry beside the main path, never on it.
+
+The contract:
+
+* Publish is non-blocking and never raises; malformed telemetry is
+  rejected and counted, not signalled by exception.
+* Fields are scalar-only, so an authority object cannot ride the bus.
+* The bus is bounded and lossy by design: overflow drops oldest and
+  counts drops; losing telemetry degrades scheduling, never governance.
+* A failing subscriber is isolated and counted; producers and other
+  subscribers are unaffected.
+* The audit engine publishes dispatch observations when a bus is
+  attached, and verdicts are identical with and without one.
+"""
+import threading
+import time
+import unittest
+
+from pulpo._audit_calculation import digest_body
+from pulpo.audit_parallel import AuditVerificationEngine
+from pulpo.sideband import SidebandBus
+from pulpo.state import _canonical
+
+
+def wait_for(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.005)
+    return predicate()
+
+
+class SidebandBusTests(unittest.TestCase):
+    def setUp(self):
+        self.bus = SidebandBus(capacity=16)
+
+    def tearDown(self):
+        self.bus.close()
+
+    def test_publish_subscribe_delivery(self):
+        received = []
+        done = threading.Event()
+
+        def callback(observation):
+            received.append(observation)
+            done.set()
+
+        self.bus.subscribe("audit.dispatch", callback)
+        self.assertTrue(
+            self.bus.publish("audit.dispatch", "engine", {"rows": 64, "depth": 2})
+        )
+        self.assertTrue(done.wait(timeout=5))
+        self.assertEqual(received[0].topic, "audit.dispatch")
+        self.assertEqual(received[0].fields["rows"], 64)
+        with self.assertRaises(TypeError):
+            received[0].fields["rows"] = 1  # immutable
+
+    def test_topic_filtering_and_wildcard(self):
+        seen = {"a": 0, "all": 0}
+        self.bus.subscribe("a", lambda obs: seen.__setitem__("a", seen["a"] + 1))
+        self.bus.subscribe("*", lambda obs: seen.__setitem__("all", seen["all"] + 1))
+        self.bus.publish("a", "s", {"v": 1})
+        self.bus.publish("b", "s", {"v": 2})
+        self.assertTrue(wait_for(lambda: seen["all"] == 2))
+        self.assertEqual(seen["a"], 1)
+
+    def test_scalar_only_fields(self):
+        # An authority object cannot ride the bus: nested structures,
+        # lists, and arbitrary objects are rejected, counted, and
+        # publish still does not raise.
+        self.assertFalse(self.bus.publish("t", "s", {"permit": {"id": 1}}))
+        self.assertFalse(self.bus.publish("t", "s", {"items": [1, 2]}))
+        self.assertFalse(self.bus.publish("t", "s", {"obj": object()}))
+        self.assertFalse(self.bus.publish("", "s", {"v": 1}))
+        self.assertFalse(self.bus.publish("t", "s", "not-a-mapping"))
+        self.assertEqual(self.bus.stats()["rejected"], 5)
+        self.assertTrue(
+            self.bus.publish(
+                "t", "s",
+                {"i": 1, "f": 1.5, "s": "x", "b": True, "n": None},
+            )
+        )
+
+    def test_bounded_ring_drops_oldest_and_counts(self):
+        bus = SidebandBus(capacity=4)
+        try:
+            for i in range(10):
+                bus.publish("t", "s", {"i": i})
+            self.assertTrue(wait_for(lambda: bus.stats()["queued"] == 0))
+            recent = bus.recent("t")
+            self.assertLessEqual(len(recent), 4)
+            self.assertEqual(recent[-1].fields["i"], 9)
+        finally:
+            bus.close()
+
+    def test_failing_subscriber_is_isolated(self):
+        received = []
+
+        def bad(observation):
+            raise RuntimeError("subscriber died")
+
+        self.bus.subscribe("t", bad)
+        self.bus.subscribe("t", received.append)
+        self.assertTrue(self.bus.publish("t", "s", {"v": 1}))
+        self.assertTrue(wait_for(lambda: len(received) == 1))
+        self.assertTrue(
+            wait_for(lambda: self.bus.stats()["subscriber_errors"] == 1)
+        )
+        # Producer path still healthy afterwards.
+        self.assertTrue(self.bus.publish("t", "s", {"v": 2}))
+
+    def test_publish_after_close_is_rejected_not_raised(self):
+        bus = SidebandBus(capacity=4)
+        bus.close()
+        self.assertFalse(bus.publish("t", "s", {"v": 1}))
+
+
+def build_rows(count, event="event"):
+    rows = []
+    previous = "0" * 64
+    for index in range(count):
+        payload_json = _canonical({"index": index}).decode()
+        digest = digest_body((event, payload_json, previous, index + 1))
+        rows.append((event, payload_json, previous, index + 1, digest))
+        previous = digest
+    return rows
+
+
+class EngineSidebandTests(unittest.TestCase):
+    def test_engine_publishes_dispatch_observations(self):
+        bus = SidebandBus(capacity=64)
+        try:
+            rows = build_rows(768)
+            engine = AuditVerificationEngine(
+                workers=2, cache_size=0, parallel_threshold=16,
+                batch_size=32, sideband=bus,
+            )
+            try:
+                self.assertTrue(engine.verify_rows(rows))  # prime (local)
+                self.assertTrue(engine.verify_rows(rows))  # pool path
+            finally:
+                engine.close()
+            self.assertTrue(
+                wait_for(lambda: len(bus.recent("audit.dispatch")) >= 12)
+            )
+            pool_obs = [
+                obs for obs in bus.recent("audit.dispatch")
+                if obs.fields["pool"]
+            ]
+            self.assertTrue(pool_obs)
+            self.assertEqual(pool_obs[0].source, "audit_verification_engine")
+        finally:
+            bus.close()
+
+    def test_verdicts_identical_with_and_without_bus(self):
+        rows = build_rows(300)
+        tampered = list(rows)
+        event, payload_json, previous, ts, _digest = tampered[299]
+        tampered[299] = (event, payload_json, previous, ts, "f" * 64)
+        for sideband in (None, SidebandBus(capacity=64)):
+            engine = AuditVerificationEngine(
+                workers=2, cache_size=0, parallel_threshold=16,
+                batch_size=32, sideband=sideband,
+            )
+            try:
+                self.assertTrue(engine.verify_rows(rows))
+                self.assertTrue(engine.verify_rows(rows))
+                self.assertFalse(engine.verify_rows(tampered))
+            finally:
+                engine.close()
+                if sideband is not None:
+                    sideband.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
