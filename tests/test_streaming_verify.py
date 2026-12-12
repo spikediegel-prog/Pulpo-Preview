@@ -163,6 +163,38 @@ class StreamingEquivalenceTests(unittest.TestCase):
         finally:
             engine.close()
 
+    def test_pool_dispatches_are_buffered_into_groups(self):
+        # Regression (staging23 re-bench): dispatching per chunk handed
+        # the pool a single batch at a time, so executor.map ran one
+        # worker while the rest sat idle -- parallel verify measured
+        # 3.9x slower than one grouped dispatch, and the Dec 10 record
+        # broke the wrong way. Miss batches must be buffered across
+        # chunks until there is a batch per worker, then sent in ONE
+        # digest_batches call.
+        rows = build_rows(synthetic_payloads(300))
+        engine = AuditVerificationEngine(
+            workers=2, cache_size=0, parallel_threshold=1, batch_size=32
+        )
+        try:
+            engine.verify_rows(iter(rows))  # prime: first uncached pass is local
+            self.assertIsNone(engine._executor)
+            pool = engine._executor_for_work()
+            calls = []
+            real_digest_batches = pool.digest_batches
+
+            def recording(batches):
+                calls.append(len(batches))
+                return real_digest_batches(batches)
+
+            pool.digest_batches = recording
+            self.assertTrue(engine.verify_rows(iter(rows)))
+            # 300 rows / 32 per batch = 10 miss batches, buffered two at
+            # a time (a batch per worker): five dispatches, never one
+            # batch alone.
+            self.assertEqual([2, 2, 2, 2, 2], calls)
+        finally:
+            engine.close()
+
     def test_empty_chain(self):
         with AuditVerificationEngine(workers=0, cache_size=0) as engine:
             self.assertTrue(engine.verify_rows([]))

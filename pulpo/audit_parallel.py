@@ -134,15 +134,21 @@ class AuditVerificationEngine:
             return self._verify_rows(rows)
 
     def _verify_rows(self, rows: Iterable[AuditRow]) -> bool:
-        # Streamed, chunked verification: rows are consumed in chunks
-        # of at most max(batch_size, parallel_threshold) and each chunk
-        # is shape/link/cache-checked, digested, and compared before
-        # the next chunk is read, so the whole chain is never held in
-        # memory at once. Verdicts are identical to the materialized
-        # path: every row is type/shape/link-checked in order, every
-        # stored hash is compared against its recomputed digest, and
-        # the first failure returns False. A one-shot iterable (such
-        # as the state's checked row stream) is closed here, whether
+        # Streamed, chunked verification with buffered dispatch: rows are
+        # consumed in chunks of at most max(batch_size, parallel_threshold)
+        # and each chunk is shape/link/cache-checked in order, but digest
+        # work is buffered across chunks and dispatched one full group at
+        # a time (a batch per worker), so every worker runs on every
+        # dispatch. Dispatching per chunk would hand the pool a single
+        # batch at a time -- executor.map over one item uses one worker --
+        # which measured 3.9x slower on Beta (staging23 re-bench) and
+        # turned parallel verify into single-worker digesting plus IPC.
+        # The buffer holds at most one group, so memory stays bounded and
+        # the whole chain is never held at once. Verdicts are identical to
+        # the materialized path: every row is type/shape/link-checked in
+        # order, every stored hash is compared against its recomputed
+        # digest, and the first failure returns False. A one-shot iterable
+        # (such as the state's checked row stream) is closed here, whether
         # verification succeeds, fails, or raises.
         iterator = iter(rows)
         # The digest LRU only pays when the chain fits in it. Above the
@@ -166,6 +172,23 @@ class AuditVerificationEngine:
                 total = None
         use_cache = total is not None and total <= self.cache.max_entries
         previous = "0" * 64
+        # Snapshot priming for the whole call: the materialized path made
+        # one pool decision per call (first call local, later calls
+        # pooled). Buffering must not change that -- a first call that
+        # started pooling halfway through would create the worker pool
+        # on the very call priming exists to keep local.
+        primed = self._primed
+        # Checked chunks awaiting their digest dispatch:
+        # (chunk rows, expected digests, miss list). Flushed when the
+        # buffered miss batches fill the pool, and once at end of input.
+        # The buffer is bounded: chunks with misses flush every
+        # group_batches, and a no-miss run can only happen with the cache
+        # on, which already bounds the chain to the cache size.
+        pending: list[
+            tuple[list[AuditRow], list[str | None], list[tuple[int, AuditBodyKey]]]
+        ] = []
+        pending_batches = 0
+        group_batches = max(self.workers, 1)
         try:
             while True:
                 chunk = list(
@@ -173,9 +196,20 @@ class AuditVerificationEngine:
                 )
                 if not chunk:
                     break
-                ok, previous = self._verify_chunk(chunk, previous, use_cache)
-                if not ok:
+                checked = self._check_chunk(chunk, previous, use_cache)
+                if checked is None:
                     return False
+                expected, misses, previous = checked
+                pending.append((chunk, expected, misses))
+                if misses:
+                    pending_batches += -(-len(misses) // self.batch_size)
+                if pending_batches >= group_batches:
+                    if not self._flush_pending(pending, primed, use_cache):
+                        return False
+                    pending = []
+                    pending_batches = 0
+            if pending and not self._flush_pending(pending, primed, use_cache):
+                return False
             self._primed = True
         finally:
             close = getattr(rows, "close", None)
@@ -183,18 +217,17 @@ class AuditVerificationEngine:
                 close()
         return True
 
-    def _verify_chunk(
+    def _check_chunk(
         self, chunk: list[AuditRow], previous: str, use_cache: bool
-    ) -> tuple[bool, str]:
-        """Verify one chunk; returns (ok, previous hash after the chunk).
+    ) -> tuple[list[str | None], list[tuple[int, AuditBodyKey]], str] | None:
+        """Coordinator pass over one chunk, in order.
 
-        The coordinator loop, the digest dispatch, and the compare are
-        the materialized path's, scoped to one chunk: shape check
-        (#192) before any digest is trusted, chain links checked in
-        order, cache lookups only for exact body keys, digests via the
-        pool exactly when the whole-chain path would use it for a miss
-        batch of this size (primed, unfrozen, workers > 1, misses >=
-        parallel_threshold), then every stored hash compared.
+        Shape check (#192) before any digest is trusted, chain links
+        checked in order, cache lookups only for exact body keys.
+        Returns (expected digests, cache misses, previous hash after the
+        chunk), or None on the first failure. Digest computation and the
+        stored-hash compare happen later, in _flush_pending, once a full
+        dispatch group is buffered.
         """
         misses: list[tuple[int, AuditBodyKey]] = []
         expected: list[str | None] = [None] * len(chunk)
@@ -202,7 +235,7 @@ class AuditVerificationEngine:
         # These checks are deliberately coordinator-side and repeat on every pass.
         for index, row in enumerate(chunk):
             if not audit_row_has_valid_types(row):
-                return False, previous
+                return None
             event, payload_json, previous_hash, timestamp_ns, stored_hash = row
             # The digest covers the payload JSON as given, so a
             # hash-consistent row whose payload is not a dict (or
@@ -212,13 +245,13 @@ class AuditVerificationEngine:
             try:
                 payload = json.loads(payload_json)
             except (TypeError, ValueError):
-                return False, previous
+                return None
             if not isinstance(payload, dict):
-                return False, previous
+                return None
             if previous_hash != previous:
-                return False, previous
+                return None
             if not isinstance(stored_hash, str) or len(stored_hash) != 64:
-                return False, previous
+                return None
             key: AuditBodyKey = (event, payload_json, previous_hash, timestamp_ns)
             cached = self.cache.get(key) if use_cache else None
             if cached is None:
@@ -226,11 +259,29 @@ class AuditVerificationEngine:
             else:
                 expected[index] = cached
             previous = stored_hash
+        return expected, misses, previous
 
-        if misses:
-            keys = [key for _, key in misses]
+    def _flush_pending(
+        self,
+        pending: list[
+            tuple[list[AuditRow], list[str | None], list[tuple[int, AuditBodyKey]]]
+        ],
+        primed: bool,
+        use_cache: bool,
+    ) -> bool:
+        """Digest one buffered group and compare every stored hash, in order.
+
+        All buffered misses go out in ONE dispatch, split into batches of
+        batch_size, so the pool's map has a batch per worker and every
+        worker runs. The pool decision is the materialized path's (primed
+        at call start, unfrozen, workers > 1, misses >=
+        parallel_threshold). Returns False on the first stored-hash
+        mismatch.
+        """
+        keys = [key for _, _, misses in pending for _, key in misses]
+        if keys:
             use_pool = (
-                self._primed
+                primed
                 # A frozen sys.executable is the application, not a Python
                 # interpreter. Keep the same strict coordinator verification
                 # locally; never relaunch the governor as a worker.
@@ -248,25 +299,29 @@ class AuditVerificationEngine:
             else:
                 digests = [_digest_body(key) for key in keys]
 
-            # Digest work happened for this chunk, so a later call may
-            # use the pool -- the same priming the materialized path
-            # does once its digests are computed. One verdict-neutral
-            # difference: a verify that fails in a later chunk's
-            # coordinator loop leaves the engine primed here, where the
-            # materialized path would have computed no digests at all
-            # and stayed unprimed. Priming only chooses pool vs local
-            # digests on later calls; it never changes a verdict.
+            # Digest work happened, so a later call may use the pool --
+            # the same priming the materialized path does once its
+            # digests are computed. One verdict-neutral difference from
+            # the materialized path, kept from the streaming build: a
+            # verify that fails after an early group was digested leaves
+            # the engine primed, where the materialized path would have
+            # computed no digests at all on a coordinator failure and
+            # stayed unprimed. Priming only chooses pool vs local digests
+            # on later calls; it never changes a verdict.
             self._primed = True
 
-            for (index, key), digest in zip(misses, digests):
-                expected[index] = digest
-                if use_cache:
-                    self.cache.put(key, digest)
-
-        for row, digest in zip(chunk, expected):
-            if digest is None or row[4] != digest:
-                return False, previous
-        return True, previous
+            digest_iter = iter(digests)
+            for _, expected, misses in pending:
+                for index, key in misses:
+                    digest = next(digest_iter)
+                    expected[index] = digest
+                    if use_cache:
+                        self.cache.put(key, digest)
+        for chunk, expected, _ in pending:
+            for row, digest in zip(chunk, expected):
+                if digest is None or row[4] != digest:
+                    return False
+        return True
 
     def close(self) -> None:
         with self._lock:
