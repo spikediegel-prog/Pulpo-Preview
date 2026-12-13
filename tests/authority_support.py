@@ -83,6 +83,10 @@ def signed_envelope(
     }
     values.update(changes)
     unsigned = ApprovalEnvelope(**values)
+    if "signature" in changes:
+        # Caller explicitly set the signature (e.g. a forged one); do not
+        # re-sign over it, or the forgery test silently becomes valid.
+        return unsigned
     return replace(unsigned, signature=verifier.sign(unsigned.signing_bytes()))
 
 
