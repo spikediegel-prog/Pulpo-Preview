@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Pulpo Control Center
+Exec=/usr/bin/pulpo-control-center
+Icon=pulpo
+Comment=Pulpo governance control center
+Categories=System;
+X-GNOME-Autostart-enabled=true

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Pulpo Control Center launcher: ensure the HTML agent service is
+# running, then open the browser at its loopback URL with the
+# per-user token. The agent binds 127.0.0.1 only; token is 0600.
+set -eu
+TOKEN_FILE="$HOME/.config/pulpo-control-center-html/token"
+systemctl --user start pulpo-control-center.service 2>/dev/null || true
+i=0
+while [ ! -s "$TOKEN_FILE" ] && [ "$i" -lt 30 ]; do sleep 0.5; i=$((i+1)); done
+if [ -s "$TOKEN_FILE" ]; then
+  exec xdg-open "http://127.0.0.1:8765/#token=$(cat "$TOKEN_FILE")"
+else
+  exec xdg-open "http://127.0.0.1:8765/"
+fi

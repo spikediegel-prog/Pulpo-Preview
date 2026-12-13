@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Pulpo Control Center Tray
+Exec=/usr/bin/pulpo-control-center-tray
+Icon=pulpo
+Comment=Pulpo Control Center tray icon
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
