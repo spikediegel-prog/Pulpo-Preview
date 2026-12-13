@@ -212,10 +212,16 @@ class EngineObservationIntegrationTests(unittest.TestCase):
 
         engine = AuditVerificationEngine(
             workers=2, cache_size=0, parallel_threshold=16, batch_size=32)
-        self.assertTrue(engine.verify_rows(rows(8)))      # priming, local
-        self.assertTrue(engine.verify_rows(rows(768)))    # pooled groups
-        samples = samples_from_observations(
-            engine.dispatch_observations(), batch_size=32, cpu_count=6)
+        try:
+            self.assertTrue(engine.verify_rows(rows(8)))   # priming, local
+            self.assertTrue(engine.verify_rows(rows(768)))  # pooled groups
+            samples = samples_from_observations(
+                engine.dispatch_observations(), batch_size=32, cpu_count=6)
+        finally:
+            # Real pool: shut it down or CI cleanup gate counts the
+            # orphaned worker subprocesses as unraisable exceptions.
+            if engine._executor is not None:
+                engine._executor.shutdown()
         self.assertTrue(samples)
         reading = read_dispatch(samples)
         self.assertGreater(reading.width_ratio, 0.9)
