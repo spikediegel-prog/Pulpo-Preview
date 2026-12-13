@@ -156,6 +156,44 @@ class IdleAwareDepthTests(unittest.TestCase):
         self.assertLessEqual(max(depths), 2)
         self.assertLessEqual(fake.max_in_flight, 2)
 
+    def test_observation_carries_dispatch_sensor_fields(self):
+        # Sensor fields per group: batches, ready_batches,
+        # rows_remaining, workers. 768 rows at group=64 -> 12 pool
+        # groups of 2 batches into 2 workers, nothing queued beyond
+        # the pool width, rows_remaining counting down to 0.
+        fake = FakePool(delay=0.0)
+        with mock.patch.object(
+            AuditVerificationEngine, "_box_load", staticmethod(lambda: 0.0)
+        ):
+            engine = primed_engine(fake)
+            self.assertTrue(engine.verify_rows(ROWS))
+        pool_obs = [obs for obs in engine.dispatch_observations()
+                    if obs["pool"]]
+        self.assertEqual(len(pool_obs), 12)
+        for obs in pool_obs:
+            self.assertEqual(obs["batches"], 2)
+            self.assertEqual(obs["workers"], 2)
+            self.assertEqual(obs["ready_batches"], 0)
+        remaining = [obs["rows_remaining"] for obs in pool_obs]
+        self.assertEqual(remaining[0], 768 - 64)
+        self.assertEqual(remaining[-1], 0)
+        self.assertEqual(remaining, sorted(remaining, reverse=True))
+
+    def test_rows_remaining_unknown_for_unsized_stream(self):
+        # An unsized iterable has no known total: rows_remaining reads
+        # -1 (unknown), never a guessed number.
+        fake = FakePool(delay=0.0)
+        with mock.patch.object(
+            AuditVerificationEngine, "_box_load", staticmethod(lambda: 0.0)
+        ):
+            engine = primed_engine(fake)
+            self.assertTrue(engine.verify_rows(iter(ROWS)))
+        pool_obs = [obs for obs in engine.dispatch_observations()
+                    if obs["pool"]]
+        self.assertTrue(pool_obs)
+        self.assertTrue(all(obs["rows_remaining"] == -1
+                            for obs in pool_obs))
+
     def test_observation_record_is_bounded(self):
         fake = FakePool(delay=0.0)
         with mock.patch.object(
