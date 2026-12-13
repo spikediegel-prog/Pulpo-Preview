@@ -266,8 +266,10 @@ class CoalescingAndRateLimitTests(unittest.TestCase):
         finally:
             bus.close()
 
-    def test_rate_limit_applies_after_coalescing(self):
-        # Coalesced updates are not rate-limited; only enqueues are.
+    def test_rate_limit_applies_before_coalescing(self):
+        # Every offered observation charges the bucket, coalesced or not.
+        # (Was after-coalescing until the Beta flood bench 2026-12-12
+        # showed a spinning producer bypassing the limiter entirely.)
         bus = SidebandBus(
             capacity=1024, default_rate_limit_per_s=100.0, rate_burst=2
         )
@@ -277,10 +279,9 @@ class CoalescingAndRateLimitTests(unittest.TestCase):
                 bus.publish("net.hello", "alpha", {"load": i})
                 for i in range(50)
             ]
-            self.assertTrue(all(results))
-            self.assertEqual(bus.stats()["rate_dropped"], 0)
-            bus.flush_pending()
-            self.assertEqual(bus.stats()["rate_dropped"], 0)
+            self.assertTrue(any(results))
+            self.assertTrue(any(not r for r in results))
+            self.assertGreater(bus.stats()["rate_dropped"], 0)
         finally:
             bus.close()
 
@@ -294,5 +295,22 @@ class CoalescingAndRateLimitTests(unittest.TestCase):
                 bus.publish("free", "alpha", {"i": i}) for i in range(50)
             ]
             self.assertTrue(all(results))
+        finally:
+            bus.close()
+
+
+class CoalescedFloodRateLimitTests(unittest.TestCase):
+    """Regression: backstop must count coalesced offers (Beta 2026-12-12)."""
+
+    def test_coalesced_flood_is_rate_limited_at_the_door(self):
+        bus = SidebandBus(capacity=64, default_rate_limit_per_s=100.0, rate_burst=4)
+        try:
+            bus.configure_topic("telemetry.flood", coalesce_window_ms=50.0)
+            results = [bus.publish("telemetry.flood", "alpha", {"i": i}) for i in range(50)]
+            self.assertTrue(any(results))
+            self.assertTrue(any(not r for r in results))
+            stats = bus.stats()
+            self.assertGreater(stats["rate_dropped"], 0)
+            self.assertEqual(stats["published"] + stats["rate_dropped"], 50)
         finally:
             bus.close()

@@ -28,8 +28,9 @@ Noise hardening (measured 2026-12-12, heavy-noise tail test): state-
 shaped topics may opt into coalescing -- latest-wins per (topic,
 source) inside a short window, superseded values counted -- and every
 topic sits behind a generous per-topic rate-limit backstop applied
-after coalescing, so a spinning external producer is throttled at the
-door instead of stealing the process. Event-shaped topics, where every
+at the door, before coalescing, so a spinning external producer is
+throttled instead of stealing the process. (Counting only enqueues
+was measured on Beta 2026-12-12 to miss coalesced floods entirely.) Event-shaped topics, where every
 occurrence matters, simply do not opt into coalescing.
 """
 from __future__ import annotations
@@ -162,6 +163,15 @@ class SidebandBus:
                 self._rejected += 1
                 return False
             if topic in self._topic_coalesce_ms:
+                # Rate backstop at the door, BEFORE coalescing. Counting
+                # only enqueues let a spinning producer publish millions
+                # of coalesced updates the limiter never saw (Beta flood
+                # bench 2026-12-12: 12.2M published, rate_dropped=0,
+                # verify throughput down 266%). Every offered observation
+                # charges the bucket, coalesced or not.
+                if not self._take_token_locked(topic):
+                    self._rate_dropped += 1
+                    return False
                 key = (topic, source)
                 if key in self._pending:
                     self._coalesced += 1  # previous value superseded
@@ -175,9 +185,14 @@ class SidebandBus:
             self._wake.set()
         return accepted
 
-    def _enqueue_locked(self, observation: Observation, *, count_published: bool = True) -> bool:
-        """Rate backstop, then bounded enqueue. Caller holds the lock."""
-        if not self._take_token_locked(observation.topic):
+    def _enqueue_locked(self, observation: Observation, *, count_published: bool = True, charge_token: bool = True) -> bool:
+        """Rate backstop, then bounded enqueue. Caller holds the lock.
+
+        Coalesced flushes pass charge_token=False: the observation was
+        already charged at the door when offered, and the latest value
+        must never be rate-dropped on flush.
+        """
+        if charge_token and not self._take_token_locked(observation.topic):
             self._rate_dropped += 1
             return False
         if len(self._queue) >= self.capacity:
@@ -229,7 +244,7 @@ class SidebandBus:
                     # Rate backstop applies after coalescing: it bounds
                     # enqueues, not updates. Published was counted at
                     # publish time.
-                    self._enqueue_locked(observation, count_published=False)
+                    self._enqueue_locked(observation, count_published=False, charge_token=False)
                     flushed = True
             if flushed:
                 self._wake.set()
@@ -238,7 +253,7 @@ class SidebandBus:
         """Force-flush coalesced pending values (shutdown, tests)."""
         with self._lock:
             for observation in list(self._pending.values()):
-                self._enqueue_locked(observation, count_published=False)
+                self._enqueue_locked(observation, count_published=False, charge_token=False)
             self._pending.clear()
             self._pending_since.clear()
         self._wake.set()
