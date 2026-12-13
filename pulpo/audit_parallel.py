@@ -152,8 +152,12 @@ class AuditVerificationEngine:
 
         Read-only projection of how the idle-aware pipeline behaved:
         rows, depth, worker utilization, box load, collect wait, digest
-        and coordinator times per group. Scheduling evidence only; it
-        never feeds a verdict and is never written to the audit chain.
+        and coordinator times per group, plus the dispatch-sensor
+        fields: batches per dispatch, ready batches queued beyond the
+        pool width, rows remaining upstream after the dispatch (-1 when
+        the stream length is unknown), and active worker count (0 on
+        the local path). Scheduling evidence only; it never feeds a
+        verdict and is never written to the audit chain.
         """
         with self._lock:
             return tuple(self._observations)
@@ -247,6 +251,7 @@ class AuditVerificationEngine:
         if load is not None and load >= (os.cpu_count() or 1):
             depth = 1
         coord_started = time.monotonic()
+        rows_dispatched = 0
         try:
             while True:
                 chunk = list(
@@ -272,16 +277,28 @@ class AuditVerificationEngine:
                         ok, depth = self._collect_group(in_flight, depth)
                         if not ok:
                             return False
+                    rows_dispatched += sum(len(chunk) for chunk, _, _ in pending)
+                    rows_remaining = (
+                        total - rows_dispatched if total is not None else -1
+                    )
                     in_flight.append(
-                        self._dispatch_group(pending, primed, use_cache, coord_s)
+                        self._dispatch_group(
+                            pending, primed, use_cache, coord_s,
+                            rows_remaining=rows_remaining,
+                        )
                     )
                     pending = []
                     pending_batches = 0
                     coord_started = time.monotonic()
             if pending:
                 coord_s = time.monotonic() - coord_started
+                # Iterator exhausted: nothing remains upstream, known
+                # even when the stream length was not.
                 in_flight.append(
-                    self._dispatch_group(pending, primed, use_cache, coord_s)
+                    self._dispatch_group(
+                        pending, primed, use_cache, coord_s,
+                        rows_remaining=0,
+                    )
                 )
             while in_flight:
                 ok, depth = self._collect_group(in_flight, depth)
@@ -346,6 +363,7 @@ class AuditVerificationEngine:
         primed: bool,
         use_cache: bool,
         coord_s: float,
+        rows_remaining: int = -1,
     ) -> dict:
         """Dispatch one buffered group; collect compares in order later.
 
@@ -367,7 +385,16 @@ class AuditVerificationEngine:
             "coord_s": coord_s,
             "dispatched_at": time.monotonic(),
             "busy_before": None,
+            # Dispatch-sensor fields (observation only): batches in
+            # this dispatch, batches queued beyond the pool width,
+            # rows remaining upstream (-1 unknown), active workers
+            # (0 until a pool dispatch proves otherwise).
+            "batches": 0,
+            "ready_batches": 0,
+            "rows_remaining": rows_remaining,
+            "workers": 0,
         }
+        group["batches"] = -(-len(keys) // self.batch_size)
         if not keys:
             return group
         use_pool = (
@@ -386,6 +413,10 @@ class AuditVerificationEngine:
                 for start in range(0, len(keys), self.batch_size)
             ]
             group["busy_before"] = pool.busy_snapshot()
+            group["workers"] = group["busy_before"][2]
+            group["ready_batches"] = max(
+                0, group["batches"] - group["workers"]
+            )
             group["futures"] = pool.submit_batches(batches)
         else:
             group["digests"] = [_digest_body(key) for key in keys]
@@ -467,6 +498,10 @@ class AuditVerificationEngine:
             "collect_wait_s": collect_wait_s,
             "digest_s": time.monotonic() - group["dispatched_at"],
             "coord_s": group["coord_s"],
+            "batches": group["batches"],
+            "ready_batches": group["ready_batches"],
+            "rows_remaining": group["rows_remaining"],
+            "workers": group["workers"],
         }
         self._observations.append(observation)
         if self._sideband is not None:
