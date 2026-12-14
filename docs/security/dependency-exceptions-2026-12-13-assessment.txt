@@ -1,0 +1,70 @@
+Dependency exception assessment — four new Grype IDs, 2026-12-13
+
+Summary first: Preview Dependency Scanning is red on main not because the
+2026-12-25 exception expired, but because four High IDs entered the Grype
+database after 2026-11-25 and are outside the bounded record. Identical on
+all four images (authority, custody, cloudsql-probe, kms-probe), run
+49084324100 artifacts, checker re-run locally: 82 admitted pairs unchanged,
+7 unadmitted pairs per image, 4 unique IDs. One is fixed upstream and is
+remediated, not excepted. Three have no Debian fix and are assessed below.
+
+CVE-2026-136270 — glibc OUTPUT_CHARSET privilege escalation. REMEDIATED.
+Fixed in glibc 2.41-12+deb13u6 (DSA-6693-1, in trixie-security; verified
+in the trixie-security Packages index). Neither the pinned base digest
+sha256:61e01f72... nor the current python:3.11.18-slim-trixie tag digest
+sha256:70328419... ships deb13u6 yet — both carry libc6/libc-bin
+2.41-12+deb13u5, verified by reading var/lib/dpkg/status from the current
+tag layers via the registry API (no local Docker). Each Dockerfile
+therefore upgrades exactly libc6 and libc-bin to the pinned
+2.41-12+deb13u6 from trixie-security at build. Exploit prerequisites
+(attacker-controlled environment plus setuid execution) are also absent:
+images run non-root uid 999 with SUID/SGID stripped at build and the
+component probe reports no privileged files. The upgrade moves the
+admitted CVE-2026-84243 libc-bin/libc6 versions deb13u5 to deb13u6; that
+version move is a new acceptance, listed in the PR body.
+
+CVE-2026-146837 — glibc catopen LANG path traversal. Debian wont-fix.
+Verdict: not reached on available evidence; residual Unknown below.
+catopen loads message catalogs named through LANG; the advisory path
+needs a program calling catopen with attacker-influenced LANG, and the
+AT_SECURE setuid case is excluded by the advisory itself. Evidence:
+grep of authority-service/src, custody-service and pulpo Python finds no
+catopen, gettext or setlocale call; no Dockerfile sets LANG or LC_*;
+images run uid 999, SUID/SGID stripped, probe privileged_files empty.
+A missing Python reference cannot prove a native dependency never calls
+catopen; that residual is Unknown, same boundary as the 2026-11-26
+assessment. Proposed for the bounded exception at libc deb13u6.
+
+CVE-2026-146838 — glibc MB_CUR_MAX CP1255 buffer overflow. Debian wont-fix.
+Verdict: not reached on available evidence; residual Unknown below.
+Advisory scope is the yi_US locale, the only locale using CP1255. The
+images ship no locales package and no locale-archive (base package list
+and component probe), so no yi_US locale exists to select; no service
+code calls setlocale and no LANG/LC_* is set. The CP1255 gconv module is
+present in glibc but unreachable without the locale. Native code below
+Python imports remains Unknown. Proposed for the bounded exception at
+libc deb13u6.
+
+CVE-2026-148636 — Perl CPAN::Meta::YAML quadratic whitespace DoS.
+No Debian fix yet (not-fixed). Verdict: not reached.
+The vulnerable module is not in the images: only perl-base is installed
+(no perl-modules), and the component probe file list contains no
+CPAN/Meta/YAML path. No service code references Perl or CPAN (grep of
+authority-service/src, custody-service, pulpo). /usr/bin/perl exists,
+mode 0755, not setuid/setgid, and nothing invokes it. Proposed for the
+bounded exception at perl-base 5.40.1-6+deb13u1; remove when Debian
+publishes a fix or perl-base leaves the base image.
+
+Expiry: the existing 24 entries expire 2026-12-25. This change proposes
+folding renewal into the same acceptance with expiry 2027-01-13,
+approximately 30 days from the expected merge. The date is Mike Diegel
+decision on merge, not settled by this document. The record never
+auto-renews. Acceptance is not remediation, severity reduction, or scan
+clearance; scans still run in full and report everything.
+
+Boundaries: no local Docker on the Dev VM, so rebuilt images were not
+scanned locally. The gate goes green only when CI rescans the bumped
+images and the checker admits every blocking finding against this record.
+If apt resolution moves any other admitted package version, the checker
+fails closed on version mismatch and the record must be re-accepted with
+the moved versions named.
