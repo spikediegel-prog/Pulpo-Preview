@@ -50,12 +50,13 @@ from __future__ import annotations
 
 # Preview port of upstream Ironnember/Pulpo1.0 #371 (head 6ab6012a).
 # Fork adaptations, all confined to this file: the fork's Intent
-# carries provenance_hash, so it crosses the boundary; the fork's
-# Directive and DirectivePermitBinding carry no aggregate-budget
-# fields, so the budget branches are dropped (a budgeted directive
-# still fails closed on the hash check); the budget_spent verb is
-# omitted because Preview has no cumulative-budget ledger (the
-# unported 3A / build-item-#1 surface). Everything else verbatim.
+# carries provenance_hash, so it crosses the boundary. The
+# aggregate-budget branches (Directive/DirectivePermitBinding budget
+# fields, the budget_spent verb) were dropped while build item #1
+# was unported; the cumulative disclosure budget port (canonical
+# PR #369, 2026-12-14) restored them, so a budgeted directive now
+# crosses the boundary with its budget terms intact and hash-bound.
+# Everything else verbatim.
 
 import hmac
 import json
@@ -214,9 +215,9 @@ def resolution_from_dict(data: Any) -> TargetResolution:
 
 
 def directive_to_dict(directive: Directive) -> dict[str, Any]:
-    # Preview port: the fork's Directive has no aggregate-budget
-    # fields, so this mirrors the fork's directive-hash payload shape
-    # exactly, with no budget branch.
+    # Mirrors the directive-hash payload shape exactly: the budget
+    # terms cross only when a budget is set, so a budget-less
+    # directive's dict is byte-identical to its pre-budget shape.
     data: dict[str, Any] = {
         "directive_id": directive.directive_id,
         "version": directive.version,
@@ -231,6 +232,10 @@ def directive_to_dict(directive: Directive) -> dict[str, Any]:
         "schema": directive.schema,
         "directive_hash": directive.directive_hash,
     }
+    if directive.aggregate_budget is not None:
+        data["aggregate_budget"] = directive.aggregate_budget
+        data["budget_scope"] = list(directive.budget_scope)
+        data["budget_session_reset"] = directive.budget_session_reset
     return data
 
 
@@ -256,9 +261,20 @@ def directive_from_dict(data: Any) -> Directive:
         "parent_directive_hash": _optional_str(data, "parent_directive_hash"),
         "schema": _require_str(data, "schema"),
     }
-    # Preview port: no aggregate-budget fields on the fork's
-    # Directive. A dict carrying a budgeted directive_hash still fails
-    # closed below: the recomputed fork hash cannot match it.
+    # Budget terms (canonical PR #369 port): present only when the
+    # directive carries an aggregate budget. A dict that drops or
+    # reshapes them still fails closed below: the recomputed hash
+    # cannot match a budgeted directive_hash.
+    if "aggregate_budget" in data:
+        scope = data.get("budget_scope")
+        if not isinstance(scope, list) or not all(isinstance(item, str) for item in scope):
+            raise ValueError("service_args_invalid")
+        reset = data.get("budget_session_reset")
+        if not isinstance(reset, bool):
+            raise ValueError("service_args_invalid")
+        fields["aggregate_budget"] = _require_int(data, "aggregate_budget")
+        fields["budget_scope"] = tuple(scope)
+        fields["budget_session_reset"] = reset
     directive = Directive(**fields)
     claimed = data.get("directive_hash")
     if claimed is not None:
@@ -301,7 +317,7 @@ def envelope_from_dict(data: Any) -> ApprovalEnvelope:
 
 
 def binding_to_dict(binding: DirectivePermitBinding) -> dict[str, Any]:
-    return {
+    data: dict[str, Any] = {
         "directive_id": binding.directive_id,
         "version": binding.version,
         "directive_hash": binding.directive_hash,
@@ -309,10 +325,18 @@ def binding_to_dict(binding: DirectivePermitBinding) -> dict[str, Any]:
         "expires_at_ns": binding.expires_at_ns,
         "parent_directive_hash": binding.parent_directive_hash,
     }
+    if binding.budget_cost is not None:
+        data["budget_principal"] = binding.budget_principal
+        data["budget_session_id"] = binding.budget_session_id
+        data["budget_cost"] = binding.budget_cost
+    return data
 
 
 def binding_from_dict(data: Any) -> DirectivePermitBinding:
     if not isinstance(data, dict):
+        raise ValueError("service_args_invalid")
+    budget_cost = data.get("budget_cost")
+    if budget_cost is not None and (isinstance(budget_cost, bool) or not isinstance(budget_cost, int)):
         raise ValueError("service_args_invalid")
     return DirectivePermitBinding(
         directive_id=_require_str(data, "directive_id"),
@@ -321,6 +345,9 @@ def binding_from_dict(data: Any) -> DirectivePermitBinding:
         issued_at_ns=_require_int(data, "issued_at_ns"),
         expires_at_ns=_require_int(data, "expires_at_ns"),
         parent_directive_hash=_optional_str(data, "parent_directive_hash"),
+        budget_principal=_optional_str(data, "budget_principal"),
+        budget_session_id=_optional_str(data, "budget_session_id"),
+        budget_cost=budget_cost,
     )
 
 
@@ -375,9 +402,7 @@ class KernelService:
             "record_domain_outcome_memory": self._verb_record_domain_outcome_memory,
             "directive_status": self._verb_directive_status,
             "directive_hash_status": self._verb_directive_hash_status,
-            # Preview port: no "budget_spent" verb — Preview has no
-            # cumulative-budget ledger (unported 3A surface), so there
-            # is no spent figure this verb could honestly report.
+            "budget_spent": self._verb_budget_spent,
             "audit": self._verb_audit,
             "verify_audit": self._verb_verify_audit,
             "verify_audit_report": self._verb_verify_audit_report,
@@ -616,6 +641,12 @@ class KernelService:
 
     def _verb_directive_hash_status(self, args: dict[str, Any]) -> Any:
         return {"status": self._kernel.directive_hash_status(_require_str(args, "directive_hash"))}
+
+    def _verb_budget_spent(self, args: dict[str, Any]) -> Any:
+        # Advisory read only (canonical PR #369 port): the decisive
+        # budget check is the backend's atomic check-and-debit at
+        # consume, never this figure.
+        return {"spent": self._kernel.budget_spent(_require_str(args, "scope_key"))}
 
     def _verb_audit(self, args: dict[str, Any]) -> Any:
         return {"records": self._kernel.audit}
@@ -890,6 +921,9 @@ class KernelServiceClient:
 
     def directive_hash_status(self, directive_hash: str) -> str:
         return self._call("directive_hash_status", {"directive_hash": directive_hash})["status"]
+
+    def budget_spent(self, scope_key: str) -> int:
+        return self._call("budget_spent", {"scope_key": scope_key})["spent"]
 
     def audit(self) -> list[dict[str, Any]]:
         return self._call("audit", {})["records"]

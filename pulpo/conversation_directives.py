@@ -188,6 +188,17 @@ class ConversationDirectiveCandidate:
             issued_at_ns=self.issued_at_ns,
             expires_at_ns=self.expires_at_ns,
             parent_directive_hash=parent.directive_hash,
+            # Cumulative disclosure budget (canonical PR #369 port):
+            # the candidate carries no budget proposal of its own, so
+            # the child inherits the parent's aggregate terms exactly
+            # — narrowing-equal, never dropped or reshaped, which
+            # derivation_failure would refuse as broadening. The
+            # child's consumption also debits the parent's bucket
+            # (lineage charging in the state layer), so inheriting
+            # the ceiling cannot multiply the lineage allowance.
+            aggregate_budget=parent.aggregate_budget,
+            budget_scope=parent.budget_scope,
+            budget_session_reset=parent.budget_session_reset,
         )
         failure = child.derivation_failure(parent)
         if failure is not None:
