@@ -63,7 +63,9 @@ class GuardedRecoveryTests(unittest.TestCase):
         pin = self.state.recovery_checkpoint()
         for sql in ['UPDATE permits SET spent=0',
                     "INSERT INTO approvals VALUES ('substituted', 'substituted')",
-                    "INSERT INTO directives VALUES ('revoked-state-substitute', 1, 'hash', 0)"]:
+                    # Named columns: directives gained parent_directive_hash
+                    # with the cumulative-budget port (canonical PR #369).
+                    "INSERT INTO directives (directive_id, version, directive_hash, revoked) VALUES ('revoked-state-substitute', 1, 'hash', 0)"]:
             with self.subTest(sql=sql):
                 backup = self.backup('changed-' + hashlib.sha256(sql.encode()).hexdigest() + '.sqlite3')
                 with closing(sqlite3.connect(backup)) as connection, connection:

@@ -2286,6 +2286,18 @@ class GovernanceKernel:
 
         return self._state.directive_hash_status(directive_hash)
 
+    def budget_spent(self, scope_key: str) -> int:
+        """Facade read: total cost already debited under one budget bucket.
+
+        Read-only and advisory: the directive projection consults it
+        as an issuance-time early check. The decisive budget check is
+        the atomic check-and-debit inside the state backend's consume
+        transition, never this read. (Port of canonical PR #369,
+        kernel build item #1.)
+        """
+
+        return self._state.budget_spent(scope_key)
+
     def bind_permit_to_directive(
         self,
         permit: str,
@@ -2716,9 +2728,8 @@ class GovernanceKernel:
         changes no directive state.
 
         Fork note: upstream's fourth path - the aggregate-budget early
-        check from build item #1 (PR #369) - has no Preview
-        counterpart (Preview's Directive carries no aggregate budget),
-        so the projection routes its three existing denial paths
+        check from build item #1 (PR #369) - was ported to Preview
+        2026-12-14, so the projection routes all four denial paths
         through this verb.
         """
 
