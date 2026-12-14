@@ -502,6 +502,56 @@ class ApprovalUse:
 
 
 @dataclass(frozen=True)
+class LeaseIssuance:
+    """The governed facts of one kernel lease issuance.
+
+    A lease (actuation lease port, canonical PR #383) is recorded atomically with
+    its directive binding at issuance — unlike a permit, whose
+    binding is a separate governed step, a lease's binding is
+    intrinsic: the artifact authorizes bounded physical actuation
+    under exactly one directive, and an unbound lease is precisely
+    the Autonomous shape this port exists to retire. The store
+    records the binding, the signed expiry, the command budget, the
+    sequence floor, and the mandatory safe fallback in the same
+    transition that records the issuance, so the consume-time checks
+    below are computed from governed records, never from quantities
+    a caller presents later.
+    """
+
+    lease_digest: str
+    binding: DirectivePermitBinding
+    expires_at_ns: int
+    max_commands: int
+    sequence_floor: int
+    safe_fallback: str
+
+    def audit_payload(self) -> dict[str, Any]:
+        return {
+            "lease_digest": self.lease_digest,
+            **self.binding.audit_payload(),
+            "expires_at_ns": self.expires_at_ns,
+            "max_commands": self.max_commands,
+            "sequence_floor": self.sequence_floor,
+            "safe_fallback": self.safe_fallback,
+        }
+
+
+@dataclass
+class _LeaseEntry:
+    """Mutable consume-side counters for one issued lease (in-memory)."""
+
+    lease_digest: str
+    intent_hash: str
+    binding: DirectivePermitBinding
+    expires_at_ns: int
+    max_commands: int
+    sequence_floor: int
+    safe_fallback: str
+    commands_used: int = 0
+    last_sequence: int | None = None
+
+
+@dataclass(frozen=True)
 class DirectivePermitBinding:
     directive_id: str
     version: int
@@ -847,6 +897,9 @@ class KernelState(Protocol):
     def consume_permit(self, permit: str, intent_hash: str, timestamp_ns: int, *, policy_hash: str | None = None, issuer_hash: str | None = None, clock: Callable[[], int] | None = None) -> bool: ...
     def revalidate_consumed_permit(self, permit: str, intent_hash: str, timestamp_ns: int, *, policy_hash: str | None = None, issuer_hash: str | None = None) -> str: ...
     def budget_spent(self, scope_key: str) -> int: ...
+    def issue_lease(self, lease: str, intent_hash: str, issuance: LeaseIssuance, timestamp_ns: int, approval: ApprovalUse | None = None, decision_reason: str = "policy_satisfied") -> str | None: ...
+    def consume_lease_command(self, lease: str, lease_digest: str, intent_hash: str, sequence: int, timestamp_ns: int) -> bool: ...
+    def lease_directive_budget_failure(self, binding: DirectivePermitBinding) -> str | None: ...
     def directive_hash_status(self, directive_hash: str) -> str: ...
     def append(self, event: str, payload: dict[str, Any], timestamp_ns: int) -> None: ...
     def append_unique(self, event: str, identity_field: str, identity_value: Any, payload: dict[str, Any], timestamp_ns: int, *, guard: Callable[[list[dict[str, Any]]], None] | None = None) -> dict[str, Any] | None: ...
@@ -892,6 +945,12 @@ class InMemoryKernelState:
         # root); the directive records themselves stay immutable.
         self._directive_parents: dict[tuple[str, int], str | None] = {}
         self._permit_directives: dict[str, DirectivePermitBinding] = {}
+        # Actuation leases (port of canonical PR #383): issued lease
+        # tokens and their consume-side counters, recorded at
+        # issuance inside the same locked transitions as permits --
+        # there is no second ledger; the audit appends are the
+        # evidence.
+        self._leases: dict[str, _LeaseEntry] = {}
         self._audit: list[dict[str, Any]] = []
         self._audit_lock = RLock()
 
@@ -1128,6 +1187,169 @@ class InMemoryKernelState:
                     entry["budget_spent"] = total
             self.append("permit_consumed" if valid else "permit_rejected", payload, timestamp_ns)
             return valid
+
+
+    def lease_directive_budget_failure(self, binding: DirectivePermitBinding) -> str | None:
+        """Why a lease under this binding would escape a budget, or None.
+
+        Preview integration (cumulative disclosure budget, #237):
+        lease commands debit the lease's own command budget and
+        never a directive's cumulative ceiling, so a lease may not
+        be issued or spent under a directive -- or beneath a
+        budgeted ancestor, whose ceiling consume_permit charges by
+        lineage -- that carries an aggregate budget. The check reads
+        the stored budget policies, not the presented directive
+        object, and walks the recorded lineage to its root: a link
+        that cannot be resolved, a cycle, or a missing parent record
+        means the lineage cannot be proven budget-free, which fails
+        closed as ``budget_lineage_unresolvable`` rather than
+        enforcing a partial lineage as if it were whole.
+        """
+
+        with self._audit_lock:
+            if (binding.directive_id, binding.version) in self._directive_budgets:
+                return "lease_directive_budget_unsupported"
+            seen = {binding.directive_hash}
+            parent_hash = binding.parent_directive_hash
+            while parent_hash is not None:
+                if parent_hash in seen:
+                    return "budget_lineage_unresolvable"
+                seen.add(parent_hash)
+                identity = self._directive_identity_for_hash(parent_hash)
+                if identity is None:
+                    return "budget_lineage_unresolvable"
+                if identity in self._directive_budgets:
+                    return "lease_directive_budget_unsupported"
+                if identity not in self._directive_parents:
+                    return "budget_lineage_unresolvable"
+                parent_hash = self._directive_parents[identity]
+            return None
+
+    def issue_lease(self, lease: str, intent_hash: str, issuance: LeaseIssuance, timestamp_ns: int, approval: ApprovalUse | None = None, decision_reason: str = "policy_satisfied") -> str | None:
+        # Mirrors issue_permit's locked transition: the approval
+        # replay checks, the approval record, the lease record, and
+        # the issuance audit record land atomically, so a lease can
+        # never exist without its governed issuance record (and an
+        # approval can never be spent twice minting leases). Preview
+        # ordering follows issue_permit: a replayed token and the
+        # budget-lineage refusal are decided before any approval is
+        # consumed, and signing availability is probed before the
+        # first mutation (Finding 7), so a refused issuance leaves
+        # state unchanged.
+        with self._audit_lock:
+            if lease in self._leases: return "lease_token_replayed"
+            budget_failure = self.lease_directive_budget_failure(issuance.binding)
+            if budget_failure is not None: return budget_failure
+            if approval is not None:
+                replay = self.approval_replay_reason(approval.approval_id, approval.nonce)
+                if replay: return replay
+                if approval.ceremony_evidence_id is not None:
+                    ceremony_replay = self.ceremony_replay_reason(approval.ceremony_evidence_id)
+                    if ceremony_replay: return ceremony_replay
+            self._require_audit_signing_available()
+            if approval is not None:
+                # Preview records ceremony use in the approval_verified
+                # payload itself (ceremony_replay_reason scans it);
+                # there is no separate evidence-id set to update.
+                self._approval_ids.add(approval.approval_id); self._approval_nonces.add(approval.nonce)
+                self.append("approval_verified", approval.audit_payload, timestamp_ns)
+            self._leases[lease] = _LeaseEntry(
+                lease_digest=issuance.lease_digest,
+                intent_hash=intent_hash,
+                binding=issuance.binding,
+                expires_at_ns=issuance.expires_at_ns,
+                max_commands=issuance.max_commands,
+                sequence_floor=issuance.sequence_floor,
+                safe_fallback=issuance.safe_fallback,
+            )
+            self.append("lease_issued", {"intent_hash": intent_hash, "reason": decision_reason, **issuance.audit_payload()}, timestamp_ns)
+            return None
+
+    def consume_lease_command(self, lease: str, lease_digest: str, intent_hash: str, sequence: int, timestamp_ns: int) -> bool:
+        # The store layer of lease verification, serialized under the
+        # same lock as consume_permit: the directive status, the
+        # stored expiry (second layer behind the kernel's signed
+        # expiry), the signed sequence floor and monotonicity, and
+        # the command budget are checked and debited in one
+        # transition, so two concurrent commands can never both
+        # observe the same remaining budget or the same last
+        # sequence. The kernel has already authenticated the token,
+        # its signed expiry, the presenter, and the exact command
+        # binding before this layer is consulted — but this surface
+        # is itself a governed capability, reachable without the
+        # kernel funnel, so the floor is enforced here too: a first
+        # consume below the floor must not record consumption
+        # evidence outside the lease's signed sequence bounds
+        # (Codex P2 on PR #383).
+        with self._audit_lock:
+            entry = self._leases.get(lease)
+            payload: dict[str, Any] = {"lease_digest": lease_digest, "intent_hash": intent_hash, "sequence": sequence}
+            reason: str | None = None
+            if entry is None:
+                reason = "lease_not_issued"
+            else:
+                payload.update(entry.binding.audit_payload())
+                if entry.lease_digest != lease_digest or entry.intent_hash != intent_hash:
+                    reason = "lease_binding_mismatch"
+                else:
+                    status = self.directive_status(entry.binding.directive_id, entry.binding.version, entry.binding.directive_hash)
+                    if status == "active" and entry.binding.parent_directive_hash is not None:
+                        status = self.directive_hash_status(entry.binding.parent_directive_hash)
+                    if status == "active" and not (entry.binding.issued_at_ns <= timestamp_ns < entry.binding.expires_at_ns):
+                        status = "directive_inactive"
+                    payload["directive_status"] = status
+                    if status != "active":
+                        reason = status
+                    elif (budget_failure := self.lease_directive_budget_failure(entry.binding)) is not None:
+                        # Preview #237 integration, re-checked inside
+                        # this atomic transition: a budget policy that
+                        # appears in the lineage after issuance (only
+                        # an out-of-band writer can do that -- governed
+                        # directives are immutable) stops further
+                        # actuation instead of letting it escape the
+                        # ceiling. No debit is taken.
+                        reason = budget_failure
+                        payload["lease_status"] = reason
+                    elif timestamp_ns >= entry.expires_at_ns:
+                        reason = "lease_expired"
+                        payload["lease_status"] = reason
+                    elif sequence < entry.sequence_floor:
+                        reason = "lease_sequence_below_floor"
+                        payload["lease_status"] = reason
+                    elif entry.last_sequence is not None and sequence <= entry.last_sequence:
+                        reason = "lease_replayed"
+                        payload["lease_status"] = reason
+                    elif entry.commands_used >= entry.max_commands:
+                        reason = "lease_budget_exhausted"
+                        payload["lease_status"] = reason
+            # Finding 7: signing availability before the first
+            # mutation on either path -- the debit on the valid path,
+            # the rejection record on the invalid one.
+            self._require_audit_signing_available()
+            if reason is None:
+                assert entry is not None
+                entry.commands_used += 1
+                entry.last_sequence = sequence
+                payload["commands_used"] = entry.commands_used
+                payload["commands_remaining"] = entry.max_commands - entry.commands_used
+                self.append("lease_command_consumed", payload, timestamp_ns)
+                return True
+            payload["reason"] = reason
+            self.append("lease_rejected", payload, timestamp_ns)
+            if reason in ("lease_expired", "lease_budget_exhausted") and entry is not None:
+                # Expiry and budget exhaustion terminate the lease
+                # into its safe fallback (spec §6): the termination
+                # is an actuation event, journaled here in the same
+                # transition that refused the command — not a silent
+                # lapse. Executing the fallback on a device is the
+                # device layer's duty (PR 2); this record is the
+                # governed evidence that termination was reached.
+                self.append(
+                    "lease_fallback",
+                    {"lease_digest": lease_digest, "intent_hash": intent_hash, "safe_fallback": entry.safe_fallback, "cause": reason},
+                    timestamp_ns,
+                )
+            return False
 
     def budget_spent(self, scope_key: str) -> int:
         with self._audit_lock:
@@ -1442,6 +1664,14 @@ _RECOVERY_TABLES = frozenset({"permits", "approvals", "directives", "permit_dire
 # captured before this port) or the full set with both budget
 # tables, and refuses a partial budget schema.
 _RECOVERY_BUDGET_TABLES = frozenset({"directive_budgets", "budget_spend"})
+# Actuation leases (port of canonical PR #383): the leases table is
+# canonical state, so a recovery pin must cover it -- a restore that
+# silently dropped it would restore spent command budget and replay
+# protection. It arrives by migration, so a pre-lease database
+# legitimately lacks it: the pin accepts the table sets with or
+# without it (digest unchanged from pins captured before this port
+# over databases that never gained the table).
+_RECOVERY_LEASE_TABLES = frozenset({"leases"})
 
 
 def _validate_recovery_checkpoint(value: str) -> None:
@@ -1463,7 +1693,9 @@ def _recovery_checkpoint(connection: sqlite3.Connection) -> str:
     ).fetchall()
     tables = {name for kind, name, _, _ in objects if kind == "table" and not name.startswith("sqlite_")}
     canonical_tables = tables - {"audit_verification_checkpoint"}
-    if (canonical_tables not in (_RECOVERY_TABLES, _RECOVERY_TABLES | _RECOVERY_BUDGET_TABLES)
+    if (canonical_tables not in (_RECOVERY_TABLES, _RECOVERY_TABLES | _RECOVERY_BUDGET_TABLES,
+                                 _RECOVERY_TABLES | _RECOVERY_LEASE_TABLES,
+                                 _RECOVERY_TABLES | _RECOVERY_BUDGET_TABLES | _RECOVERY_LEASE_TABLES)
             or any(kind == "view" or (sql and "CREATE VIRTUAL TABLE" in sql.upper())
                    for kind, _, _, sql in objects)):
         raise StateRecoveryError("unsupported or incomplete recovery schema")
@@ -1628,6 +1860,15 @@ class SQLiteKernelState:
         self._permit_directives_has_budget = False
         self._directives_has_parent = False
         self._has_budget_tables = False
+        # Actuation lease surface (port of canonical PR #383): set
+        # from the actual schema after _initialize, like the budget
+        # surfaces above. A legacy database opened without migration
+        # has no leases table; no lease can exist in such a database
+        # -- issuance requires a mutating open, which creates the
+        # table -- so the consume path treats every presented lease
+        # there as not issued, exactly as before leases existed, and
+        # issuance fails loudly.
+        self._has_lease_table = False
         # Runtime verification cache (see GovernanceKernel.verify_audit):
         # the fingerprint a full verification last covered, or None.
         # (record count, head hash, total_changes, data_version).
@@ -1678,6 +1919,7 @@ class SQLiteKernelState:
         self._directives_has_parent = "parent_directive_hash" in directive_columns
         table_names = {row[0] for row in self._connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
         self._has_budget_tables = "directive_budgets" in table_names and "budget_spend" in table_names
+        self._has_lease_table = "leases" in table_names
 
     @classmethod
     def recover(cls, path: str | PathLike[str], *, expected_checkpoint: str) -> "SQLiteKernelState":
@@ -1752,6 +1994,7 @@ class SQLiteKernelState:
             CREATE TABLE IF NOT EXISTS permit_directives (permit TEXT PRIMARY KEY REFERENCES permits(permit) ON DELETE CASCADE, directive_id TEXT NOT NULL, directive_version INTEGER NOT NULL, directive_hash TEXT NOT NULL, directive_issued_at_ns INTEGER NOT NULL, directive_expires_at_ns INTEGER NOT NULL, parent_directive_hash TEXT);
             CREATE TABLE IF NOT EXISTS directive_budgets (directive_id TEXT NOT NULL, version INTEGER NOT NULL, ceiling INTEGER NOT NULL, scope_json TEXT NOT NULL, session_reset INTEGER NOT NULL, PRIMARY KEY (directive_id, version));
             CREATE TABLE IF NOT EXISTS budget_spend (scope_key TEXT PRIMARY KEY, spent INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS leases (lease TEXT PRIMARY KEY, lease_digest TEXT NOT NULL, intent_hash TEXT NOT NULL, directive_id TEXT NOT NULL, directive_version INTEGER NOT NULL, directive_hash TEXT NOT NULL, directive_issued_at_ns INTEGER NOT NULL, directive_expires_at_ns INTEGER NOT NULL, parent_directive_hash TEXT, expires_at_ns INTEGER NOT NULL, max_commands INTEGER NOT NULL, commands_used INTEGER NOT NULL DEFAULT 0, sequence_floor INTEGER NOT NULL, last_sequence INTEGER, safe_fallback TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS audit (sequence INTEGER PRIMARY KEY, event TEXT NOT NULL, payload_json TEXT NOT NULL, previous_hash TEXT NOT NULL, timestamp_ns INTEGER NOT NULL, hash TEXT NOT NULL, signature TEXT);
             CREATE TABLE IF NOT EXISTS audit_verification_checkpoint (id INTEGER PRIMARY KEY CHECK (id = 1), checkpoint_json TEXT NOT NULL);
         """
@@ -2445,6 +2688,159 @@ class SQLiteKernelState:
                     entry["budget_spent"] = total
             self._append("permit_consumed" if valid else "permit_rejected", payload, timestamp_ns)
         return valid
+
+
+    def lease_directive_budget_failure(self, binding: DirectivePermitBinding) -> str | None:
+        """The SQLite mirror of the in-memory budget-lineage refusal.
+
+        See ``InMemoryKernelState.lease_directive_budget_failure``:
+        a stored aggregate budget on the binding's directive or any
+        ancestor refuses lease issuance/consumption, and a lineage
+        that cannot be walked to its root fails closed. A schema
+        without the budget tables can hold no budgeted directive
+        (activation under a budget requires a mutating open, which
+        migrates), so it answers None exactly as before budgets.
+        """
+
+        if not self._has_budget_tables:
+            return None
+        if self._connection.execute(
+            "SELECT 1 FROM directive_budgets WHERE directive_id = ? AND version = ?",
+            (binding.directive_id, binding.version),
+        ).fetchone():
+            return "lease_directive_budget_unsupported"
+        seen = {binding.directive_hash}
+        parent_hash = binding.parent_directive_hash
+        while parent_hash is not None:
+            if parent_hash in seen:
+                return "budget_lineage_unresolvable"
+            seen.add(parent_hash)
+            identity = self._directive_identity_for_hash(parent_hash)
+            if identity is None:
+                return "budget_lineage_unresolvable"
+            if self._connection.execute(
+                "SELECT 1 FROM directive_budgets WHERE directive_id = ? AND version = ?",
+                identity,
+            ).fetchone():
+                return "lease_directive_budget_unsupported"
+            if not self._directives_has_parent:
+                return "budget_lineage_unresolvable"
+            parent_hash = self._directive_parent_hash(identity[0], identity[1])
+        return None
+
+    def issue_lease(self, lease: str, intent_hash: str, issuance: LeaseIssuance, timestamp_ns: int, approval: ApprovalUse | None = None, decision_reason: str = "policy_satisfied") -> str | None:
+        if not self._has_lease_table:
+            # Fail loudly rather than record a lease this schema
+            # cannot store (the budgeted-binding posture). Mutating
+            # opens always create the table, so this is reachable
+            # only on a read-only open misused for issuance.
+            raise RuntimeError("leases table is missing; open with schema migration to issue leases")
+        binding = issuance.binding
+        with self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
+            # Preview ordering follows issue_permit: a replayed token
+            # and the budget-lineage refusal are decided before any
+            # approval is consumed, so a refused issuance leaves the
+            # approval unspent and state unchanged.
+            if self._connection.execute("SELECT 1 FROM leases WHERE lease = ?", (lease,)).fetchone():
+                return "lease_token_replayed"
+            budget_failure = self.lease_directive_budget_failure(binding)
+            if budget_failure is not None:
+                return budget_failure
+            if approval is not None:
+                replay = self._approval_replay_reason(approval.approval_id, approval.nonce)
+                if replay: return replay
+                if approval.ceremony_evidence_id is not None:
+                    ceremony_replay = self.ceremony_replay_reason(approval.ceremony_evidence_id)
+                    if ceremony_replay: return ceremony_replay
+                self._connection.execute("INSERT INTO approvals (approval_id, nonce) VALUES (?, ?)", (approval.approval_id, approval.nonce))
+            self._connection.execute(
+                "INSERT INTO leases (lease, lease_digest, intent_hash, directive_id, directive_version, directive_hash, directive_issued_at_ns, directive_expires_at_ns, parent_directive_hash, expires_at_ns, max_commands, commands_used, sequence_floor, last_sequence, safe_fallback) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULL, ?)",
+                (lease, issuance.lease_digest, intent_hash, binding.directive_id, binding.version, binding.directive_hash, binding.issued_at_ns, binding.expires_at_ns, binding.parent_directive_hash, issuance.expires_at_ns, issuance.max_commands, issuance.sequence_floor, issuance.safe_fallback),
+            )
+            events = []
+            if approval is not None:
+                events.append(("approval_verified", approval.audit_payload))
+            events.append(("lease_issued", {"intent_hash": intent_hash, "reason": decision_reason, **issuance.audit_payload()}))
+            self._append_many(events, timestamp_ns)
+        return None
+
+    def consume_lease_command(self, lease: str, lease_digest: str, intent_hash: str, sequence: int, timestamp_ns: int) -> bool:
+        # Mirrors the in-memory backend inside one BEGIN IMMEDIATE
+        # transaction: directive status, stored expiry, the signed
+        # sequence floor and monotonicity, and the command-budget
+        # check-and-debit are atomic against the row the debit lands
+        # on. The floor is enforced at this surface for the same
+        # reason as in the in-memory backend (Codex P2 on PR #383).
+        with self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
+            row = None
+            if self._has_lease_table:
+                row = self._connection.execute("SELECT lease_digest, intent_hash, directive_id, directive_version, directive_hash, directive_issued_at_ns, directive_expires_at_ns, parent_directive_hash, expires_at_ns, max_commands, commands_used, sequence_floor, last_sequence, safe_fallback FROM leases WHERE lease = ?", (lease,)).fetchone()
+            payload: dict[str, Any] = {"lease_digest": lease_digest, "intent_hash": intent_hash, "sequence": sequence}
+            reason: str | None = None
+            safe_fallback: str | None = None
+            commands_used = 0
+            max_commands = 0
+            if row is None:
+                reason = "lease_not_issued"
+            else:
+                (row_digest, row_intent_hash, d_id, d_version, d_hash, d_issued, d_expires, d_parent, row_expiry, max_commands, commands_used, sequence_floor, last_sequence, safe_fallback) = row
+                binding = DirectivePermitBinding(d_id, d_version, d_hash, d_issued, d_expires, d_parent)
+                payload.update(binding.audit_payload())
+                if row_digest != lease_digest or row_intent_hash != intent_hash:
+                    reason = "lease_binding_mismatch"
+                else:
+                    directive = self._connection.execute("SELECT directive_hash, revoked FROM directives WHERE directive_id = ? AND version = ?", (d_id, d_version)).fetchone()
+                    if directive is None: status = "directive_not_authorized"
+                    elif directive[0] != d_hash: status = "directive_version_mismatch"
+                    elif directive[1] != 0: status = "directive_revoked"
+                    elif d_parent is not None: status = self.directive_hash_status(d_parent)
+                    else: status = "active"
+                    if status == "active" and not (d_issued <= timestamp_ns < d_expires): status = "directive_inactive"
+                    payload["directive_status"] = status
+                    if status != "active":
+                        reason = status
+                    elif (budget_failure := self.lease_directive_budget_failure(binding)) is not None:
+                        # Preview #237 integration, re-checked inside
+                        # this BEGIN IMMEDIATE transition: see the
+                        # in-memory backend. No debit is taken.
+                        reason = budget_failure
+                        payload["lease_status"] = reason
+                    elif timestamp_ns >= row_expiry:
+                        reason = "lease_expired"
+                        payload["lease_status"] = reason
+                    elif sequence < sequence_floor:
+                        reason = "lease_sequence_below_floor"
+                        payload["lease_status"] = reason
+                    elif last_sequence is not None and sequence <= last_sequence:
+                        reason = "lease_replayed"
+                        payload["lease_status"] = reason
+                    elif commands_used >= max_commands:
+                        reason = "lease_budget_exhausted"
+                        payload["lease_status"] = reason
+            if reason is None:
+                cursor = self._connection.execute("UPDATE leases SET commands_used = commands_used + 1, last_sequence = ? WHERE lease = ?", (sequence, lease))
+                if cursor.rowcount != 1:
+                    reason = "lease_not_issued"
+                    payload["reason"] = reason
+                    self._append("lease_rejected", payload, timestamp_ns)
+                    return False
+                payload["commands_used"] = commands_used + 1
+                payload["commands_remaining"] = max_commands - (commands_used + 1)
+                self._append("lease_command_consumed", payload, timestamp_ns)
+                return True
+            payload["reason"] = reason
+            events = [("lease_rejected", payload)]
+            if reason in ("lease_expired", "lease_budget_exhausted") and safe_fallback is not None:
+                # Spec §6 termination journaling, mirroring the
+                # in-memory backend, in the same transaction.
+                events.append((
+                    "lease_fallback",
+                    {"lease_digest": lease_digest, "intent_hash": intent_hash, "safe_fallback": safe_fallback, "cause": reason},
+                ))
+            self._append_many(events, timestamp_ns)
+            return False
 
     def budget_spent(self, scope_key: str) -> int:
         if not self._has_budget_tables:

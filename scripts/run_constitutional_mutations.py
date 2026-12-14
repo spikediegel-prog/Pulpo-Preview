@@ -263,6 +263,66 @@ MUTATIONS: tuple[Mutation, ...] = (
         ),
     ),
     Mutation(
+        # Actuation lease port (canonical PR #383): the lease consume
+        # path enforces the signed expiry at the kernel layer before
+        # the store is consulted, exactly as the permit path does --
+        # an expired lease fails closed into its journaled safe
+        # fallback. Weakening that check must be detected by the
+        # lease acceptance tests (the layer pin in test 4 makes the
+        # kernel-layer refusal distinguishable from the store's).
+        "lease_expiry_check_removed",
+        "pulpo/kernel.py",
+        'if now_ns >= expires_at_ns:\n            self._append_lease_rejection(lease_digest, lease.intent_hash, command.sequence, "lease_expired")',
+        'if False and now_ns >= expires_at_ns:\n            self._append_lease_rejection(lease_digest, lease.intent_hash, command.sequence, "lease_expired")',
+        ("tests.test_canonical_lease.LeaseAcceptanceTests.test_4_expired_lease_fails_and_journals_the_fallback",),
+    ),
+    Mutation(
+        # Codex P1 fix on canonical PR #383: lease issuance through
+        # the approval path must verify the envelope against the
+        # lease approval hash (every authority-bearing claim), not
+        # the bare intent hash. Reverting to the intent hash must be
+        # detected by the approval-binding tests.
+        "lease_approval_claims_binding_removed",
+        "pulpo/kernel.py",
+        "            approval_digest=approval_digest,",
+        "            approval_digest=digest,",
+        (
+            "tests.test_canonical_lease.LeaseApprovalBindingTests.test_each_altered_claim_under_a_genuine_approval_is_refused",
+            "tests.test_canonical_lease.LeaseIssuanceTests.test_approval_action_mints_only_through_the_approval_path",
+        ),
+    ),
+    Mutation(
+        # Codex P2 fix on canonical PR #383: the in-memory store's
+        # own consume transition enforces the signed sequence floor,
+        # so a direct store call cannot record consumption below it.
+        "lease_store_floor_check_removed_inmemory",
+        "pulpo/state.py",
+        "elif sequence < entry.sequence_floor:",
+        "elif False and sequence < entry.sequence_floor:",
+        ("tests.test_canonical_lease.LeaseStoreFloorTests.test_inmemory_store_rejects_first_consume_below_floor",),
+    ),
+    Mutation(
+        # Codex P2 fix on canonical PR #383: the same floor
+        # enforcement on the SQLite backend's consume transition.
+        "lease_store_floor_check_removed_sqlite",
+        "pulpo/state.py",
+        "elif sequence < sequence_floor:",
+        "elif False and sequence < sequence_floor:",
+        ("tests.test_canonical_lease.LeaseStoreFloorTests.test_sqlite_store_rejects_first_consume_below_floor",),
+    ),
+    Mutation(
+        # Preview integration (#237): the store consume transition
+        # re-checks the stored budget lineage, so a budget policy
+        # appearing after issuance stops actuation instead of letting
+        # it escape the directive ceiling. Removing the in-memory
+        # re-check must be detected by the budget-interaction tests.
+        "lease_budget_lineage_recheck_removed_inmemory",
+        "pulpo/state.py",
+        "elif (budget_failure := self.lease_directive_budget_failure(entry.binding)) is not None:",
+        "elif False and (budget_failure := self.lease_directive_budget_failure(entry.binding)) is not None:",
+        ("tests.test_canonical_lease.LeaseBudgetInteractionTests.test_budget_recorded_after_issuance_stops_consumption_inmemory",),
+    ),
+    Mutation(
         # Phase 3, Item 4B: the consume-side presenter gate is what
         # makes a bound permit unspendable by a token thief. Removing
         # it must be detected by the presenter-binding tests.
