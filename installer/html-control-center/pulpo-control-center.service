@@ -1,0 +1,11 @@
+[Unit]
+Description=Pulpo Control Center agent (HTML frontend, loopback)
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/lib/pulpo-control-center-html/agent.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

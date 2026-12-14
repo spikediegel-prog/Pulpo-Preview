@@ -94,11 +94,10 @@
 #
 # Usage:
 #   installer/build-iso.sh [--base-iso PATH] [--work-dir PATH]
-#                          [--out PATH] [--cc-deb PATH] [--dev]
+#                          [--out PATH] [--dev]
 #     --base-iso   Ubuntu 24.04 desktop ISO (default: $WORK/ubuntu-*.iso)
 #     --work-dir   scratch dir, needs ~20G free (default: ~/pulpo-workspace/iso-build)
 #     --out        output ISO path (default: $WORK/pulpo-preview-0.1.0-live-amd64.iso)
-#     --cc-deb     Control Center .deb (default: the preview.58 release .deb from merged CC main dd7e502)
 #     --dev        dev/test variant (opt-in, default OFF): volume label
 #                  PULPO-PREVIEW-DEV, output
 #                  pulpo-preview-0.1.0-live-amd64-dev.iso, plus the dev
@@ -111,15 +110,11 @@
 #                  byte-for-byte today's clean path.
 #
 # Inputs (all from the repo / already-built artefacts — nothing invented):
-#   - Control Center .deb: the preview.58 RELEASE .deb, built from
-#     merged Control Center main dd7e502 and
-#     signed + verified on the VM; not yet installed. It vendors PySide6
-#     6.9.3 (the newest PySide6 that still starts on x86-64-v1) and
-#     a launcher that probes Qt in a child and falls back to
-#     Tkinter if Qt cannot start. SHA-256
-#     b29a13beb8b1f62a46df27691d4e08da26a54a8dd7b40d1eece568c8fafae5f2.
-#     The pre-merge branch .deb must NOT be used; the default
-#     below points at the release .deb.
+#   - Control Center: the HTML Control Center in
+#     installer/html-control-center/ (stdlib agent + static page,
+#     loopback-only, per-user token). The old Qt Control Center
+#     .deb is NOT shipped (removed 2026-12-13). A tray icon
+#     (Ayatana AppIndicator) opens it in the browser.
 #   - pulpo package: installed from this worktree with
 #     pip install --target=<rootfs>/usr/local/lib/python3.12/dist-packages
 #     --no-deps --no-build-isolation .  plus the entry-point scripts
@@ -147,17 +142,6 @@ WORK="${WORK:-$HOME/pulpo-workspace/iso-build}"
 TOOLS="${TOOLS:-$HOME/pulpo-workspace/iso-tools}"
 BASE_ISO=""
 OUT=""
-CC_DEB="${CC_DEB:-$HOME/pulpo-workspace/Pulpo-Control-Center-Preview58-release/dist/pulpo-control-center_0.1.0~ubuntu.preview.58+e3.dd7e502_amd64.deb}"
-# Release bundle for the install-cc-deb step: the signed
-# statement, its detached signature, and the publisher
-# public key for the release above, plus the Control
-# Center's own verify scripts. Defaults point at the
-# preview.58 release on this machine; update them together
-# with CC_DEB when the release changes.
-CC_RELEASE_JSON="${CC_RELEASE_JSON:-$HOME/pulpo-workspace/pulpo-control-center-preview58-release.json}"
-CC_RELEASE_SIG="${CC_RELEASE_SIG:-$HOME/pulpo-workspace/pulpo-control-center-preview58-release.json.asc}"
-CC_PUBLISHER_KEY="${CC_PUBLISHER_KEY:-$HOME/pulpo-workspace/publisher.gpg}"
-CC_VERIFY_SCRIPTS="${CC_VERIFY_SCRIPTS:-$HOME/pulpo-workspace/Pulpo-Control-Center-Standalone/scripts}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 while [ $# -gt 0 ]; do
@@ -165,7 +149,6 @@ while [ $# -gt 0 ]; do
     --base-iso) BASE_ISO="$2"; shift 2;;
     --work-dir) WORK="$2"; shift 2;;
     --out) OUT="$2"; shift 2;;
-    --cc-deb) CC_DEB="$2"; shift 2;;
     --dev) DEV=1; shift;;
     *) echo "unknown option: $1" >&2; exit 2;;
   esac
@@ -293,9 +276,12 @@ need sha256sum
 need md5sum
 need fusermount3
 
-for f in "$BASE_ISO" "$CC_DEB" "$CC_RELEASE_JSON" "$CC_RELEASE_SIG" \
-         "$CC_PUBLISHER_KEY" "$CC_VERIFY_SCRIPTS/ubuntu_release.py" \
-         "$CC_VERIFY_SCRIPTS/check_ubuntu_deb.py" \
+for f in "$BASE_ISO" \
+         "$REPO_ROOT/installer/html-control-center/agent.py" \
+         "$REPO_ROOT/installer/html-control-center/static/index.html" \
+         "$REPO_ROOT/installer/html-control-center/pulpo-control-center" \
+         "$REPO_ROOT/installer/html-control-center/pulpo-control-center-tray.py" \
+         "$REPO_ROOT/installer/html-control-center/pulpo-control-center.service" \
          "$REPO_ROOT/installer/grub.cfg" \
          "$REPO_ROOT/installer/assets/pulpo-uefi-boot-splash.bmp"; do
   [ -f "$f" ] || { echo "missing input: $f" >&2; exit 1; }
@@ -659,24 +645,40 @@ echo "pristine merged du: $OLD_DU (filesystem.size file: $OLD_FS_SIZE)"
 # 4. Customise the rootfs (files only — no chroot, no apt, no dpkg).
 echo "== [4/8] customising live rootfs =="
 
-# 4a. Control Center .deb (no maintainer scripts; dpkg-deb -x is exact).
-echo "  [4a] Control Center .deb"
-dpkg-deb -x "$CC_DEB" "$ROOTFS"
-[ -x "$ROOTFS/usr/bin/pulpo-control-center" ] || { echo "CC launcher missing after unpack" >&2; exit 1; }
-
-# Collect the CC dependencies the base image lacks; step 4e adds
-# them from their .debs (python3-tk and libxcb-cursor0 on 24.04.5.1).
-echo "  [4a] checking CC dependencies against the base manifest"
-DEPS=$(dpkg-deb -f "$CC_DEB" Depends | tr ',' '\n' | sed 's/([^)]*)//g; s/^ *//; s/ *$//' | grep -v '^$')
-MISSING=""
-for dep in $DEPS; do
-  grep -q "^${dep}:\?\(amd64\)\?$(printf '\t')" "$ISO_ROOT/casper/filesystem.manifest" \
-    || MISSING="$MISSING $dep"
-done
-if [ -n "$MISSING" ]; then
-  echo "  [4a] base image lacks CC dependencies (added in 4e):$MISSING"
+# 4a. HTML Control Center (agent + static page + launcher + tray +
+#     user service). The old Qt Control Center .deb is not shipped.
+echo "  [4a] HTML Control Center"
+mkdir -p "$ROOTFS/usr/lib/pulpo-control-center-html/static" \
+         "$ROOTFS/usr/bin" "$ROOTFS/usr/lib/systemd/user" \
+         "$ROOTFS/etc/systemd/user/default.target.wants" \
+         "$ROOTFS/usr/share/applications"
+cp "$REPO_ROOT/installer/html-control-center/agent.py" \
+   "$ROOTFS/usr/lib/pulpo-control-center-html/agent.py"
+cp "$REPO_ROOT/installer/html-control-center/static/index.html" \
+   "$ROOTFS/usr/lib/pulpo-control-center-html/static/index.html"
+cp "$REPO_ROOT/installer/html-control-center/pulpo-control-center" \
+   "$ROOTFS/usr/bin/pulpo-control-center"
+cp "$REPO_ROOT/installer/html-control-center/pulpo-control-center-tray.py" \
+   "$ROOTFS/usr/bin/pulpo-control-center-tray"
+cp "$REPO_ROOT/installer/html-control-center/pulpo-control-center.service" \
+   "$ROOTFS/usr/lib/systemd/user/pulpo-control-center.service"
+ln -sf /usr/lib/systemd/user/pulpo-control-center.service \
+   "$ROOTFS/etc/systemd/user/default.target.wants/pulpo-control-center.service"
+cp "$REPO_ROOT/installer/html-control-center/pulpo-control-center.desktop" \
+   "$ROOTFS/usr/share/applications/pulpo-control-center.desktop"
+chmod 0755 "$ROOTFS/usr/bin/pulpo-control-center" \
+           "$ROOTFS/usr/bin/pulpo-control-center-tray"
+[ -x "$ROOTFS/usr/bin/pulpo-control-center" ] || { echo "CC launcher missing" >&2; exit 1; }
+[ ! -e "$ROOTFS/usr/share/pulpo-installer/control-center" ] \
+  || { echo "old Qt CC bundle present" >&2; exit 1; }
+# Tray dependency the base image lacks: the Ayatana AppIndicator
+# GI typelib (Ubuntu GNOME ships the shell extension + library).
+MISSING="gir1.2-ayatanaappindicator3-0.1"
+if grep -q "^gir1.2-ayatanaappindicator3-0.1:\?\(amd64\)\?$(printf '\t')" "$ISO_ROOT/casper/filesystem.manifest"; then
+  MISSING=""
+  echo "  [4a] tray typelib present in base image"
 else
-  echo "  [4a] all CC dependencies present in the base image"
+  echo "  [4a] tray typelib added in 4e"
 fi
 
 # 4b. pulpo package from this worktree (pip --target) + entry points.
@@ -705,25 +707,18 @@ done
 # 4d. Autostart Control Center on live login; desktop README in skel.
 echo "  [4d] autostart + desktop README"
 mkdir -p "$ROOTFS/etc/xdg/autostart" "$ROOTFS/etc/skel/Desktop"
-cat > "$ROOTFS/etc/xdg/autostart/pulpo-control-center.desktop" <<'EOF'
-[Desktop Entry]
-Type=Application
-Name=Pulpo Control Center
-Exec=/usr/bin/pulpo-control-center
-Comment=Pulpo Preview governance control center (live session)
-X-GNOME-Autostart-enabled=true
-EOF
+cp "$REPO_ROOT/installer/html-control-center/pulpo-control-center-tray.desktop" \
+   "$ROOTFS/etc/xdg/autostart/pulpo-control-center-tray.desktop"
 cat > "$ROOTFS/etc/skel/Desktop/PULPO-PREVIEW-README.txt" <<'EOF'
 Pulpo Preview 0.1.0 — live session
 ===================================
 This is a LIVE session: nothing is installed to disk, and nothing
 here writes to your hard drive unless you choose to.
 
-- Pulpo Control Center should have opened automatically. If not,
-  launch it from the applications menu.
-- Guided Setup is the button on the Control Center System page
-  (Setup tab). It writes the customer config
-  (pulpo.control-center-customer-config.v1).
+- Pulpo Control Center lives in the tray (top bar icon) and the
+  applications menu; it opens in your browser.
+- The Control Center agent runs locally (loopback only) as a
+  user service; consequential actions go through the gate.
 - Disk installer: the "Install Pulpo Preview" icon on the desktop
   installs to disk (erase-disk install, UEFI). It carries the
   Guided Setup config you made here through to the installed
@@ -739,14 +734,14 @@ here writes to your hard drive unless you choose to.
 YOUR HARDWARE. YOUR DATA. YOUR RULES.
 EOF
 
-# 4e. CC dependencies missing from the base image, added from
+# 4e. Tray typelib missing from the base image, added from
 #     their .debs (dpkg-deb -x; no maintainer scripts run, no apt
 #     inside the image). The closure of each missing package is
 #     computed so a missing dep's own missing deps come along; any
 #     package already in the base image is skipped, never
 #     overwritten. Fetched with apt-get download if not already in
 #     $WORK/extra-debs or the apt cache.
-echo "  [4e] missing CC dependencies from .debs"
+echo "  [4e] missing tray dependency from .debs"
 # The .deb fetch helpers (EXTRA_DEBS, APT_GET, APT_CACHE) are
 # defined in step 3, which also populates the package lists.
 if [ -n "$MISSING" ]; then
@@ -786,10 +781,8 @@ if [ -n "$MISSING" ]; then
       [ -e "$ROOTFS/$f" ] || [ -L "$ROOTFS/$f" ] || { echo "missing after unpack: $f ($deb)" >&2; exit 1; }
     done < "$WORK/.deb-files.txt"
   done
-  # The tkinter extension must be importable: the live session's
-  # Control Center falls back to Tkinter if Qt is unavailable.
-  [ -f "$ROOTFS/usr/lib/python3.12/lib-dynload/_tkinter.cpython-312-x86_64-linux-gnu.so" ] \
-    || { echo "python3-tk did not land _tkinter in the rootfs" >&2; exit 1; }
+  [ -f "$ROOTFS/usr/lib/x86_64-linux-gnu/girepository-1.0/AyatanaAppIndicator3-0.1.typelib" ] \
+    || { echo "tray typelib did not land in the rootfs" >&2; exit 1; }
   echo "  [4e] missing dependencies added"
 else
   echo "  [4e] nothing missing"
@@ -860,47 +853,12 @@ chmod +x "$ROOTFS/usr/share/pulpo-installer/calamares/pulpo-config-install.sh"
 # casper package before initramfs, gate the built initrd, and
 # write the GRUB prefix redirect stub after the bootloader).
 # Each is run by its own shellprocess instance in settings.conf.
-for s in remove-live-packages verify-initramfs grub-prefix-stub install-cc-deb; do
+for s in remove-live-packages verify-initramfs grub-prefix-stub; do
   cp "$REPO_ROOT/installer/calamares/$s.sh" \
      "$ROOTFS/usr/share/pulpo-installer/calamares/$s.sh"
   chmod +x "$ROOTFS/usr/share/pulpo-installer/calamares/$s.sh"
 done
 # Desktop launcher (live session): "Install Pulpo Preview".
-# Release bundle for the install-cc-deb step: the signed
-# Control Center .deb, its dependency .debs (the ones step
-# 4e unpacked with dpkg-deb -x, so they exist in the target
-# as files but are not registered in dpkg status), the
-# signed release statement, its detached signature, the
-# publisher public key, and the Control Center's own verify
-# scripts. The installer step verifies the release and
-# installs the whole bundle into the target, so the
-# installed system carries a verifiable signed build
-# instead of loose files.
-mkdir -p "$ROOTFS/usr/share/pulpo-installer/control-center"
-cp "$CC_DEB" "$ROOTFS/usr/share/pulpo-installer/control-center/"
-for deb in ${UNPACKED:-}; do
-  cp "$deb" "$ROOTFS/usr/share/pulpo-installer/control-center/"
-done
-cp "$CC_RELEASE_JSON" "$ROOTFS/usr/share/pulpo-installer/control-center/release.json"
-cp "$CC_RELEASE_SIG" "$ROOTFS/usr/share/pulpo-installer/control-center/release.json.asc"
-cp "$CC_PUBLISHER_KEY" "$ROOTFS/usr/share/pulpo-installer/control-center/publisher.gpg"
-cp "$CC_VERIFY_SCRIPTS/ubuntu_release.py" "$CC_VERIFY_SCRIPTS/check_ubuntu_deb.py" \
-   "$ROOTFS/usr/share/pulpo-installer/control-center/"
-# The bundle must be world-readable: the install step verifies
-# the release as the live session's non-root user (run 15: the
-# statement file on the build machine is 0600 and a plain cp
-# carries the mode, so release.json was unreadable to ubuntu
-# and the verify failed with permission denied).
-chmod 0644 "$ROOTFS/usr/share/pulpo-installer/control-center/"*
-# Gate: the bundle must hold the Control Center .deb plus
-# exactly the dependency .debs step 4e unpacked -- a missing
-# dep .deb would make the target install fail on unmet
-# dependencies, and an extra one would install a package
-# the build never unpacked.
-BUNDLE_COUNT=$(ls "$ROOTFS/usr/share/pulpo-installer/control-center"/*.deb 2>/dev/null | wc -l)
-EXPECTED_COUNT=$((1 + $(echo ${UNPACKED:-} | wc -w)))
-[ "$BUNDLE_COUNT" -eq "$EXPECTED_COUNT" ] \
-  || { echo "control-center bundle holds $BUNDLE_COUNT .debs, expected $EXPECTED_COUNT" >&2; exit 1; }
 mkdir -p "$ROOTFS/usr/share/applications" "$ROOTFS/etc/skel/Desktop"
 cp "$REPO_ROOT/installer/calamares/install-pulpo.desktop" \
    "$ROOTFS/usr/share/applications/install-pulpo.desktop"
@@ -960,7 +918,6 @@ for f in etc/calamares/settings.conf \
          etc/calamares/modules/shellprocess_remove-live.conf \
          etc/calamares/modules/shellprocess_verify-initramfs.conf \
          etc/calamares/modules/shellprocess_grub-prefix-stub.conf \
-         etc/calamares/modules/shellprocess_install-cc-deb.conf \
          etc/calamares/branding/pulpo/branding.desc \
          etc/calamares/branding/pulpo/logo.png \
          etc/calamares/branding/pulpo/welcome.png \
@@ -969,13 +926,13 @@ for f in etc/calamares/settings.conf \
          usr/share/pulpo-installer/calamares/remove-live-packages.sh \
          usr/share/pulpo-installer/calamares/verify-initramfs.sh \
          usr/share/pulpo-installer/calamares/grub-prefix-stub.sh \
-         usr/share/pulpo-installer/calamares/install-cc-deb.sh \
-         "usr/share/pulpo-installer/control-center/$(basename "$CC_DEB")" \
-         usr/share/pulpo-installer/control-center/release.json \
-         usr/share/pulpo-installer/control-center/release.json.asc \
-         usr/share/pulpo-installer/control-center/publisher.gpg \
-         usr/share/pulpo-installer/control-center/ubuntu_release.py \
-         usr/share/pulpo-installer/control-center/check_ubuntu_deb.py \
+         usr/lib/pulpo-control-center-html/agent.py \
+         usr/lib/pulpo-control-center-html/static/index.html \
+         usr/bin/pulpo-control-center \
+         usr/bin/pulpo-control-center-tray \
+         usr/lib/systemd/user/pulpo-control-center.service \
+         usr/share/applications/pulpo-control-center.desktop \
+         etc/xdg/autostart/pulpo-control-center-tray.desktop \
          usr/share/applications/install-pulpo.desktop \
          usr/share/icons/hicolor/512x512/apps/pulpo.png \
          usr/share/pulpo-installer/pulpo-trust-launcher.sh \
@@ -993,8 +950,8 @@ grep -q "shellprocess@pulpo-config" "$ROOTFS/etc/calamares/settings.conf" \
   || { echo "settings.conf does not run the pulpo-config module" >&2; exit 1; }
 grep -q "shellprocess@remove-live" "$ROOTFS/etc/calamares/settings.conf" \
   || { echo "settings.conf does not run the remove-live module" >&2; exit 1; }
-grep -q "shellprocess@install-cc-deb" "$ROOTFS/etc/calamares/settings.conf" \
-  || { echo "settings.conf does not run the install-cc-deb module" >&2; exit 1; }
+grep -q "install-cc-deb" "$ROOTFS/etc/calamares/settings.conf" \
+  && { echo "settings.conf still runs the removed install-cc-deb module" >&2; exit 1; }
 grep -q "shellprocess@verify-initramfs" "$ROOTFS/etc/calamares/settings.conf" \
   || { echo "settings.conf does not run the verify-initramfs module" >&2; exit 1; }
 grep -q "shellprocess@grub-prefix-stub" "$ROOTFS/etc/calamares/settings.conf" \

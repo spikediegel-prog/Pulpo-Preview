@@ -51,13 +51,9 @@
 #     extracted into the TARGET at install time by
 #     dev-setup.sh; it must never be unpacked into the live
 #     session, not even on a dev build.
-#   - the Control Center release bundle survived into the image:
-#     release.json, publisher.gpg, ubuntu_release.py,
-#     check_ubuntu_deb.py, and at least one .deb under
-#     usr/share/pulpo-installer/control-center/. (The exact
-#     bundle-count gate lives in build-iso.sh step 4f; this is
-#     the survival check that the squashfs the ISO carries is
-#     the one the build gated.)
+#   - the HTML Control Center survived into the image: agent,
+#     static page, launcher, tray, user service, autostart; and
+#     the old Qt Control Center bundle is absent.
 #   - settings.conf exists and runs the pulpo-config step.
 #
 # Clean mode additionally asserts:
@@ -222,17 +218,19 @@ fi
 if grep -q "^etc/skel/.*/authorized_keys$" "$LISTING" 2>/dev/null; then
     fail "authorized_keys under /etc/skel (SSH key baked into the image)"
 fi
-# The Control Center release bundle must have survived into the
-# image (the exact count gate is build-iso.sh step 4f; this is
-# the survival check on the squashfs the ISO carries).
-for f in usr/share/pulpo-installer/control-center/release.json \
-         usr/share/pulpo-installer/control-center/publisher.gpg \
-         usr/share/pulpo-installer/control-center/ubuntu_release.py \
-         usr/share/pulpo-installer/control-center/check_ubuntu_deb.py; do
-    _has "$f" || fail "Control Center bundle file missing from the image: $f"
+# The HTML Control Center must have survived into the image;
+# the old Qt bundle must be absent.
+for f in usr/lib/pulpo-control-center-html/agent.py \
+         usr/lib/pulpo-control-center-html/static/index.html \
+         usr/bin/pulpo-control-center \
+         usr/bin/pulpo-control-center-tray \
+         usr/lib/systemd/user/pulpo-control-center.service \
+         usr/share/applications/pulpo-control-center.desktop \
+         etc/xdg/autostart/pulpo-control-center-tray.desktop; do
+    _has "$f" || fail "HTML Control Center file missing from the image: $f"
 done
-if ! grep -q "^usr/share/pulpo-installer/control-center/[^/]*\.deb$" "$LISTING" 2>/dev/null; then
-    fail "Control Center bundle holds no .deb in the image"
+if _has_prefix "usr/share/pulpo-installer/control-center/"; then
+    fail "old Qt Control Center bundle present in the image"
 fi
 # settings.conf must exist and run the config carry-through.
 if _has "etc/calamares/settings.conf"; then
