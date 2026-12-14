@@ -9,7 +9,7 @@ from scripts.security.check_dependency_exceptions import (
 
 ROOT = Path(__file__).resolve().parents[1]
 EXCEPTIONS = ROOT / "docs/security/dependency-exceptions.json"
-TODAY = datetime.date(2026, 11, 26)
+TODAY = datetime.date(2026, 12, 13)
 
 
 def finding(id, package="libssl3t64", version="3.5.9-1~deb13u1", scanner="grype"):
@@ -20,14 +20,14 @@ def finding(id, package="libssl3t64", version="3.5.9-1~deb13u1", scanner="grype"
 class DependencyExceptionTests(unittest.TestCase):
     def test_exception_record_is_bounded_and_exact(self):
         record = load_exceptions(EXCEPTIONS)
-        self.assertEqual("2026-12-25", record["expires"])
+        self.assertEqual("2027-01-13", record["expires"])
         entries = record["exceptions"]
-        self.assertEqual(24, len(entries))
-        self.assertEqual(24, len({e["id"] for e in entries}))
+        self.assertEqual(27, len(entries))
+        self.assertEqual(27, len({e["id"] for e in entries}))
         for entry in entries:
             self.assertEqual("grype", entry["scanner"])
             self.assertFalse(entry["fix_available"])
-            self.assertEqual("2026-12-25", entry["expires"])
+            self.assertEqual("2027-01-13", entry["expires"])
             self.assertTrue(entry["packages"])
             self.assertTrue(entry["exposure"])
             self.assertTrue(entry["evidence"])
@@ -58,14 +58,14 @@ class DependencyExceptionTests(unittest.TestCase):
         self.assertEqual(1, len(changed["unadmitted"]))
         self.assertIn("version mismatch", changed["unadmitted"][0]["reason"])
         # An expired entry admits nothing.
-        expired = evaluate([base], record, datetime.date(2026, 12, 26))
+        expired = evaluate([base], record, datetime.date(2027, 1, 14))
         self.assertEqual(1, len(expired["expired"]))
         self.assertEqual([], expired["admitted"])
 
     def test_unused_entry_warns_but_admits_nothing_new(self):
         record = load_exceptions(EXCEPTIONS)
         result = evaluate([], record, TODAY)
-        self.assertEqual(24, len(result["unused"]))
+        self.assertEqual(27, len(result["unused"]))
         self.assertEqual([], result["unadmitted"])
         self.assertEqual([], result["expired"])
 

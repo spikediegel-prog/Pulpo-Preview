@@ -1,5 +1,15 @@
 FROM python:3.11.18-slim-trixie@sha256:61e01f72680f86a5279ad510818ab7b2ee9f049822589d4e34e33e044360356c
 
+# glibc 2.41-12+deb13u6 (DSA-6693-1) fixes CVE-2026-136270; the pinned
+# base digest and the current python:3.11.18-slim-trixie tag both still
+# ship deb13u5, so upgrade the two glibc packages explicitly from
+# trixie-security. Exact version pins keep the change bounded.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+      libc6=2.41-12+deb13u6 \
+      libc-bin=2.41-12+deb13u6 \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
