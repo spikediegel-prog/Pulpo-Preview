@@ -38,6 +38,17 @@ FIXTURE_LEDGER = """# Pulpo Patch Ledger — living ledger
 |---|---|---|---|
 | 2026-09-16 | #228 | Proof: bind remote effect authority and rolling consequence custody v0 | Added by C3 (security proof) |
 | 2026-11-27 | #418 | Port signed policy envelope from Pulpo-Preview (door-two ◆2) | In baseline |
+
+### Verification pass (2026-12-07, ~14:44 MST) — no changes
+
+### Update pass (2026-12-14, ~19:29 MST) — #454 arrived, open total 101
+
+## Reconciliation — all 101 open PRs (2026-12-14)
+
+| Opened | PR | Title (verbatim) |
+|---|---|---|
+| 2026-08-27 | #31 | Record consolidated Pulpo lessons learned register |
+| 2026-12-14 | #454 | Adopt Class 1+1b sideband and audit acceleration from Preview (11 files) |
 """
 
 
@@ -59,10 +70,10 @@ class TestPatchStore(unittest.TestCase):
         self.assertEqual(counts["bucket_b"], {"total": 86, "merged": 40, "open": 46})
         self.assertEqual(counts["bucket_c"], {"entries": 11, "merged_side": 4, "open": 7})
         self.assertEqual(counts["grand_total"], 167)
-        self.assertEqual(counts["open_prs_total"], 100)
+        self.assertEqual(counts["open_prs_total"], 101)
         self.assertEqual(
             len(self.store["watchlist_a"]) + len(self.store["watchlist_b"])
-            + 1 + len(self.store["other_open"]), 100)
+            + 1 + len(self.store["other_open"]), 101)
         self.assertEqual(
             counts["bucket_a"]["total"] + counts["bucket_b"]["total"], 167)
 
@@ -101,8 +112,8 @@ class TestPatchStore(unittest.TestCase):
     def test_summary_text_states_snapshot(self):
         text = patches_mod.summary_text(self.store)
         self.assertIn("167 distinct items", text)
-        self.assertIn("100", text)
-        self.assertIn("Snapshot as of 2026-12-07", text)
+        self.assertIn("101", text)
+        self.assertIn("Snapshot as of 2026-12-14", text)
         self.assertIn("Not live GitHub data", text)
 
     def test_tampered_store_fails_verification(self):
@@ -122,7 +133,6 @@ class TestPatchStoreGenerator(unittest.TestCase):
         self.assertEqual(counts["bucket_a_open"], 17)
         self.assertEqual(counts["bucket_b_total"], 86)
         self.assertEqual(counts["grand_total"], 167)
-        self.assertEqual(counts["open_prs_total"], 100)
 
     def test_parse_table_rows(self):
         generator = load_generator()
@@ -133,6 +143,20 @@ class TestPatchStoreGenerator(unittest.TestCase):
         self.assertEqual(generator.pr_number("#418"), 418)
         with self.assertRaises(ValueError):
             generator.pr_number("418")
+
+    def test_parse_reconciliation(self):
+        generator = load_generator()
+        stated, rows = generator.parse_reconciliation(FIXTURE_LEDGER)
+        self.assertEqual(stated, 101)
+        self.assertEqual([row["pr"] for row in rows], [31, 454])
+
+    def test_parse_last_pass_takes_latest(self):
+        generator = load_generator()
+        date, note = generator.parse_last_pass(FIXTURE_LEDGER)
+        self.assertEqual(date, "2026-12-14")
+        self.assertEqual(
+            note,
+            "Update pass 2026-12-14, ~19:29 MST — #454 arrived, open total 101")
 
 
 if __name__ == "__main__":

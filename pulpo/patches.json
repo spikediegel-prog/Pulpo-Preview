@@ -3,8 +3,8 @@
   "baseline_main": "aaa1ee8b",
   "baseline_main_date": "2026-12-04",
   "ledger_started": "2026-12-06",
-  "last_verified": "2026-12-07",
-  "last_verified_note": "Verification pass 2026-12-07 ~14:44 MST; merge-box peek 2026-12-07 ~22:05 MST",
+  "last_verified": "2026-12-14",
+  "last_verified_note": "Update pass 2026-12-14, ~19:29 MST \u2014 #454 arrived, open total 101",
   "counts": {
     "bucket_a": {
       "total": 81,
@@ -22,7 +22,7 @@
       "open": 7
     },
     "grand_total": 167,
-    "open_prs_total": 100
+    "open_prs_total": 101
   },
   "blocked": {
     "blocker": "Commits must have verified signatures",
@@ -681,6 +681,11 @@
       "opened": "2026-10-23",
       "pr": 330,
       "title": "proof: add Phase 2 synthetic GPIO adapter contract"
+    },
+    {
+      "opened": "2026-12-14",
+      "pr": 454,
+      "title": "Adopt Class 1+1b sideband and audit acceleration from Preview (11 files)"
     }
   ]
 }
