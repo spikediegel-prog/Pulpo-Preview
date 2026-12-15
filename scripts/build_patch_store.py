@@ -31,8 +31,8 @@ EXPECTED = {
     "bucket_a_open": 17,
     "bucket_b_open": 46,
     "bucket_c_open": 7,
-    "other_open": 36,
-    "open_prs_total": 100,
+    "other_open": 37,
+    "open_prs_total": 101,
     "bucket_a_total": 81,
     "bucket_b_total": 86,
     "grand_total": 167,
@@ -89,9 +89,41 @@ def parse_counts_table(text: str) -> dict[str, int]:
             out["bucket_c_entries"] = int(numbers[0])
         elif "Grand total" in bucket:
             out["grand_total"] = int(numbers[0])
-        elif "Open PRs in canonical" in bucket:
-            out["open_prs_total"] = int(numbers[0])
     return out
+
+
+def parse_reconciliation(text: str) -> tuple[int, list[dict]]:
+    """Return (stated open-PR total, other-bucket rows).
+
+    The reconciliation heading carries the living open-PR total
+    (``## Reconciliation — all N open PRs (date)``). The Counts table is
+    the Dec 6 audit record and is not rewritten as the queue moves, so
+    the current total is read here, not there.
+    """
+    match = re.search(r"^## Reconciliation — all (\d+) open PRs", text, re.M)
+    if not match:
+        raise ValueError("reconciliation heading not found")
+    rows = [
+        {"opened": row[0], "pr": pr_number(row[1]), "title": row[2]}
+        for row in parse_table(text, "Reconciliation — all")
+    ]
+    return int(match.group(1)), rows
+
+
+def parse_last_pass(text: str) -> tuple[str, str]:
+    """Return (date, note) for the ledger's most recent pass section.
+
+    Pass sections are appended chronologically
+    (``### Verification pass (date, time) — summary`` or
+    ``### Update pass (date, time) — summary``), so the last match is
+    the latest verification of the ledger's state.
+    """
+    matches = list(re.finditer(
+        r"### (Verification|Update) pass \(([^)]*)\) — (.+)", text))
+    if not matches:
+        raise ValueError("no verification/update pass section found")
+    last = matches[-1]
+    return last.group(2)[:10], f"{last.group(1)} pass {last.group(2)} — {last.group(3)}"
 
 
 def parse_ledger(text: str) -> dict:
@@ -128,10 +160,7 @@ def parse_ledger(text: str) -> dict:
             cves_open.append(
                 {"cve": ids.split(" (")[0], "name": name, "where": where,
                  "note": note})
-    other_open = [
-        {"opened": row[0], "pr": pr_number(row[1]), "title": row[2]}
-        for row in parse_table(text, "Reconciliation — all 100 open PRs")
-    ]
+    stated_open_total, other_open = parse_reconciliation(text)
 
     blocked_match = re.search(r"BLOCKED replays \(#([\d, #]+)\)", text)
     if not blocked_match:
@@ -171,20 +200,17 @@ def parse_ledger(text: str) -> dict:
     baseline_match = re.search(
         r"\*\*Baseline main:\*\* `([0-9a-f]+)` \((\d{4}-\d{2}-\d{2})\)", text)
     started_match = re.search(r"\*\*Ledger started:\*\* (\d{4}-\d{2}-\d{2})", text)
-    verified_match = re.search(
-        r"### Verification pass \((\d{4}-\d{2}-\d{2})", text)
-    if not (baseline_match and started_match and verified_match):
+    if not (baseline_match and started_match):
         raise ValueError("ledger header dates not found")
+    last_verified, last_verified_note = parse_last_pass(text)
 
     store = {
         "repo": "Ironnember/Pulpo1.0",
         "baseline_main": baseline_match.group(1),
         "baseline_main_date": baseline_match.group(2),
         "ledger_started": started_match.group(1),
-        "last_verified": verified_match.group(1),
-        "last_verified_note": (
-            "Verification pass 2026-12-07 ~14:44 MST; "
-            "merge-box peek 2026-12-07 ~22:05 MST"),
+        "last_verified": last_verified,
+        "last_verified_note": last_verified_note,
         "counts": {
             "bucket_a": {
                 "total": counts["bucket_a_total"],
@@ -202,7 +228,7 @@ def parse_ledger(text: str) -> dict:
                 "open": len(cves_open),
             },
             "grand_total": counts["grand_total"],
-            "open_prs_total": counts["open_prs_total"],
+            "open_prs_total": stated_open_total,
         },
         "blocked": {
             "blocker": blocker,
@@ -243,6 +269,11 @@ def verify_store(store: dict) -> None:
             raise ValueError(
                 f"store does not reconcile: {key} parsed as {checks[key]}, "
                 f"ledger states {expected}")
+    if counts["open_prs_total"] != checks["open_prs_total"]:
+        raise ValueError(
+            f"store does not reconcile: reconciliation states "
+            f"{counts['open_prs_total']} open PRs, parsed rows total "
+            f"{checks['open_prs_total']}")
     b_prs = {row["pr"] for row in store["watchlist_b"]}
     for pr in store["blocked"]["prs"]:
         if pr not in b_prs:
