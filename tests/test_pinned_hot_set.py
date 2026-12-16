@@ -229,7 +229,8 @@ class PoisonTests(unittest.TestCase):
         path = os.path.join(
             os.path.dirname(__file__), "..", "pulpo", "pinned_hot_set.py"
         )
-        tree = ast.parse(open(path).read())
+        with open(path) as fh:
+            tree = ast.parse(fh.read())
         imported = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
