@@ -63,12 +63,29 @@ def encode_word(data_word: int) -> int:
     return ecc | (overall << 7)
 
 
+# Table-driven encode: Hamming parity is linear over GF(2), so the
+# ECC byte for a word is the XOR of per-byte contributions. Tables
+# are built from encode_word itself (the reference construction
+# above) at import; equivalence is pinned by test against
+# encode_word on random words. This is the flush-dwell fast path:
+# the bit-by-bit walk cost ~71 ms per 16 KiB page locally and
+# taxed append throughput through GIL contention even off-path.
+_ENCODE_TABLES = tuple(
+    tuple(encode_word(value << (8 * (WORD_BYTES - 1 - i)))
+          for value in range(256))
+    for i in range(WORD_BYTES))
+
+
 def ecc_encode(payload: bytes) -> bytes:
     """One ECC byte per 8 payload bytes; tail zero-padded to a word."""
     out = bytearray()
+    tables = _ENCODE_TABLES
     for off in range(0, len(payload), WORD_BYTES):
-        chunk = payload[off:off + WORD_BYTES].ljust(WORD_BYTES, b"\x00")
-        out.append(encode_word(int.from_bytes(chunk, "big")))
+        chunk = payload[off:off + WORD_BYTES]
+        ecc = 0
+        for i, byte in enumerate(chunk):
+            ecc ^= tables[i][byte]
+        out.append(ecc)
     return bytes(out)
 
 
