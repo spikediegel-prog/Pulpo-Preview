@@ -33,6 +33,8 @@ import json
 import sqlite3
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
+from functools import wraps
+from threading import RLock
 
 from .hamming_secded import ecc_encode, verify_page_payload
 
@@ -44,6 +46,15 @@ def _canonical_record(record: dict) -> bytes:
 
 def _page_payload(records: list[dict]) -> bytes:
     return b"\n".join(_canonical_record(r) for r in records)
+
+
+def _locked(fn):
+    """Serialize store access across publisher/reader threads."""
+    @wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+    return wrapper
 
 
 @dataclass
@@ -161,7 +172,11 @@ class PagedSensorStore:
         self.records_per_page = records_per_page
         self.max_sealed_pages = max_sealed_pages
         self.cache = PredictivePageCache(resident_pages)
-        self._conn = sqlite3.connect(path)
+        self._lock = RLock()
+        # Sideband callbacks append from the bus dispatcher thread
+        # while readings happen on caller threads: one connection,
+        # serialized by _lock, usable across threads.
+        self._conn = sqlite3.connect(path, check_same_thread=False)
         # page_size must be set before the database is created to take
         # effect; on an existing file SQLite keeps its size and
         # settings() reports the truth either way.
@@ -207,6 +222,7 @@ class PagedSensorStore:
 
     # -- settings / manifest -------------------------------------------
 
+    @_locked
     def settings(self) -> dict:
         """Actual SQLite paging settings, read back, not assumed."""
         def pragma(name):
@@ -220,6 +236,7 @@ class PagedSensorStore:
             "freelist_count": pragma("freelist_count"),
         }
 
+    @_locked
     def manifest(self) -> list[dict]:
         rows = self._conn.execute(
             "SELECT page_id, first_seq, last_seq, record_count, state, "
@@ -235,6 +252,7 @@ class PagedSensorStore:
         self._conn.commit()
         return cur.lastrowid
 
+    @_locked
     def append(self, topic: str, fields: dict) -> int:
         """Append one observation to the pinned open page; seal at capacity."""
         seq = self._next_seq
@@ -363,6 +381,7 @@ class PagedSensorStore:
         return "\n".join(lines).encode()[:payload_len].ljust(
             payload_len, b"\x00")
 
+    @_locked
     def read_page(self, page_id: int, *, scan: bool = False,
                   predict: bool = True) -> PageRead:
         """Demand-read a page: resident hit, or fault + verify.
@@ -375,6 +394,13 @@ class PagedSensorStore:
                             records=list(self._open_records),
                             source="open_page",
                             detail="pinned append page, not yet sealed")
+        # Recall accounting: every non-open demand read is a chance
+        # the predictor could have covered, except the very first
+        # (nothing preceded it to predict from) and scan reads
+        # (predictor deliberately not running).
+        self.cache.counters["demand_reads"] += 1
+        if not scan and self.cache.counters["demand_reads"] > 1:
+            self.cache.counters["prefetchable_demands"] += 1
         entry = self.cache.get(page_id)
         if entry is not None:
             was_prefetched = entry["prefetched_unused"]
@@ -419,6 +445,7 @@ class PagedSensorStore:
             return
         self.cache.admit(page_id, result.records, prefetched=True)
 
+    @_locked
     def scan_pages(self, page_ids=None) -> list[PageRead]:
         """Sequential scan; admission stays scan-resistant throughout."""
         if page_ids is None:
@@ -429,6 +456,7 @@ class PagedSensorStore:
 
     # -- sensor reading ----------------------------------------------------
 
+    @_locked
     def sensor_reading(self) -> dict:
         """Cache/paging counters as an observation-only sensor reading.
 
@@ -437,6 +465,10 @@ class PagedSensorStore:
         """
         c = self.cache.counters
         hits, misses = c["hits"], c["misses"]
+        issued = c["prefetches_issued"]
+        useful = c["prefetch_useful"]
+        prefetchable = c["prefetchable_demands"]
+        transitions = self.cache._transitions
         unknown = []
         if self.counters["appended"] == 0:
             unknown.append("no observations in store; reading untrusted")
@@ -451,13 +483,35 @@ class PagedSensorStore:
             "resident_pages": self.cache.resident_pages(),
             "hits": hits, "misses": misses, "faults": c["faults"],
             "hit_rate": (hits / (hits + misses)) if hits + misses else None,
-            "prefetches_issued": c["prefetches_issued"],
-            "prefetch_useful": c["prefetch_useful"],
+            "prefetches_issued": issued,
+            "prefetch_useful": useful,
             "mispredictions": c["mispredictions"],
+            # Predictor quality, named plainly. Pulpo's scope is
+            # limited -- a small enumerable verb/state space -- so
+            # recall is the headline: of the demands that could
+            # have been prefetched, how many were. Precision prices
+            # the waste; coverage is resident hits over all demands.
+            "demand_reads": c["demand_reads"],
+            "prefetchable_demands": prefetchable,
+            "prefetch_precision": (useful / issued) if issued else None,
+            "prefetch_recall": (useful / prefetchable)
+                if prefetchable else None,
+            "demand_coverage": (hits / (hits + misses))
+                if hits + misses else None,
+            "mispredict_waste": (c["mispredictions"]
+                                 / (useful + c["mispredictions"]))
+                if useful + c["mispredictions"] else None,
+            # Transition-table completeness vs the limited scope:
+            # states seen and transitions learned, so a report can
+            # state how near-complete the table is.
+            "transition_states": len(transitions),
+            "transition_entries": sum(len(v)
+                                      for v in transitions.values()),
             "evictions": c["evictions"],
             "admission_bypassed": c["admission_bypassed"],
             "unknown": unknown,
         }
 
+    @_locked
     def close(self) -> None:
         self._conn.close()

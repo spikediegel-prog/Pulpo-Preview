@@ -6,12 +6,17 @@ No benchmarking here -- bench is Beta-only.
 import ast
 import hashlib
 import pathlib
+import threading
+import time
 import unittest
 
 from pulpo.hamming_secded import ecc_encode, verify_page_payload
 from pulpo.paged_sensor_store import PagedSensorStore
 from pulpo.prml_reconstruct import reconstruct
-from pulpo.sensor_page_adapter import dispatch_reading, ingest_dispatch_observations
+from pulpo.sensor_page_adapter import (
+    attach_dispatch_subscriber, dispatch_reading,
+    ingest_dispatch_observations)
+from pulpo.sideband import SidebandBus
 
 HERE = pathlib.Path(__file__).parent.parent / "pulpo"
 
@@ -86,6 +91,23 @@ class PredictiveCacheTests(unittest.TestCase):
         self.assertEqual(second.source, "prefetch_hit")
         reading = store.sensor_reading()
         self.assertGreaterEqual(reading["prefetch_useful"], 1)
+
+    def test_prefetch_recall_precision_coverage_reported(self):
+        store = filled_store(pages=6, resident_pages=4)
+        store.cache._resident.clear()
+        for pid in (1, 2, 3, 4):
+            store.read_page(pid)
+        reading = store.sensor_reading()
+        # Demands 2..4 were prefetchable and all three were covered
+        # by the stride/sequential predictor: recall 1.0.
+        self.assertEqual(reading["prefetchable_demands"], 3)
+        self.assertEqual(reading["prefetch_recall"], 1.0)
+        self.assertGreater(reading["prefetch_precision"], 0)
+        self.assertLessEqual(reading["prefetch_precision"], 1.0)
+        self.assertIsNotNone(reading["demand_coverage"])
+        self.assertIsNotNone(reading["mispredict_waste"])
+        self.assertGreaterEqual(reading["transition_states"], 1)
+        self.assertGreaterEqual(reading["transition_entries"], 1)
 
     def test_mispredict_counted(self):
         store = filled_store(pages=3, resident_pages=3)
@@ -209,6 +231,174 @@ class SensorAdapterTests(unittest.TestCase):
             "UNKNOWN")
         self.assertEqual(
             dispatch_reading(store, stale_s=999)["status"], "UNKNOWN")
+
+
+
+def wait_until(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.005)
+    return predicate()
+
+
+FULL_OBS = {"rows": 4096, "depth": 3, "pool": True,
+            "utilization": 0.9, "load": 1.0, "collect_wait_s": 0.01,
+            "digest_s": 0.02, "coord_s": 0.003, "batches": 6,
+            "ready_batches": 0, "rows_remaining": 0, "workers": 6}
+
+
+class LiveWiringTests(unittest.TestCase):
+    def test_live_publish_through_pages_to_reading(self):
+        bus = SidebandBus(capacity=64, default_rate_limit_per_s=0)
+        store = PagedSensorStore(records_per_page=4, resident_pages=4)
+        sub = attach_dispatch_subscriber(store, bus)
+        try:
+            for _ in range(8):
+                self.assertTrue(bus.publish(
+                    "audit.dispatch", "audit_verification_engine",
+                    dict(FULL_OBS)))
+            self.assertTrue(wait_until(lambda: sub.appended == 8))
+            reading = sub.reading()
+            self.assertEqual(reading["status"], "RECORDED")
+            self.assertEqual(reading["samples"], 8)
+            self.assertEqual(reading["subscriber"]["errors"], 0)
+            # Full published shape preserved in the pages.
+            page = store.read_page(1, predict=False)
+            fields = page.records[0]["fields"]
+            for name, value in FULL_OBS.items():
+                self.assertEqual(fields[name], value, name)
+            self.assertEqual(fields["source"],
+                             "audit_verification_engine")
+            self.assertIsInstance(fields["timestamp_ns"], int)
+        finally:
+            sub.detach(); bus.close(); store.close()
+
+    def test_bus_drop_counters_force_unknown(self):
+        # Flood behind a blocked dispatcher: queue evictions are
+        # counted by the bus and priced into the reading.
+        bus = SidebandBus(capacity=4, default_rate_limit_per_s=0)
+        store = PagedSensorStore(records_per_page=4)
+        release = threading.Event()
+        entered = threading.Event()
+        def blocker(obs):
+            entered.set()
+            release.wait(timeout=5)
+        bus.subscribe("audit.dispatch", blocker)
+        sub = attach_dispatch_subscriber(store, bus)
+        try:
+            bus.publish("audit.dispatch", "engine", dict(FULL_OBS))
+            self.assertTrue(entered.wait(timeout=5))
+            for _ in range(20):
+                bus.publish("audit.dispatch", "engine", dict(FULL_OBS))
+            release.set()
+            self.assertTrue(wait_until(
+                lambda: bus.stats()["queued"] == 0 and sub.appended > 0))
+            self.assertGreater(bus.stats()["dropped"], 0)
+            reading = sub.reading()
+            self.assertEqual(reading["status"], "UNKNOWN")
+            self.assertTrue(any("drop rate" in u
+                                for u in reading["unknown"]))
+        finally:
+            release.set(); sub.detach(); bus.close(); store.close()
+
+    def test_stale_live_reading_unknown(self):
+        bus = SidebandBus(capacity=16, default_rate_limit_per_s=0)
+        store = PagedSensorStore(records_per_page=4)
+        sub = attach_dispatch_subscriber(store, bus)
+        try:
+            bus.publish("audit.dispatch", "engine", dict(FULL_OBS))
+            self.assertTrue(wait_until(lambda: sub.appended == 1))
+            later = sub.last_timestamp_ns + 31_000_000_000
+            reading = sub.reading(now_ns=later)
+            self.assertEqual(reading["status"], "UNKNOWN")
+            self.assertTrue(any("stale" in u
+                                for u in reading["unknown"]))
+        finally:
+            sub.detach(); bus.close(); store.close()
+
+    def test_subscriber_error_isolated_and_priced(self):
+        bus = SidebandBus(capacity=16, default_rate_limit_per_s=0)
+        store = PagedSensorStore(records_per_page=4)
+        real_append = store.append
+        calls = {"n": 0}
+        def flaky(topic, fields):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("telemetry disk gone")
+            return real_append(topic, fields)
+        store.append = flaky
+        seen = []
+        bus.subscribe("audit.dispatch", seen.append)
+        sub = attach_dispatch_subscriber(store, bus)
+        try:
+            # Publisher never raises and is not blocked by the failure.
+            self.assertTrue(bus.publish(
+                "audit.dispatch", "engine", dict(FULL_OBS)))
+            self.assertTrue(bus.publish(
+                "audit.dispatch", "engine", dict(FULL_OBS)))
+            self.assertTrue(wait_until(
+                lambda: sub.errors == 1 and sub.appended == 1))
+            self.assertEqual(len(seen), 2)  # other subscriber unaffected
+            reading = sub.reading()
+            self.assertEqual(reading["status"], "UNKNOWN")
+            self.assertTrue(any("append error" in u
+                                for u in reading["unknown"]))
+        finally:
+            sub.detach(); bus.close(); store.close()
+
+    def test_detach_stops_ingestion(self):
+        bus = SidebandBus(capacity=16, default_rate_limit_per_s=0)
+        store = PagedSensorStore(records_per_page=4)
+        sub = attach_dispatch_subscriber(store, bus)
+        try:
+            bus.publish("audit.dispatch", "engine", dict(FULL_OBS))
+            self.assertTrue(wait_until(lambda: sub.appended == 1))
+            sub.detach()
+            bus.publish("audit.dispatch", "engine", dict(FULL_OBS))
+            self.assertTrue(wait_until(
+                lambda: sub.ignored_after_detach == 1))
+            self.assertEqual(sub.appended, 1)
+        finally:
+            bus.close(); store.close()
+
+    def test_real_engine_publishes_into_pages(self):
+        from pulpo._audit_calculation import digest_body
+        from pulpo.audit_parallel import AuditVerificationEngine
+        from pulpo.state import _canonical
+
+        def rows(count):
+            out, previous = [], "0" * 64
+            for i in range(count):
+                payload = _canonical({"index": i}).decode()
+                digest = digest_body(("event", payload, previous, i + 1))
+                out.append(("event", payload, previous, i + 1, digest))
+                previous = digest
+            return out
+
+        bus = SidebandBus(capacity=256, default_rate_limit_per_s=0)
+        store = PagedSensorStore(records_per_page=4, resident_pages=4)
+        sub = attach_dispatch_subscriber(store, bus)
+        engine = AuditVerificationEngine(
+            workers=2, cache_size=0, parallel_threshold=16,
+            batch_size=32, sideband=bus)
+        try:
+            self.assertTrue(engine.verify_rows(rows(8)))    # priming
+            self.assertTrue(engine.verify_rows(rows(768)))  # pooled
+            self.assertTrue(wait_until(lambda: sub.appended > 0))
+            self.assertTrue(wait_until(
+                lambda: sub.appended == bus.stats()["published"]))
+            reading = sub.reading()
+            self.assertGreater(reading["samples"], 0)
+            self.assertEqual(reading["status"], "RECORDED")
+            self.assertEqual(reading["subscriber"]["errors"], 0)
+        finally:
+            # Real pool + bus threads: shut both down or the CI
+            # cleanup gate counts orphans as unraisable exceptions.
+            if engine._executor is not None:
+                engine._executor.shutdown()
+            sub.detach(); bus.close(); store.close()
 
 
 class NoAuthorityTests(unittest.TestCase):

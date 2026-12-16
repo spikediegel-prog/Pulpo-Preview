@@ -109,3 +109,45 @@ against. The reusable lessons carried in (correction proposes / hash
 disposes; reconstruction never manufactures PASS; eviction is not
 amnesia) are stated as invariants and enforced by tests at this
 commit rather than claimed as temporally transferred.
+
+## Update — live dispatch wiring (Mike: "#1 and #4 it is")
+
+Mike chose wiring the store to live dispatch observations, then the
+Beta measurement run, with PR #240 left unmerged/draft as the
+workbench; updates push to the same branch, merge/mark-ready remain
+his alone. Concerns found in testing are fixed in this layer.
+
+What changed: `DispatchPageSubscriber` +
+`attach_dispatch_subscriber(store, bus)` in
+`pulpo/sensor_page_adapter.py` subscribe to the sideband
+`audit.dispatch` topic and append each observation into the paged
+store, preserving the full published field shape plus source and
+timestamp_ns. The callback never raises into the bus; append errors
+are counted and force UNKNOWN. Readings price bus published/dropped
+(including rate-limit drops) and staleness from the last appended
+timestamp; drop/stale/empty still read UNKNOWN. `detach()` stops
+ingestion (bus has no unsubscribe; inert callback reclaimed at bus
+close). No kernel/service/CLI/Control Center construction wiring:
+attaching is an explicit caller act, and the no-authority AST test
+still covers every sensor module.
+
+Concern found and fixed in-layer: the store's SQLite connection was
+thread-affine while sideband callbacks run on the dispatcher thread
+and readings on caller threads. The store now uses one connection
+with `check_same_thread=False`, serialized by an RLock across
+append/read/scan/settings/manifest/reading/close; a dispatch
+reading holds the lock across scan + open page so a seal mid-reading
+cannot double-count or drop a page from the window.
+
+Evidence: `tests.test_paged_sensor_store` **26 tests OK** (19 prior
++ 7 live-wiring/recall: prefetch recall/precision/coverage/waste
+and transition-table size reported (sequential pattern recall 1.0),
+live publish -> pages -> reading with full shape,
+blocked-dispatcher flood drop counters forcing UNKNOWN, stale live
+UNKNOWN, append-error isolation with publisher/other subscribers
+unaffected, detach, real AuditVerificationEngine publishing into
+pages with pool/bus shutdown); combined targeted run with
+`tests.test_dispatch_sensors` (14) and `tests.test_sideband` (17):
+**57 tests OK**. Authority unchanged, canonical mutations none,
+claim classification unchanged: design Proposed, tests Verified for
+what ran, performance Unknown pending the Beta stage.

@@ -5,16 +5,20 @@ predictive cache for Pulpo, sensor design in SQLite, plus PRML and
 Hamming. **Status:** ported into Pulpo-Preview as a library surface
 (`pulpo/paged_sensor_store.py`, `pulpo/hamming_secded.py`,
 `pulpo/prml_reconstruct.py`, `pulpo/sensor_page_adapter.py`) on branch
-`feat/paged-sensor-store-2026-12-15` off main `91f5b6b`, draft PR for
-Mike to merge. Not wired into the kernel, service, CLI, Control
-Center, or sideband publish path. Canonical Pulpo1.0 untouched. No
-bench (bench is Beta-only), no production-readiness claim.
+`feat/paged-sensor-store-2026-12-15` off main `91f5b6b`, draft PR #240 for
+Mike to merge, left unmerged as the workbench by his decision.
+Live-wiring update (same branch): the store now subscribes to the
+sideband `audit.dispatch` topic through `DispatchPageSubscriber`.
+Still not wired into kernel/service/CLI/Control Center construction
+-- attaching is an explicit caller act. Canonical Pulpo1.0
+untouched. No production-readiness claim; Beta measurement is the
+separate stage recorded in the change record.
 
 ```
 python3 -m unittest tests.test_paged_sensor_store -v
 ```
 
-19 tests.
+26 tests.
 
 ## The mechanism, hardware first
 
@@ -89,10 +93,30 @@ values, including `page_count` and `freelist_count`.
   read/verify paths and cold/large histories. Group commit — the
   write-side version — stays design-first (ack/retry/recovery) and is
   out of scope here except as this documented boundary.
-- **Adapter uses the real dispatch shape:** the `dispatch_observations()`
-  fields from `pulpo/audit_parallel.py` as consumed by
-  `pulpo/dispatch_sensors.py`; the drop-rate calibration is imported
-  from `dispatch_sensors` so the two sensor surfaces cannot drift.
+- **Adapter uses the real dispatch shape:** the full published
+  `audit.dispatch` field shape from `pulpo/audit_parallel.py`
+  (rows/depth/pool/utilization/load/collect_wait_s/digest_s/coord_s/
+  batches/ready_batches/rows_remaining/workers, plus source and
+  timestamp_ns) is preserved verbatim in the pages; the drop-rate
+  calibration is imported from `dispatch_sensors` so the two sensor
+  surfaces cannot drift.
+- **Live wiring is observation-only and loss-priced.**
+  `attach_dispatch_subscriber(store, bus)` subscribes to
+  `audit.dispatch`; each observation is one bounded store append on
+  the bus dispatcher thread, never a producer thread. The callback
+  never raises into the bus: append failures are counted on the
+  subscriber and force the reading UNKNOWN. If appends fall behind
+  a flood, the bounded bus queue drops oldest and counts them;
+  past the 5% drop threshold the reading is UNKNOWN. Telemetry
+  loss degrades the reading, never the verify path, and never
+  back-pressures it. `detach()` stops ingestion immediately (the
+  bus has no unsubscribe; the inert callback is reclaimed at bus
+  close). Staleness is measured from the last appended
+  observation's timestamp. The store serializes appends/reads
+  across threads (one connection, one lock) because callbacks and
+  readings live on different threads; a reading holds that lock
+  across scan + open page so a seal mid-reading cannot
+  double-count or drop a page from the window.
 - **Locality trains the predictor (Mike, 2026-12-15).** Main traffic is
   mostly common calls and common data — evaluate / issue / consume /
   append over the same policy, directives, audit head/tail, and permit
@@ -101,7 +125,14 @@ values, including `page_count` and `freelist_count`.
   by repeated demand hits on the main road, not one scan touch),
   verb-transition prefetch (evaluate predicts issue, issue predicts
   consume), and per-action working sets faulted in as a burst. The
-  boundary is unchanged: cache the road, never cache authority —
+  Because Pulpo's scope is limited — a small enumerable verb/state
+  space — the transition table can be near-complete, so the sensor
+  reading reports predictor **recall** explicitly (useful
+  prefetches / demands that could have been prefetched) alongside
+  precision (useful / issued), demand coverage, mispredict waste,
+  and transition-table size (states and entries learned) so a
+  measurement can state how complete the table is against the
+  scope. The boundary is unchanged: cache the road, never cache authority —
   cached copies are epoch-keyed, revocation is a shootdown, and the
   spent-permit check always goes to canonical state atomically. This
   PR implements the page-level mechanism (stride + Markov + frequency
@@ -112,14 +143,21 @@ values, including `page_count` and `freelist_count`.
 
 - **Proposed:** the whole design. Nothing here is adopted Pulpo
   architecture until Mike says so.
-- **Verified:** only what the 19 tests ran — seal/fault/evict/
+- **Verified:** only what the 26 tests ran — seal/fault/evict/
   retention, missing-page UNKNOWN, prefetch hit and mispredict
   counting, scan resistance, Hamming single-bit correct-and-hash-verify
   (including through the store), double-bit detection, forged-ECC
   fail-closed, PRML drop/duplicate/reorder recovery at wide margin,
   thin-margin and illegal-transition UNKNOWN, determinism, the
   no-authority import check, and dispatch observations flowing through
-  pages to a reading with drop/stale/empty UNKNOWN.
+  pages to a reading with drop/stale/empty UNKNOWN, live
+  publish -> pages -> reading with the full field shape preserved,
+  bus drop counters forcing UNKNOWN under a blocked-dispatcher
+  flood, stale live reading UNKNOWN, subscriber append-error
+  isolation (publisher and other subscribers unaffected, reading
+  UNKNOWN), detach stopping ingestion, and a real
+  AuditVerificationEngine publishing dispatch observations into
+  the pages (pool and bus shut down in the test).
 - **Recorded:** the Dec 10 Beta numbers and Dec 11/12 sketch findings
   quoted above.
 - **Unknown:** performance on real hardware, behavior at production
@@ -180,10 +218,12 @@ stop, not a swing.
 
 ## Port status and next steps (separate approvals)
 
-This document is the port: library modules + tests + change record
-(`docs/CHANGE_RECORD_2026-12-15_PAGED_SENSOR_STORE.md`), draft PR,
-merge is Mike's. Beta measurement plan above executes before any
-default-on wiring. Wiring into the sideband bus / Control Center
-Sensors panel, and any application of paging/prefetch discipline to
-canonical read paths, are second, separately approved steps.
-Canonical Pulpo1.0 is untouched by any of this.
+This document is the port plus the live-wiring update: library
+modules + tests + change record
+(`docs/CHANGE_RECORD_2026-12-15_PAGED_SENSOR_STORE.md`), draft
+PR #240 left unmerged as the workbench by Mike's decision, merge
+is Mike's. Attaching the subscriber is an explicit caller act;
+default-on wiring into service/Control Center construction, and
+any application of paging/prefetch discipline to canonical read
+paths, remain separately approved steps. Canonical Pulpo1.0 is
+untouched by any of this.
