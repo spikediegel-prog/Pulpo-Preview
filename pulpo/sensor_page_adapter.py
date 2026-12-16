@@ -27,7 +27,6 @@ and drop/stale/empty read UNKNOWN -- absence of signal is not health.
 from __future__ import annotations
 
 import time
-from contextlib import nullcontext
 from threading import Lock
 
 from .dispatch_sensors import DROP_UNKNOWN_RATE
@@ -207,15 +206,16 @@ def dispatch_reading(store, *, published=None, dropped=0,
     observations without timestamps leave staleness unpriced (0.0),
     preserving the pre-live-wiring behavior for dict ingestion.
     """
-    # One consistent window: hold the store lock across scan + open
-    # page + counters so a seal mid-reading cannot double-count or
-    # drop a page from the window. Appends wait on the dispatcher
-    # thread; if they fall behind, bus drops are counted and priced.
-    lock = getattr(store, "_lock", None)
-    with lock if lock is not None else nullcontext():
-        return _dispatch_reading_locked(
-            store, published=published, dropped=dropped,
-            stale_s=stale_s, now_ns=now_ns, bus=bus)
+    # One consistent window without holding a store lock across
+    # the reading (cylinder model): page ids + open-chamber
+    # snapshot are captured atomically, then pages read from
+    # immutable chamber snapshots while appends keep rotating.
+    # A seal mid-reading publishes a new generation; this window
+    # finishes on the old one -- no double-count, no drop, and
+    # appends never wait on a reading.
+    return _dispatch_reading_locked(
+        store, published=published, dropped=dropped,
+        stale_s=stale_s, now_ns=now_ns, bus=bus)
 
 
 def _dispatch_reading_locked(store, *, published, dropped,
@@ -226,17 +226,19 @@ def _dispatch_reading_locked(store, *, published, dropped,
         dropped = stats["dropped"] + stats["rate_dropped"]
     unknown: list[str] = []
     samples = []
-    for page in store.scan_pages():
+    if hasattr(store, "reading_window"):
+        page_ids, _open_id, open_records = store.reading_window()
+    else:   # foreign store shape: prior scan + open behavior
+        page_ids, open_records = None, ()
+    for page in store.scan_pages(page_ids):
         if page.status != "OK":
             unknown.append(f"page {page.page_id} UNKNOWN: {page.detail}")
             continue
         samples.extend(r["fields"] for r in page.records
                        if r["topic"] == TOPIC)
-    # The pinned open page holds the newest, unsealed observations.
-    open_page = store.read_page(store._open_page, predict=False)
-    if open_page.records:
-        samples.extend(r["fields"] for r in open_page.records
-                       if r["topic"] == TOPIC)
+    # The chamber under the hammer holds the newest observations.
+    samples.extend(r["fields"] for r in open_records
+                   if r["topic"] == TOPIC)
 
     if stale_s is None:
         stamps = [s["timestamp_ns"] for s in samples

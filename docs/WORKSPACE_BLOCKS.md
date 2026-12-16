@@ -41,12 +41,14 @@ verb.
 
 ## Stated gap: revocation generation
 
-Preview has no canonical revocation-generation counter. The library
-takes the generation from a caller-supplied source and states the gap
-in every reading. Until a counter exists, revocation without a policy
-change may not stale a saved block — policy identity is the only
-shootdown signal visible here. Counter ownership and the block schema
-as a canonical surface are Austin-visible calls before either hardens.
+The counter library merged in PR #244 (`pulpo/pinned_hot_set.py`) is
+still library-level over caller-owned storage, not canonical state.
+This library takes the generation from a caller-supplied source and
+states the gap in every reading. Until a canonical counter is wired,
+revocation without a policy change may not stale a saved block —
+policy identity is the only shootdown signal visible here. Canonical
+counter ownership and the block schema as a canonical surface are
+Austin-visible calls before either hardens.
 
 ## Beta measurement (2026-12-16, idle class)
 

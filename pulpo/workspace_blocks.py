@@ -12,13 +12,14 @@ hash-chained to the previous. The job never writes its own block: it
 receives a read-only :class:`JobView`; allocation and gate writes live
 on :class:`WorkspaceGate`, the trusted caller side.
 
-Revocation generation: Preview has no canonical revocation-generation
-counter today. This library takes the generation from a caller-supplied
-source and states that gap in every reading; it invents no canonical
-state. Until a counter exists, a revocation without a policy change may
-not stale a saved block -- policy_hash mismatch is the only shootdown
-signal the library can see on its own. Counter ownership is an
-Austin-visible canonical call.
+Revocation generation: the counter library merged in PR #244
+(pulpo/pinned_hot_set.py) is still library-level over caller-owned
+storage, not canonical state. This library takes the generation from a
+caller-supplied source and states that gap in every reading; it invents
+no canonical state. Until a canonical counter is wired, a revocation
+without a policy change may not stale a saved block -- policy_hash
+mismatch is the only shootdown signal the library can see on its own.
+Canonical counter ownership is an Austin-visible call.
 
 Library surface only. Nothing here is wired into kernel, service, CLI,
 or Control Center construction, and this module imports no kernel,
@@ -363,7 +364,7 @@ class WorkspaceGate:
             "revocation_generation_source": snap.source,
             "revocation_generation": snap.revocation_generation,
             "revocation_generation_gap": snap.generation_gap,
-            "gap_note": ("no canonical revocation-generation counter exists; "
+            "gap_note": ("no canonical revocation-generation counter is wired; "
                          "revocation without policy change may not stale a block"
                          if snap.generation_gap else ""),
             "authority_effect": "none",

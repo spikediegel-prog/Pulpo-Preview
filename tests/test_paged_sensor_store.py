@@ -10,9 +10,12 @@ import threading
 import time
 import unittest
 
-from pulpo.hamming_secded import ecc_encode, verify_page_payload
+from pulpo.hamming_secded import (
+    ecc_encode, encode_word, verify_page_payload)
+from pulpo import paged_sensor_store as store_module
 from pulpo.paged_sensor_store import (
-    GRAMMAR_TOPICS, GRAMMAR_TRANSITIONS, PagedSensorStore)
+    CylinderBackpressureError, GRAMMAR_TOPICS, GRAMMAR_TRANSITIONS,
+    PagedSensorStore)
 from pulpo.prml_reconstruct import reconstruct
 from pulpo.sensor_page_adapter import (
     attach_dispatch_subscriber, dispatch_reading,
@@ -27,6 +30,10 @@ def filled_store(pages=4, per_page=4, **kw):
     for i in range(pages * per_page):
         store.append("audit.dispatch", {"batches": i % 6, "workers": 6,
                                         "utilization": 0.5, "pool": True})
+    # Cylinder semantics: sealing indexes, flush completes in the
+    # dwell. Tests that assert sealed state wait for the dwell --
+    # the append path itself never does.
+    assert store.wait_flushed(timeout=10)
     return store
 
 
@@ -131,7 +138,11 @@ class PredictiveCacheTests(unittest.TestCase):
         self.assertLessEqual(len(reading["resident_pages"]), 8)
         self.assertEqual(reading["resident_capacity_pages"], 8)
         self.assertEqual(reading["protected_capacity_pages"], 4)
-        self.assertEqual(reading["max_resident_records"], 8 * 4)
+        # Cylinder parity/dwell cost is memory, stated: 8 read
+        # chambers at the measured capacity + 16 write/dwell.
+        self.assertEqual(reading["read_chambers"], 8)
+        self.assertEqual(reading["write_chambers"], 16)
+        self.assertEqual(reading["max_resident_records"], 24 * 4)
         protected = [pid for pid, e in store.cache._resident.items()
                      if e["protected"]]
         self.assertLessEqual(len(protected), 4)
@@ -206,6 +217,18 @@ class HammingTests(unittest.TestCase):
         self.assertEqual(result.status, "UNKNOWN")
         self.assertIsNone(result.payload)
         self.assertTrue(result.ecc_checked)
+
+    def test_table_encode_matches_reference_word_encode(self):
+        # Flush-dwell fast path must be byte-identical to the
+        # reference bit-by-bit construction, tails included.
+        import os
+        for n in (0, 1, 7, 8, 9, 100, 4097):
+            payload = os.urandom(n)
+            slow = bytes(
+                encode_word(int.from_bytes(
+                    payload[i:i + 8].ljust(8, b"\x00"), "big"))
+                for i in range(0, n, 8))
+            self.assertEqual(ecc_encode(payload), slow, n)
 
     def test_clean_page_skips_ecc_walk(self):
         # Fast-path evidence: clean page, ECC not consulted; the
@@ -509,6 +532,7 @@ class GrammarSeedTests(unittest.TestCase):
         for topic in ("evaluate", "audit", "consume", "decision",
                       "permit_consumed"):
             store.append(topic, {"x": 1})
+        assert store.wait_flushed(timeout=10)
         store.cache._resident.clear()
         return store
 
@@ -573,6 +597,292 @@ class GrammarSeedTests(unittest.TestCase):
         self.assertIn("audit.dispatch", GRAMMAR_TOPICS)
         self.assertIn("permit_consumed", GRAMMAR_TOPICS)
 
+
+class CylinderTests(unittest.TestCase):
+    """Revolver cylinder: write/read chambers, flush dwell."""
+
+    def _blocked_ecc(self):
+        entered, release = threading.Event(), threading.Event()
+        real = store_module.ecc_encode
+        def blocking(payload):
+            entered.set()
+            release.wait(timeout=10)
+            return real(payload)
+        store_module.ecc_encode = blocking
+        return entered, release, real
+
+    def test_seal_indexes_off_append_path(self):
+        # Structural proof, timing-insensitive: with ECC blocked
+        # in the dwell, the append that fills the page returns,
+        # the writer is already on the next chamber, and the
+        # sealed chamber reads FLUSH_PENDING, never verified.
+        entered, release, real = self._blocked_ecc()
+        store = PagedSensorStore(records_per_page=2, resident_pages=4)
+        try:
+            store.append("audit.dispatch", {"x": 1})
+            store.append("audit.dispatch", {"x": 2})   # seals/indexes
+            self.assertTrue(entered.wait(timeout=5))
+            reading = store.sensor_reading()
+            self.assertEqual(reading["flushing_pages"], [1])
+            states = {(c["role"], c["state"])
+                      for c in reading["chamber_states"]}
+            self.assertIn(("write", "flushing"), states)
+            self.assertIn(("write", "open"), states)
+            page = store.read_page(1, predict=False)
+            self.assertEqual(page.source, "flushing_chamber")
+            self.assertEqual(page.verify_status, "FLUSH_PENDING")
+            self.assertEqual(len(page.records), 2)
+            # Writer keeps writing during the dwell.
+            store.append("audit.dispatch", {"x": 3})
+        finally:
+            release.set()
+            store_module.ecc_encode = real
+        self.assertTrue(store.wait_flushed(timeout=5))
+        sealed = [p for p in store.manifest() if p["state"] == "sealed"]
+        self.assertEqual(len(sealed), 1)
+        self.assertTrue(sealed[0]["page_hash"])
+        store.close()
+
+    def test_full_ring_backpressure_refuses_never_overwrites(self):
+        entered, release, real = self._blocked_ecc()
+        store = PagedSensorStore(records_per_page=2, resident_pages=2)
+        try:
+            # Fill every write chamber while flush is blocked;
+            # the ring coming around unflushed must refuse.
+            appended = 0
+            with self.assertRaises(CylinderBackpressureError):
+                for i in range(200):
+                    store.append("audit.dispatch", {"x": i})
+                    appended += 1
+            self.assertTrue(entered.wait(timeout=5))
+            reading = store.sensor_reading()
+            self.assertEqual(reading["backpressure_refusals"], 1)
+            self.assertTrue(any("backpressure" in u
+                                for u in reading["unknown"]))
+            # Refused append consumed no seq and stored nothing.
+            self.assertEqual(reading["appended"], appended)
+        finally:
+            release.set()
+            store_module.ecc_encode = real
+        self.assertTrue(store.wait_flushed(timeout=5))
+        # Ring came around: appends resume, seq contiguous, no loss.
+        self.assertEqual(
+            store.append("audit.dispatch", {"x": 4}), appended + 1)
+        self.assertTrue(store.wait_flushed(timeout=5))
+        store.close()
+
+    def test_flush_failure_unknown_then_retry(self):
+        real = store_module.ecc_encode
+        calls = {"n": 0}
+        def flaky(payload):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("ecc unit offline")
+            return real(payload)
+        store_module.ecc_encode = flaky
+        store = PagedSensorStore(records_per_page=2, resident_pages=4)
+        try:
+            store.append("audit.dispatch", {"x": 1})
+            store.append("audit.dispatch", {"x": 2})
+            self.assertTrue(store.wait_flushed(timeout=5))
+            reading = store.sensor_reading()
+            self.assertEqual(reading["failed_flush_pages"], [1])
+            self.assertTrue(any("failed flush" in u
+                                for u in reading["unknown"]))
+            page = store.read_page(1, predict=False)
+            self.assertEqual(page.status, "UNKNOWN")
+            self.assertEqual(store.retry_failed_flushes(), 1)
+            self.assertTrue(store.wait_flushed(timeout=5))
+            page = store.read_page(1, predict=False)
+            self.assertEqual(page.status, "OK")
+            self.assertEqual(store.sensor_reading()
+                             ["failed_flush_pages"], [])
+        finally:
+            store_module.ecc_encode = real
+            store.close()
+
+    def test_crash_mid_flush_reconciles_or_unknown(self):
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "telemetry.db")
+            store = filled_store(pages=2, per_page=2, path=path)
+            # Simulate crash mid-flush of page 2: paperwork gone,
+            # rows present and complete -> reconcile seals it.
+            store._conn.execute(
+                "UPDATE pages SET state='flushing', page_hash=NULL,"
+                " ecc=NULL WHERE page_id=2")
+            store._conn.commit(); store.close()
+            store = PagedSensorStore(path, records_per_page=2)
+            self.assertTrue(store.wait_flushed(timeout=5))
+            page = store.read_page(2, predict=False)
+            self.assertEqual(page.status, "OK")
+            store.cache._resident.clear()
+            page = store.read_page(2, predict=False)
+            self.assertEqual(page.verify_status, "VERIFIED_CLEAN")
+            self.assertGreaterEqual(
+                store.sensor_reading()["flush_reconciled"], 1)
+            # Torn: flushing page short a record -> UNKNOWN.
+            store._conn.execute(
+                "UPDATE pages SET state='flushing', page_hash=NULL,"
+                " ecc=NULL WHERE page_id=1")
+            store._conn.execute(
+                "DELETE FROM observations WHERE seq=1")
+            store._conn.commit(); store.close()
+            store = PagedSensorStore(path, records_per_page=2)
+            page = store.read_page(1, predict=False)
+            self.assertEqual(page.status, "UNKNOWN")
+            self.assertIn(1, store.sensor_reading()
+                          ["failed_flush_pages"])
+            store.close()
+
+    def test_reader_held_chamber_survives_eviction(self):
+        store = filled_store(pages=8, per_page=2, resident_pages=3)
+        store.cache._resident.clear()
+        store.read_page(1, predict=False)
+        self.assertIn(1, store.cache.resident_pages())
+        with store.chamber_snapshot():
+            # Scan pressure cannot evict the held generation.
+            store.scan_pages()
+            self.assertIn(1, store.cache.resident_pages())
+        store.close()
+
+    def test_concurrent_append_and_reading_no_double_count(self):
+        store = PagedSensorStore(records_per_page=4, resident_pages=8)
+        errors = []
+        def writer():
+            try:
+                for i in range(400):
+                    store.append("audit.dispatch", dict(FULL_OBS))
+            except Exception as exc:   # backpressure would land here
+                errors.append(exc)
+        def reader():
+            try:
+                for _ in range(60):
+                    reading = dispatch_reading(
+                        store, published=0, dropped=0, stale_s=0)
+                    if reading["samples"] > 400:
+                        errors.append(
+                            AssertionError(reading["samples"]))
+            except Exception as exc:
+                errors.append(exc)
+        threads = [threading.Thread(target=writer),
+                   threading.Thread(target=reader),
+                   threading.Thread(target=reader)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+        self.assertEqual(errors, [])
+        self.assertTrue(store.wait_flushed(timeout=10))
+        reading = dispatch_reading(store, published=400, dropped=0,
+                                   stale_s=0)
+        self.assertEqual(reading["samples"], 400)
+        self.assertEqual(reading["status"], "RECORDED")
+        store.close()
+
+    def test_moon_clip_load_eject_atomic(self):
+        # Pages held together as one clip: hash over member page
+        # hashes; eject refuses if the clip no longer matches the
+        # manifest (a member changed under it), load prefetches
+        # the whole clip into read chambers.
+        store = filled_store(pages=4, per_page=2, resident_pages=4)
+        clip = store.moon_clip([1, 2, 3])
+        self.assertEqual(clip["page_ids"], [1, 2, 3])
+        self.assertTrue(clip["clip_hash"])
+        store.cache._resident.clear()
+        loaded = store.load_clip(clip)
+        self.assertEqual(loaded["status"], "OK")
+        for pid in (1, 2, 3):
+            self.assertIn(pid, store.cache.resident_pages())
+        tampered = dict(clip, clip_hash="0" * 64)
+        refused = store.eject_clip(tampered)
+        self.assertEqual(refused["status"], "UNKNOWN")
+        self.assertEqual(
+            len([p for p in store.manifest()
+                 if p["state"] == "sealed"]), 4)
+        ejected = store.eject_clip(clip)
+        self.assertEqual(ejected["status"], "OK")
+        self.assertEqual(ejected["ejected"], [1, 2, 3])
+        self.assertEqual(store.read_page(1, predict=False).status,
+                         "UNKNOWN")
+        reading = store.sensor_reading()
+        self.assertIn("moon_clip", reading)
+        store.close()
+
+
+    def test_moon_clip_purge_whole_clip_atomic(self):
+        store = filled_store(pages=4, per_page=2, resident_pages=4)
+        clip = store.moon_clip([1, 2])
+        result = store.purge_clip(clip)
+        self.assertEqual(result["status"], "OK")
+        self.assertEqual(result["purged"], [1, 2])
+        self.assertEqual(result["clip_hash"], clip["clip_hash"])
+        # Purged range reads UNKNOWN/retained-out, never green;
+        # survivors untouched (whole clip, no partial).
+        self.assertEqual(store.read_page(1, predict=False).status,
+                         "UNKNOWN")
+        self.assertEqual(store.read_page(3, predict=False).status,
+                         "OK")
+        # Purging the purged clip reads UNKNOWN, not success.
+        again = store.purge_clip(clip)
+        self.assertEqual(again["status"], "UNKNOWN")
+        reading = store.sensor_reading()
+        self.assertEqual(reading["moon_clip_purges"], 1)
+        self.assertEqual(reading["last_moon_clip_purge"]
+                         ["clip_hash"], clip["clip_hash"])
+        self.assertGreaterEqual(reading["purge_refusals"], 1)
+        store.close()
+
+    def test_moon_clip_purge_refusals_defer_whole(self):
+        entered, release, real = self._blocked_ecc()
+        store = PagedSensorStore(records_per_page=2, resident_pages=4)
+        try:
+            for i in range(4):
+                store.append("audit.dispatch", {"x": i})
+            self.assertTrue(entered.wait(timeout=5))
+            # Page 1 flushing, page 2 flushing/open-adjacent: a
+            # clip naming a flushing chamber refuses whole.
+            clip = {"page_ids": [1], "clip_hash": "x"}
+            result = store.purge_clip(clip)
+            self.assertEqual(result["status"], "UNKNOWN")
+            self.assertEqual(result["purged"], [])
+        finally:
+            release.set()
+            store_module.ecc_encode = real
+        self.assertTrue(store.wait_flushed(timeout=5))
+        # Reader-held member defers the whole purge.
+        clip = store.moon_clip([1, 2])
+        with store.chamber_snapshot():
+            result = store.purge_clip(clip)
+            self.assertEqual(result["status"], "UNKNOWN")
+            self.assertTrue(result["deferred"])
+        self.assertEqual(store.read_page(1, predict=False).status,
+                         "OK")   # nothing ejected
+        reading = store.sensor_reading()
+        self.assertGreaterEqual(reading["purge_deferred"], 1)
+        # Open chamber can never be a clip member: moon_clip
+        # itself reads UNKNOWN for it.
+        open_clip = store.moon_clip([store._open_page])
+        self.assertEqual(open_clip["status"], "UNKNOWN")
+        self.assertEqual(store.purge_clip(open_clip)["status"],
+                         "UNKNOWN")
+        store.close()
+
+    def test_moon_clip_hash_binds_members(self):
+        store = filled_store(pages=3, per_page=2, resident_pages=4)
+        clip = store.moon_clip([1, 2])
+        # Tamper a member's stored bytes: manifest hash still
+        # binds the sealed hash, so clip still matches manifest
+        # but the page itself fails verify -- purge must not be
+        # used to launder it; eject of a swapped member list
+        # under the old hash refuses.
+        swapped = {"page_ids": [1, 3],
+                   "clip_hash": clip["clip_hash"]}
+        self.assertEqual(store.purge_clip(swapped)["status"],
+                         "UNKNOWN")
+        self.assertEqual(store.read_page(3, predict=False).status,
+                         "OK")
+        store.close()
 
 class NoAuthorityTests(unittest.TestCase):
     def test_no_kernel_permit_policy_imports(self):

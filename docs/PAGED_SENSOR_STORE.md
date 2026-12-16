@@ -332,3 +332,55 @@ default-on wiring into service/Control Center construction, and
 any application of paging/prefetch discipline to canonical read
 paths, remain separately approved steps. Canonical Pulpo1.0 is
 untouched by any of this.
+
+## Cylinder model + moon clip (2026-12-16)
+
+Mike's picture: paging cards in a revolver cylinder, alternating
+write, read, write, read -- "it gives time for a proper flush."
+Built as sketched (`cylinder-model-sketch-2026-12-16` in the goal
+workspace):
+
+- **Chambers.** Read chambers keep the resident capacity the
+  predictor was measured at; write chambers match them, alternating
+  in the ring. Strict parity at the same total bound would halve
+  read chambers and tax recall, so the parity cost is memory --
+  total bound (chambers x records_per_page) is stated in the
+  reading, not hidden.
+- **Seal = index.** The append that fills a page publishes its
+  chamber FLUSHING and indexes the writer to the next write
+  chamber in one generation swap. Hash, Hamming ECC, manifest
+  update, and WAL checkpoint run in the flush dwell on a
+  maintenance thread. Chamber states are explicit in the reading:
+  open / flushing / ready / prefetched / evictable / failed.
+  A flushing chamber serves its immutable snapshot stated
+  FLUSH_PENDING -- never claimed verified. Flush failure and
+  crash-mid-flush read UNKNOWN; a complete flushing page found on
+  reopen is reconciled, a torn one is not sealed over its gap.
+- **Readers pin generations.** A reading captures its window
+  atomically and reads immutable snapshots; appends never wait on
+  a reading beyond brief SQL/generation locks. A chamber empties
+  only after flush completes and no reader epoch holds it.
+- **Backpressure.** If the writer comes all the way around and
+  every write chamber is still flushing, appends refuse with
+  `CylinderBackpressureError`, counted, seq unconsumed, reading
+  UNKNOWN. An unflushed chamber is never overwritten.
+- **ECC encode fast path.** Hamming parity is linear; encode is
+  table-driven from the reference construction (byte-identical,
+  test-pinned). The bit-by-bit walk taxed append throughput
+  through GIL contention even from the dwell thread.
+- **Moon clip + moon clip purge.** Mike: "all we need is
+  something called moon clip to finish the analogy" -- then
+  "Moon clip the cylinder purge!" A moon clip binds member pages
+  under a clip hash over member page hashes for atomic group
+  load (prefetch/recovery) and eject. `purge_clip` ejects the
+  whole clip in one transaction, never page-by-page partial;
+  it refuses whole-clip (counted, deferred in the reading) if a
+  member is the open/write chamber, flushing, or reader-held;
+  purging a purged/missing clip reads UNKNOWN, not success; the
+  purged range thereafter reads UNKNOWN/retained-out, never as
+  nothing happened. Purges are counted with clip hash and member
+  ids in the reading (`last_moon_clip_purge`).
+
+Invariants unchanged: observation-only, separate deletable
+telemetry DB, no authority imports, correction proposes/hash
+disposes, eviction is not amnesia, drop/stale/empty UNKNOWN.

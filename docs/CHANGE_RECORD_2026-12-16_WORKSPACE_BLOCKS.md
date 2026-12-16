@@ -32,10 +32,12 @@ no canonical state (in-memory lane/registry only).
 ## 3. Canonical state mutations introduced or exposed
 
 None. Revocation generation is read from a caller-supplied source;
-no counter is invented. Stated gap: Preview has no canonical
-revocation-generation counter, so revocation without policy change may
-not stale a block until one exists. Counter ownership and schema as a
-canonical surface are Austin-visible calls.
+no counter is invented here. Update 2026-12-16: the counter library
+merged in PR #244 (`pulpo/pinned_hot_set.py`) is still library-level
+over caller-owned storage, not canonical state, so revocation without
+policy change may not stale a block until a canonical counter is
+wired. Canonical counter ownership and schema as a canonical surface
+are Austin-visible calls.
 
 ## 4. Exact success and adversarial evidence
 
