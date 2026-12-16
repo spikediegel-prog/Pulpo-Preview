@@ -11,7 +11,8 @@ import time
 import unittest
 
 from pulpo.hamming_secded import ecc_encode, verify_page_payload
-from pulpo.paged_sensor_store import PagedSensorStore
+from pulpo.paged_sensor_store import (
+    GRAMMAR_TOPICS, GRAMMAR_TRANSITIONS, PagedSensorStore)
 from pulpo.prml_reconstruct import reconstruct
 from pulpo.sensor_page_adapter import (
     attach_dispatch_subscriber, dispatch_reading,
@@ -494,6 +495,83 @@ class LiveWiringTests(unittest.TestCase):
             if engine._executor is not None:
                 engine._executor.shutdown()
             sub.detach(); bus.close(); store.close()
+
+
+class GrammarSeedTests(unittest.TestCase):
+    """Verb-grammar seeding: cold start, blending, off-grammar."""
+
+    def _verb_store(self, **kw):
+        # One record per page; page order evaluate, audit, consume,
+        # decision so sequential page prediction (page+1) cannot
+        # masquerade as grammar prediction of decision.
+        store = PagedSensorStore(records_per_page=1, resident_pages=8,
+                                 **kw)
+        for topic in ("evaluate", "audit", "consume", "decision",
+                      "permit_consumed"):
+            store.append(topic, {"x": 1})
+        store.cache._resident.clear()
+        return store
+
+    def test_cold_start_prediction_follows_grammar(self):
+        store = self._verb_store()
+        # Zero demand traffic: prior alone predicts decision.
+        self.assertEqual(store.predict_next_topic("evaluate"),
+                         "decision")
+        self.assertEqual(store.predict_next_topic("consume"),
+                         "permit_consumed")
+        read = store.read_page(1)       # evaluate page
+        self.assertEqual(read.status, "OK")
+        # Grammar prefetched the decision page (4), not just page 2.
+        self.assertIn(4, store.cache.resident_pages())
+        hit = store.read_page(4, predict=False)
+        self.assertEqual(hit.source, "prefetch_hit")
+        reading = store.sensor_reading()
+        self.assertTrue(reading["grammar_seeded"])
+        self.assertEqual(reading["grammar_topics"],
+                         len(GRAMMAR_TOPICS))
+        self.assertGreaterEqual(reading["grammar_prefetches"], 1)
+
+    def test_seeding_disabled_is_prior_behavior(self):
+        store = self._verb_store(seed_grammar=False)
+        self.assertIsNone(store.predict_next_topic("evaluate"))
+        store.read_page(1)
+        self.assertNotIn(4, store.cache.resident_pages())
+        self.assertFalse(store.sensor_reading()["grammar_seeded"])
+
+    def test_learned_traffic_outweighs_prior(self):
+        store = self._verb_store()
+        # Demand evaluate->audit five times: learned 5 outweighs
+        # the evaluate->decision prior of 4.
+        for _ in range(5):
+            store.read_page(1, predict=True)
+            store.read_page(2, predict=True)
+        self.assertEqual(store.predict_next_topic("evaluate"),
+                         "audit")
+
+    def test_off_grammar_counted_not_absorbed(self):
+        store = PagedSensorStore(records_per_page=4)
+        store.append("evaluate", {"x": 1})
+        store.append("net.hello", {"x": 1})      # known, off-road
+        store.append("frobnicate", {"x": 1})     # unknown topic
+        reading = store.sensor_reading()
+        self.assertGreaterEqual(reading["off_grammar_transitions"], 2)
+        self.assertTrue(any("frobnicate" in e for e in
+                            reading["off_grammar_examples"]))
+        self.assertLessEqual(len(reading["off_grammar_examples"]), 8)
+        # Anomaly signal, not a verdict: no UNKNOWN forced by it.
+        self.assertEqual(reading["unknown"], [])
+
+    def test_grammar_is_enumerated_not_invented(self):
+        # Every seeded topic/transition endpoint is in the grammar;
+        # "issue"/"expire" are not Preview verbs and must not appear.
+        for src, nxt in GRAMMAR_TRANSITIONS.items():
+            self.assertIn(src, GRAMMAR_TOPICS)
+            for dst in nxt:
+                self.assertIn(dst, GRAMMAR_TOPICS)
+        self.assertNotIn("issue", GRAMMAR_TOPICS)
+        self.assertNotIn("expire", GRAMMAR_TOPICS)
+        self.assertIn("audit.dispatch", GRAMMAR_TOPICS)
+        self.assertIn("permit_consumed", GRAMMAR_TOPICS)
 
 
 class NoAuthorityTests(unittest.TestCase):

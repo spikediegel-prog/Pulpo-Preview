@@ -39,6 +39,98 @@ from threading import RLock
 from .hamming_secded import ecc_encode, verify_page_payload
 
 
+
+# -- verb grammar (enumerated from Preview code, 2026-12-15) ----------
+#
+# Mike's principle: Pulpo's scope is limited (govern and report), so
+# the verb/state space is small and enumerable -- the transition
+# table can be seeded from the grammar instead of learned cold.
+# Enumerated, not invented:
+# - SERVICE_VERBS: the 21 verbs in KernelService._verbs
+#   (pulpo/service.py). Callable surface.
+# - AUDIT_EVENTS: event names appended to canonical audit
+#   (pulpo/kernel.py _append/_state.append, pulpo/state.py,
+#   pulpo/accountability.py). Audit-only: appended, not callable.
+#   Note "issue"/"expire" are NOT verbs here -- evaluate returns a
+#   Decision carrying a permit; expiry surfaces as permit_rejected.
+# - SIDEBAND_TOPICS: topics actually published (audit_parallel.py
+#   "audit.dispatch", sideband_net.py HELLO_TOPIC "net.hello").
+# This module imports none of those files (no-authority AST test);
+# the names are copied as data, like a page table copied from ROM.
+SERVICE_VERBS = (
+    "evaluate", "evaluate_with_approval", "consume", "lock_target",
+    "get_locked_target", "resolve_locked_target",
+    "evaluate_locked_target", "projection_evaluate",
+    "activate_directive", "revoke_directive",
+    "bind_permit_to_directive", "record_target_completion",
+    "record_domain_outcome_memory", "directive_status",
+    "directive_hash_status", "budget_spent", "audit",
+    "verify_audit", "verify_audit_report", "state_source_id",
+    "policy_hash",
+)
+AUDIT_EVENTS = (
+    "accountability_context_activated",
+    "accountability_context_observation",
+    "accountability_context_revoked", "approval_rejected",
+    "decision", "deletion_executed", "deletion_rejected",
+    "directive_activated", "directive_denial", "directive_revoked",
+    "evidence_created", "lease_command_consumed", "lease_fallback",
+    "lease_rejected", "pack_decision", "pack_lifecycle",
+    "permit_bound_to_directive", "permit_consumed",
+    "permit_consumption_rejected", "permit_rejected",
+    "policy_veto_fallback_requested", "policy_veto_standing_lifted",
+    "policy_veto_standing_renewed", "policy_veto_standing_set",
+    "policy_veto_targeted", "retention_evaluated",
+    "target_completed", "target_locked", "target_resolution",
+)
+SIDEBAND_TOPICS = ("audit.dispatch", "net.hello")
+GRAMMAR_TOPICS = frozenset(SERVICE_VERBS + AUDIT_EVENTS
+                           + SIDEBAND_TOPICS)
+
+# Grammar transitions topic -> {next topic: prior weight}. The main
+# road: evaluate appends decision, decision leads to consume,
+# consume appends permit_consumed (or permit_rejected), completion
+# and audit follow. Weights are pseudo-counts (see blending rule in
+# PagedSensorStore): a prior of 4 is outweighed by 5 contrary
+# learned demand transitions. Priors move pages only -- cache the
+# road, never cache authority.
+GRAMMAR_TRANSITIONS = {
+    "evaluate": {"decision": 4.0, "consume": 3.0},
+    "evaluate_with_approval": {"decision": 4.0, "consume": 3.0},
+    "evaluate_locked_target": {"decision": 4.0, "consume": 3.0},
+    "projection_evaluate": {"decision": 3.0, "directive_denial": 2.0},
+    "decision": {"consume": 4.0, "audit": 1.0},
+    "consume": {"permit_consumed": 4.0, "permit_rejected": 1.0},
+    "permit_consumed": {"record_target_completion": 3.0,
+                        "target_completed": 2.0, "audit": 1.0},
+    "permit_rejected": {"evaluate": 3.0, "audit": 1.0},
+    "record_target_completion": {"target_completed": 4.0},
+    "target_completed": {"evaluate": 3.0, "audit": 2.0},
+    "lock_target": {"target_locked": 4.0},
+    "target_locked": {"evaluate_locked_target": 3.0,
+                      "get_locked_target": 2.0},
+    "resolve_locked_target": {"target_resolution": 4.0},
+    "activate_directive": {"directive_activated": 4.0},
+    "directive_activated": {"evaluate": 3.0, "directive_status": 2.0},
+    "revoke_directive": {"directive_revoked": 4.0},
+    "directive_revoked": {"evaluate": 2.0, "audit": 2.0},
+    "bind_permit_to_directive": {"permit_bound_to_directive": 4.0},
+    "permit_bound_to_directive": {"consume": 3.0},
+    "audit": {"verify_audit": 3.0, "audit.dispatch": 2.0},
+    "verify_audit": {"audit.dispatch": 3.0,
+                     "verify_audit_report": 2.0},
+    "verify_audit_report": {"audit": 2.0, "evaluate": 2.0},
+    "audit.dispatch": {"audit.dispatch": 4.0},
+    "net.hello": {"net.hello": 4.0},
+    "directive_denial": {"evaluate": 2.0, "audit": 2.0},
+    "pack_decision": {"decision": 3.0},
+    "budget_spent": {"evaluate": 2.0},
+    "policy_hash": {"evaluate": 2.0},
+    "directive_status": {"evaluate": 2.0},
+    "record_domain_outcome_memory": {"evaluate": 2.0},
+}
+GRAMMAR_PRIOR_WEIGHT = 1.0   # multiplier on the weights above
+
 def _canonical_record(record: dict) -> bytes:
     return json.dumps(record, sort_keys=True,
                       separators=(",", ":")).encode()
@@ -228,7 +320,12 @@ class PagedSensorStore:
                  resident_pages: int = 8,
                  max_sealed_pages: int | None = None,
                  sqlite_page_size: int = 8192,
-                 cache_kib: int = 2000):
+                 cache_kib: int = 2000,
+                 seed_grammar: bool = True):
+        # seed_grammar default-on: the verb space is enumerable, so
+        # cold-start prediction should not wait for traffic to learn
+        # evaluate->decision->consume. Caller can disable; priors
+        # are pseudo-counts learned demand transitions outweigh.
         if records_per_page < 1:
             raise ValueError("records_per_page must be >= 1")
         self.records_per_page = records_per_page
@@ -281,6 +378,31 @@ class PagedSensorStore:
         self.counters["pages_sealed"] = self._conn.execute(
             "SELECT COUNT(*) FROM pages WHERE state='sealed'"
         ).fetchone()[0]
+        # Grammar-seeded topic predictor. The store keys page
+        # prediction by page_id; the grammar keys by topic. Mapping,
+        # stated: a demanded page's topic is its last record's
+        # topic; the predicted next topic maps to the earliest
+        # sealed page after the demanded page containing that topic,
+        # prefetched into probation. Learned topic transitions come
+        # from demand reads only, so filling the store does not
+        # contaminate cold-start measurement.
+        self.seed_grammar = seed_grammar
+        self._topic_priors = {
+            src: {dst: w * GRAMMAR_PRIOR_WEIGHT
+                  for dst, w in nxt.items()}
+            for src, nxt in GRAMMAR_TRANSITIONS.items()
+        } if seed_grammar else {}
+        self._topic_learned: dict[str, Counter] = {}
+        self._last_demand_topic: str | None = None
+        self._last_append_topic: str | None = None
+        self._off_grammar_examples: list[str] = []
+        self._page_topics: dict[int, set] = {}
+        self._page_last_topic: dict[int, str] = {}
+        for pid, topic in self._conn.execute(
+                "SELECT page_id, topic FROM observations ORDER BY seq"):
+            self._page_topics.setdefault(pid, set()).add(topic)
+            self._page_last_topic[pid] = topic
+            self._last_append_topic = topic
 
     # -- settings / manifest -------------------------------------------
 
@@ -326,6 +448,9 @@ class PagedSensorStore:
              json.dumps(fields, sort_keys=True, separators=(",", ":"))))
         self._open_records.append(record)
         self.counters["appended"] += 1
+        self._page_topics.setdefault(self._open_page, set()).add(topic)
+        self._page_last_topic[self._open_page] = topic
+        self._note_append_topic(topic)
         if len(self._open_records) >= self.records_per_page:
             self._seal_open_page()
         else:
@@ -369,9 +494,75 @@ class PagedSensorStore:
             self._conn.execute(
                 "DELETE FROM pages WHERE page_id=?", (page_id,))
             self.cache.drop(page_id)
+            self._page_topics.pop(page_id, None)
+            self._page_last_topic.pop(page_id, None)
             self.counters["pages_retained_out"] += 1
         if excess:
             self._conn.commit()
+
+
+    # -- verb-grammar predictor -----------------------------------------
+
+    def _note_off_grammar(self, example: str) -> None:
+        self.counters["off_grammar_transitions"] += 1
+        if len(self._off_grammar_examples) < 8:
+            self._off_grammar_examples.append(example)
+
+    def _note_append_topic(self, topic: str) -> None:
+        """Off-grammar visibility: counted, never silently absorbed.
+
+        An unknown topic, or a known-topic transition the grammar
+        does not contain, is an anomaly signal for the reading --
+        not a verdict, and it never forces UNKNOWN by itself.
+        """
+        prev = self._last_append_topic
+        if topic not in GRAMMAR_TOPICS:
+            self._note_off_grammar(f"topic:{topic}")
+        elif (prev is not None and prev in GRAMMAR_TOPICS
+              and topic not in GRAMMAR_TRANSITIONS.get(prev, {})):
+            self._note_off_grammar(f"{prev}->{topic}")
+        self._last_append_topic = topic
+
+    def predict_next_topic(self, topic: str) -> str | None:
+        """Most likely next topic: prior pseudo-counts + learned.
+
+        Blending rule: score = grammar prior weight (seeded, fixed)
+        + learned demand-transition count (1 per observed demand
+        transition). Priors wash out naturally -- five contrary
+        learned transitions outweigh a prior of 4. No decay term:
+        demand counts are the evidence, priors are the cold start.
+        """
+        scores: dict[str, float] = dict(self._topic_priors.get(topic, {}))
+        for dst, count in self._topic_learned.get(topic, {}).items():
+            scores[dst] = scores.get(dst, 0.0) + count
+        if not scores:
+            return None
+        return max(sorted(scores), key=lambda d: scores[d])
+
+    def _grammar_prefetch(self, demanded_page: int) -> None:
+        topic = self._page_last_topic.get(demanded_page)
+        if topic is None:
+            return
+        # Learn from the demand sequence (not appends).
+        prev = self._last_demand_topic
+        if prev is not None and prev != topic:
+            self._topic_learned.setdefault(prev, Counter())[topic] += 1
+        self._last_demand_topic = topic
+        predicted = self.predict_next_topic(topic)
+        if predicted is None:
+            return
+        # Earliest sealed page after the demanded page containing
+        # the predicted topic: next occurrence on the road, not the
+        # latest page in the store.
+        candidates = [pid for pid, topics in self._page_topics.items()
+                      if pid > demanded_page and predicted in topics
+                      and pid != self._open_page]
+        if not candidates:
+            return
+        target = min(candidates)
+        if target not in self.cache:
+            self.counters["grammar_prefetches"] += 1
+            self._prefetch(target)
 
     # -- read path: fault, verify, predict ------------------------------
 
@@ -502,6 +693,7 @@ class PagedSensorStore:
                 page_id, resident_hit=resident_hit)
             if predicted is not None:
                 self._prefetch(predicted)
+            self._grammar_prefetch(page_id)
         elif not scan:
             self.cache.note_demand(page_id, resident_hit=resident_hit)
         return result
@@ -608,6 +800,18 @@ class PagedSensorStore:
                                      * self.records_per_page),
             # Hash-first ECC accounting: checks actually run vs
             # skipped because the page hash was exact.
+            # Verb-grammar seeding + off-grammar visibility.
+            "grammar_seeded": self.seed_grammar,
+            "grammar_topics": len(GRAMMAR_TOPICS),
+            "grammar_transition_entries": sum(
+                len(v) for v in GRAMMAR_TRANSITIONS.values()),
+            "topic_transition_states": len(self._topic_learned),
+            "topic_transition_entries": sum(
+                len(v) for v in self._topic_learned.values()),
+            "grammar_prefetches": self.counters["grammar_prefetches"],
+            "off_grammar_transitions":
+                self.counters["off_grammar_transitions"],
+            "off_grammar_examples": list(self._off_grammar_examples),
             "ecc_checks": self.counters["ecc_checks"],
             "ecc_skipped_hash_exact":
                 self.counters["ecc_skipped_hash_exact"],

@@ -199,3 +199,42 @@ combined with dispatch sensors (14) and sideband (17):
 none, no-authority AST test green. Beta re-measurement of the
 affected numbers follows in the goal workspace results note
 (Verified only for Beta at the stated commit/load class).
+
+## Update -- verb-grammar seeding (Mike, 2026-12-15 23:41)
+
+Mike chose seeding the predictor from the verb grammar: Pulpo's
+limited scope makes the verb/state space enumerable, so recall
+should not wait for traffic to learn the main road. PR #240 stays
+draft/unmerged workbench; merge is Mike's.
+
+Grammar enumerated from Preview code: 21 service verbs
+(`pulpo/service.py` KernelService._verbs, callable), 29 audit
+events (`pulpo/kernel.py`/`state.py`/`accountability.py`,
+audit-only appended), 2 sideband topics (`audit.dispatch`,
+`net.hello`) -- 52 topics, 47 seeded transitions with prior
+pseudo-count weights. "issue"/"expire" are not Preview verbs and
+are pinned absent by test. Sensor modules import none of the
+source files; names copied as data.
+
+Mechanism: default-on `seed_grammar=True` (disable = prior
+behavior, test-pinned). Mapping stated: demanded page's topic =
+its last record's topic; predicted next topic -> earliest sealed
+page after it containing that topic, prefetched into probation.
+Blending: score = prior pseudo-count + learned demand-transition
+count; appends do not train; five contrary learned transitions
+outweigh a prior of 4. Off-grammar topics/transitions counted in
+the reading with bounded examples, never silently absorbed, and
+never forcing UNKNOWN by themselves -- anomaly signal, not a
+verdict. Priors move pages only; authority unchanged, canonical
+mutations none.
+
+Evidence: `tests.test_paged_sensor_store` **38 tests OK** (33
+prior + 5 grammar: cold-start grammar prefetch with sequential
+prediction unable to masquerade, seeding disabled, learned
+outweighs prior, off-grammar counted, grammar enumerated);
+combined with dispatch sensors (14) and sideband (17): **69
+tests OK**. Beta cold-start seeded-vs-unseeded measurement
+recorded in the goal workspace (Verified only for Beta at the
+stated commit/load class; production recall Unknown). No
+relevant historical checkpoint exists for grammar seeding;
+temporal-transfer boundary as in section 8.

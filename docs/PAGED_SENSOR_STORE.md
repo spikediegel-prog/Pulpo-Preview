@@ -18,7 +18,7 @@ separate stage recorded in the change record.
 python3 -m unittest tests.test_paged_sensor_store -v
 ```
 
-33 tests.
+38 tests.
 
 ## The mechanism, hardware first
 
@@ -156,11 +156,75 @@ values, including `page_count` and `freelist_count`.
   protection) on telemetry pages; applying the same discipline to
   canonical read paths is a later, separately approved step.
 
+
+## Verb-grammar seeding (Mike, 2026-12-15 23:41)
+
+Mike's principle: Pulpo's scope is limited -- govern and report --
+so the verb/state space is small and enumerable, and recall can be
+improved by seeding the predictor from the grammar instead of
+learning cold. Enumerated from Preview code, not invented:
+
+- **21 service verbs** (`KernelService._verbs`, `pulpo/service.py`):
+  evaluate, evaluate_with_approval, consume, lock_target,
+  get_locked_target, resolve_locked_target, evaluate_locked_target,
+  projection_evaluate, activate_directive, revoke_directive,
+  bind_permit_to_directive, record_target_completion,
+  record_domain_outcome_memory, directive_status,
+  directive_hash_status, budget_spent, audit, verify_audit,
+  verify_audit_report, state_source_id, policy_hash. Callable.
+- **29 audit events** appended to canonical audit
+  (`pulpo/kernel.py`, `pulpo/state.py`, `pulpo/accountability.py`):
+  decision, permit_consumed, permit_rejected,
+  permit_consumption_rejected, permit_bound_to_directive,
+  approval_rejected, directive_activated, directive_revoked,
+  directive_denial, target_locked, target_resolution,
+  target_completed, evidence_created, retention_evaluated,
+  deletion_rejected, deletion_executed, lease_command_consumed,
+  lease_rejected, lease_fallback, pack_decision, pack_lifecycle,
+  accountability_context_activated/_observation/_revoked, and the
+  five policy_veto_* events. Audit-only: appended, not callable.
+  "issue" and "expire" are **not** Preview verbs -- evaluate
+  returns a Decision carrying a permit; expiry surfaces as
+  permit_rejected. A test pins their absence.
+- **2 sideband topics** actually published: `audit.dispatch`
+  (`pulpo/audit_parallel.py`), `net.hello`
+  (`pulpo/sideband_net.py` HELLO_TOPIC).
+
+52 grammar topics, 47 seeded transitions. The sensor modules
+import none of those files (no-authority AST test); the names are
+copied as data, like a page table copied from ROM.
+
+**Mapping, stated honestly:** the store keys page prediction by
+page_id; the grammar keys by topic. A demanded page's topic is its
+last record's topic; the predicted next topic maps to the earliest
+sealed page after the demanded page containing that topic,
+prefetched into probation (one bounded prefetch, counted). The
+existing stride/Markov page predictor is unchanged and runs
+alongside.
+
+**Seeding/blending:** default-on (`seed_grammar=True`, caller can
+disable -- disabled is exactly prior behavior, test-pinned).
+Prior weights are pseudo-counts (main road 4, side roads 1-3).
+Score = prior + learned demand-transition count (1 per observed
+demand transition; appends do not train, so filling the store
+does not contaminate cold-start measurement). No decay term:
+priors wash out naturally -- five contrary learned transitions
+outweigh a prior of 4 (test-pinned). Priors move pages only;
+cache the road, never cache authority.
+
+**Off-grammar visibility:** an appended topic outside the 52, or
+a known-topic transition the grammar does not contain, increments
+`off_grammar_transitions` with bounded examples (8) in the sensor
+reading -- counted, never silently absorbed. It is an anomaly
+signal, not a verdict: it does not force UNKNOWN by itself, and
+the reading's RECORDED/UNKNOWN discipline is unchanged. Because
+the normal shape is enumerable, deviation is loud.
+
 ## Claim classification
 
 - **Proposed:** the whole design. Nothing here is adopted Pulpo
   architecture until Mike says so.
-- **Verified:** only what the 33 tests ran — seal/fault/evict/
+- **Verified:** only what the 38 tests ran — seal/fault/evict/
   retention, missing-page UNKNOWN, prefetch hit and mispredict
   counting, scan resistance, Hamming single-bit correct-and-hash-verify
   (including through the store), double-bit detection, forged-ECC
