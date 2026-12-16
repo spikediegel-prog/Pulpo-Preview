@@ -1,0 +1,463 @@
+"""Paged sensor store: hardware paging + predictive cache, in SQLite.
+
+The mechanism, in hardware terms: sensor observations are written into
+fixed-size logical pages. A page table (the manifest) in SQLite says
+where each page is, how many records it holds, whether it is sealed,
+and its hash + Hamming ECC. Only a bounded resident set of pages lives
+in RAM; touching a non-resident sealed page is a page fault that loads
+and verifies it; eviction drops the RAM copy, never the data. A
+predictive cache (stride prefetcher + Markov next-page predictor)
+faults pages in before they are asked for. Scan-resistant admission
+keeps a full sequential scan from flushing hot pages.
+
+Boundaries, stated once and enforced in the tests:
+- This is a separate, deletable telemetry database. It is NOT canonical
+  Pulpo state, not a second ledger, not an audit source, and holds no
+  authority. Deleting the file loses sensor history and nothing else.
+- Telemetry durability is synchronous=NORMAL under WAL -- deliberately
+  weaker than canonical evidence (synchronous=FULL), and never
+  conflated with it. A crash may lose recent observations; readings
+  then read UNKNOWN, never green.
+- Eviction is not amnesia and absence is not evidence: a missing,
+  retained-out, or unverifiable page reads UNKNOWN.
+- Prefetch moves data only. No speculative authority anywhere; a
+  misprediction costs one wasted read and nothing else.
+- Sensors price decisions, the gate makes them, the chain proves them.
+  Counters here are a sensor reading: Recorded, never Verified.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from collections import Counter, OrderedDict
+from dataclasses import dataclass, field
+
+from .hamming_secded import ecc_encode, verify_page_payload
+
+
+def _canonical_record(record: dict) -> bytes:
+    return json.dumps(record, sort_keys=True,
+                      separators=(",", ":")).encode()
+
+
+def _page_payload(records: list[dict]) -> bytes:
+    return b"\n".join(_canonical_record(r) for r in records)
+
+
+@dataclass
+class PageRead:
+    status: str            # OK | UNKNOWN
+    page_id: int
+    records: list | None = None
+    source: str = ""       # resident | fault | prefetch_hit | open_page
+    verify_status: str = ""   # VERIFIED_CLEAN | CORRECTED_AND_HASH_VERIFIED
+    corrected_bits: list = field(default_factory=list)
+    detail: str = ""
+
+
+class PredictivePageCache:
+    """Bounded resident set with stride + Markov prefetch prediction.
+
+    Admission is scan-resistant: pages brought in by a scan or a
+    prefetch land in probation and can only evict other probation
+    pages; a page earns protection by being demand-read while resident.
+    A full sequential scan therefore cannot flush the hot set.
+    """
+
+    def __init__(self, capacity_pages: int):
+        if capacity_pages < 1:
+            raise ValueError("capacity_pages must be >= 1")
+        self.capacity = capacity_pages
+        self._resident: OrderedDict[int, dict] = OrderedDict()
+        # page_id -> {records, protected, prefetched_unused}
+        self._last_demand: list[int] = []          # recent demand pages
+        self._transitions: dict[int, Counter] = {}  # Markov counts
+        self.counters = Counter()
+
+    def __contains__(self, page_id: int) -> bool:
+        return page_id in self._resident
+
+    def resident_pages(self) -> list[int]:
+        return list(self._resident)
+
+    def get(self, page_id: int) -> dict | None:
+        entry = self._resident.get(page_id)
+        if entry is None:
+            return None
+        self._resident.move_to_end(page_id)
+        return entry
+
+    def admit(self, page_id: int, records: list, *,
+              scan: bool = False, prefetched: bool = False) -> bool:
+        """Admit a page; return False if scan-resistant bypass applies."""
+        if page_id in self._resident:
+            return True
+        if len(self._resident) >= self.capacity:
+            victim = self._victim(scan_or_prefetch=scan or prefetched)
+            if victim is None:
+                self.counters["admission_bypassed"] += 1
+                return False
+            evicted = self._resident.pop(victim)
+            self.counters["evictions"] += 1
+            if evicted["prefetched_unused"]:
+                self.counters["mispredictions"] += 1
+        self._resident[page_id] = {
+            "records": records,
+            "protected": False,
+            "prefetched_unused": prefetched,
+        }
+        return True
+
+    def _victim(self, *, scan_or_prefetch: bool) -> int | None:
+        for page_id, entry in self._resident.items():   # LRU first
+            if not entry["protected"]:
+                return page_id
+        if scan_or_prefetch:
+            return None        # scans/prefetches never flush hot pages
+        return next(iter(self._resident), None)
+
+    def note_demand(self, page_id: int) -> int | None:
+        """Record a demand access; return the predicted next page.
+
+        Stride first: a repeated delta predicts page+delta. Otherwise
+        the Markov predictor: the page most often demanded after this
+        one. Otherwise plain sequential, page+1.
+        """
+        if self._last_demand:
+            prev = self._last_demand[-1]
+            if prev != page_id:
+                self._transitions.setdefault(prev, Counter())[page_id] += 1
+        self._last_demand = (self._last_demand + [page_id])[-3:]
+        entry = self._resident.get(page_id)
+        if entry is not None:
+            entry["protected"] = True
+            entry["prefetched_unused"] = False
+        if len(self._last_demand) == 3:
+            a, b, c = self._last_demand
+            if b - a == c - b and c - b != 0:
+                return c + (c - b)
+        nxt = self._transitions.get(page_id)
+        if nxt:
+            return nxt.most_common(1)[0][0]
+        return page_id + 1
+
+    def drop(self, page_id: int) -> None:
+        self._resident.pop(page_id, None)
+
+
+class PagedSensorStore:
+    """Append-only paged telemetry store over one SQLite file."""
+
+    def __init__(self, path: str = ":memory:", *,
+                 records_per_page: int = 64,
+                 resident_pages: int = 8,
+                 max_sealed_pages: int | None = None,
+                 sqlite_page_size: int = 8192,
+                 cache_kib: int = 2000):
+        if records_per_page < 1:
+            raise ValueError("records_per_page must be >= 1")
+        self.records_per_page = records_per_page
+        self.max_sealed_pages = max_sealed_pages
+        self.cache = PredictivePageCache(resident_pages)
+        self._conn = sqlite3.connect(path)
+        # page_size must be set before the database is created to take
+        # effect; on an existing file SQLite keeps its size and
+        # settings() reports the truth either way.
+        self._conn.execute(f"PRAGMA page_size={int(sqlite_page_size)}")
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute(f"PRAGMA cache_size=-{int(cache_kib)}")
+        # Telemetry durability, deliberately not canonical FULL.
+        self._conn.execute("PRAGMA synchronous=NORMAL")
+        self._conn.executescript("""
+            CREATE TABLE IF NOT EXISTS pages (
+                page_id INTEGER PRIMARY KEY,
+                first_seq INTEGER, last_seq INTEGER,
+                record_count INTEGER NOT NULL DEFAULT 0,
+                state TEXT NOT NULL DEFAULT 'open',
+                page_hash TEXT, ecc BLOB, payload_len INTEGER);
+            CREATE TABLE IF NOT EXISTS observations (
+                seq INTEGER PRIMARY KEY,
+                page_id INTEGER NOT NULL,
+                topic TEXT NOT NULL,
+                fields_json TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS observations_page
+                ON observations(page_id, seq);
+        """)
+        self._conn.commit()
+        row = self._conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) FROM observations").fetchone()
+        self._next_seq = row[0] + 1
+        open_row = self._conn.execute(
+            "SELECT page_id FROM pages WHERE state='open' "
+            "ORDER BY page_id DESC LIMIT 1").fetchone()
+        if open_row:
+            self._open_page = open_row[0]
+            self._open_records = self._load_records_unverified(self._open_page)
+        else:
+            self._open_page = self._new_page()
+            self._open_records = []
+        self.counters = Counter()
+        self.counters["appended"] = self._conn.execute(
+            "SELECT COUNT(*) FROM observations").fetchone()[0]
+        self.counters["pages_sealed"] = self._conn.execute(
+            "SELECT COUNT(*) FROM pages WHERE state='sealed'"
+        ).fetchone()[0]
+
+    # -- settings / manifest -------------------------------------------
+
+    def settings(self) -> dict:
+        """Actual SQLite paging settings, read back, not assumed."""
+        def pragma(name):
+            return self._conn.execute(f"PRAGMA {name}").fetchone()[0]
+        return {
+            "page_size": pragma("page_size"),
+            "journal_mode": pragma("journal_mode"),
+            "cache_size": pragma("cache_size"),
+            "synchronous": pragma("synchronous"),   # 1=NORMAL telemetry
+            "page_count": pragma("page_count"),
+            "freelist_count": pragma("freelist_count"),
+        }
+
+    def manifest(self) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT page_id, first_seq, last_seq, record_count, state, "
+            "page_hash FROM pages ORDER BY page_id").fetchall()
+        return [{"page_id": r[0], "first_seq": r[1], "last_seq": r[2],
+                 "record_count": r[3], "state": r[4], "page_hash": r[5]}
+                for r in rows]
+
+    # -- append / seal ---------------------------------------------------
+
+    def _new_page(self) -> int:
+        cur = self._conn.execute("INSERT INTO pages DEFAULT VALUES")
+        self._conn.commit()
+        return cur.lastrowid
+
+    def append(self, topic: str, fields: dict) -> int:
+        """Append one observation to the pinned open page; seal at capacity."""
+        seq = self._next_seq
+        self._next_seq += 1
+        record = {"seq": seq, "topic": topic, "fields": fields}
+        self._conn.execute(
+            "INSERT INTO observations VALUES (?, ?, ?, ?)",
+            (seq, self._open_page, topic,
+             json.dumps(fields, sort_keys=True, separators=(",", ":"))))
+        self._open_records.append(record)
+        self.counters["appended"] += 1
+        if len(self._open_records) >= self.records_per_page:
+            self._seal_open_page()
+        else:
+            self._conn.commit()
+        return seq
+
+    def _seal_open_page(self) -> None:
+        records = self._open_records
+        payload = _page_payload(records)
+        self._conn.execute(
+            "UPDATE pages SET first_seq=?, last_seq=?, record_count=?, "
+            "state='sealed', page_hash=?, ecc=?, payload_len=? "
+            "WHERE page_id=?",
+            (records[0]["seq"], records[-1]["seq"], len(records),
+             hashlib.sha256(payload).hexdigest(), ecc_encode(payload),
+             len(payload), self._open_page))
+        self._conn.commit()
+        self.counters["pages_sealed"] += 1
+        # The sealed page may stay resident, in probation: it was just
+        # written, not yet proven hot by a demand read.
+        self.cache.admit(self._open_page, records)
+        self._open_page = self._new_page()
+        self._open_records = []
+        self._apply_retention()
+
+    def _apply_retention(self) -> None:
+        """Bound sealed pages; oldest telemetry pages are removable.
+
+        Retention deletes sensor history only. A retained-out page
+        later reads UNKNOWN -- absence is never read as evidence.
+        """
+        if self.max_sealed_pages is None:
+            return
+        sealed = [r[0] for r in self._conn.execute(
+            "SELECT page_id FROM pages WHERE state='sealed' "
+            "ORDER BY page_id")]
+        excess = sealed[:max(0, len(sealed) - self.max_sealed_pages)]
+        for page_id in excess:
+            self._conn.execute(
+                "DELETE FROM observations WHERE page_id=?", (page_id,))
+            self._conn.execute(
+                "DELETE FROM pages WHERE page_id=?", (page_id,))
+            self.cache.drop(page_id)
+            self.counters["pages_retained_out"] += 1
+        if excess:
+            self._conn.commit()
+
+    # -- read path: fault, verify, predict ------------------------------
+
+    def _load_records_unverified(self, page_id: int) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT seq, topic, fields_json FROM observations "
+            "WHERE page_id=? ORDER BY seq", (page_id,)).fetchall()
+        return [{"seq": s, "topic": t, "fields": json.loads(f)}
+                for s, t, f in rows]
+
+    def _fault_in(self, page_id: int) -> PageRead:
+        """Load a sealed page from SQLite and verify hash + ECC exactly."""
+        row = self._conn.execute(
+            "SELECT state, page_hash, ecc, payload_len FROM pages "
+            "WHERE page_id=?", (page_id,)).fetchone()
+        if row is None:
+            return PageRead("UNKNOWN", page_id,
+                            detail="page missing (never existed or "
+                                   "retained out); absence is not evidence")
+        state, page_hash, ecc, payload_len = row
+        if state != "sealed":
+            return PageRead("UNKNOWN", page_id,
+                            detail="page not sealed; no sealed hash to verify")
+        raw_rows = self._conn.execute(
+            "SELECT seq, topic, fields_json FROM observations "
+            "WHERE page_id=? ORDER BY seq", (page_id,)).fetchall()
+        # Rebuild the sealed payload bytes from stored rows. If a stored
+        # byte was flipped, the payload differs from the sealed bytes
+        # and Hamming + hash get their say below.
+        try:
+            records = [{"seq": s, "topic": t, "fields": json.loads(f)}
+                       for s, t, f in raw_rows]
+            payload = _page_payload(records)
+        except (ValueError, TypeError):
+            payload = b""
+            records = []
+        if len(payload) != payload_len:
+            # Length moved: not single-bit damage. Reconstruct the raw
+            # byte stream as stored so ECC can still locate a flipped
+            # byte inside fields_json that broke JSON parsing.
+            payload = self._raw_payload(raw_rows, payload_len)
+        verdict = verify_page_payload(payload, bytes(ecc), page_hash)
+        if verdict.status == "UNKNOWN":
+            self.counters["page_verify_unknown"] += 1
+            return PageRead("UNKNOWN", page_id, verify_status="UNKNOWN",
+                            detail=verdict.detail)
+        records = [json.loads(line) for line in
+                   verdict.payload.decode().split("\n") if line]
+        return PageRead("OK", page_id, records=records, source="fault",
+                        verify_status=verdict.status,
+                        corrected_bits=(verdict.ecc.corrected_bits
+                                        if verdict.ecc else []),
+                        detail=verdict.detail)
+
+    @staticmethod
+    def _raw_payload(raw_rows, payload_len: int) -> bytes:
+        """Best-effort raw sealed bytes when a row no longer parses.
+
+        Only used so the ECC syndrome can locate single-bit damage;
+        the hash still disposes, so a wrong reconstruction reads
+        UNKNOWN, never a silent repair.
+        """
+        lines = []
+        for seq, topic, fields_json in raw_rows:
+            lines.append(
+                '{"fields":' + fields_json +
+                ',"seq":' + str(seq) +
+                ',"topic":' + json.dumps(topic) + '}')
+        return "\n".join(lines).encode()[:payload_len].ljust(
+            payload_len, b"\x00")
+
+    def read_page(self, page_id: int, *, scan: bool = False,
+                  predict: bool = True) -> PageRead:
+        """Demand-read a page: resident hit, or fault + verify.
+
+        After a demand read the predictor faults the likely next page
+        into probation. Prefetch is data movement only.
+        """
+        if page_id == self._open_page:
+            return PageRead("OK", page_id,
+                            records=list(self._open_records),
+                            source="open_page",
+                            detail="pinned append page, not yet sealed")
+        entry = self.cache.get(page_id)
+        if entry is not None:
+            was_prefetched = entry["prefetched_unused"]
+            self.cache.counters["hits"] += 1
+            if was_prefetched:
+                self.cache.counters["prefetch_useful"] += 1
+            result = PageRead(
+                "OK", page_id, records=entry["records"],
+                source="prefetch_hit" if was_prefetched else "resident")
+        else:
+            self.cache.counters["misses"] += 1
+            self.cache.counters["faults"] += 1
+            result = self._fault_in(page_id)
+            if result.status != "OK":
+                return result
+            self.cache.admit(page_id, result.records, scan=scan)
+        if predict and not scan:
+            predicted = self.cache.note_demand(page_id)
+            if predicted is not None:
+                self._prefetch(predicted)
+        elif not scan:
+            self.cache.note_demand(page_id)
+        return result
+
+    def _prefetch(self, page_id: int) -> None:
+        if page_id in self.cache:
+            return
+        if page_id == self._open_page:
+            # Predicted a sealed page that does not exist yet.
+            self.cache.counters["mispredictions"] += 1
+            return
+        exists = self._conn.execute(
+            "SELECT 1 FROM pages WHERE page_id=? AND state='sealed'",
+            (page_id,)).fetchone()
+        if not exists:
+            self.cache.counters["mispredictions"] += 1
+            return
+        self.cache.counters["prefetches_issued"] += 1
+        result = self._fault_in(page_id)
+        if result.status != "OK":
+            self.cache.counters["mispredictions"] += 1
+            return
+        self.cache.admit(page_id, result.records, prefetched=True)
+
+    def scan_pages(self, page_ids=None) -> list[PageRead]:
+        """Sequential scan; admission stays scan-resistant throughout."""
+        if page_ids is None:
+            page_ids = [p["page_id"] for p in self.manifest()
+                        if p["state"] == "sealed"]
+        return [self.read_page(pid, scan=True, predict=False)
+                for pid in page_ids]
+
+    # -- sensor reading ----------------------------------------------------
+
+    def sensor_reading(self) -> dict:
+        """Cache/paging counters as an observation-only sensor reading.
+
+        Recorded, never Verified. Empty store reads UNKNOWN, in the
+        dispatch-sensor discipline: absence of signal is not health.
+        """
+        c = self.cache.counters
+        hits, misses = c["hits"], c["misses"]
+        unknown = []
+        if self.counters["appended"] == 0:
+            unknown.append("no observations in store; reading untrusted")
+        if self.counters["page_verify_unknown"]:
+            unknown.append(
+                f"{self.counters['page_verify_unknown']} page(s) failed "
+                "hash/ECC verification and read UNKNOWN")
+        return {
+            "appended": self.counters["appended"],
+            "pages_sealed": self.counters["pages_sealed"],
+            "pages_retained_out": self.counters["pages_retained_out"],
+            "resident_pages": self.cache.resident_pages(),
+            "hits": hits, "misses": misses, "faults": c["faults"],
+            "hit_rate": (hits / (hits + misses)) if hits + misses else None,
+            "prefetches_issued": c["prefetches_issued"],
+            "prefetch_useful": c["prefetch_useful"],
+            "mispredictions": c["mispredictions"],
+            "evictions": c["evictions"],
+            "admission_bypassed": c["admission_bypassed"],
+            "unknown": unknown,
+        }
+
+    def close(self) -> None:
+        self._conn.close()

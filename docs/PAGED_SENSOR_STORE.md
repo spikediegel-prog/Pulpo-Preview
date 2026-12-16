@@ -1,0 +1,189 @@
+# Paged sensor store — paging + predictive cache + sensors + Hamming + PRML
+
+**Date:** 2026-12-15 · **Origin:** Mike — old-school hardware paging and a
+predictive cache for Pulpo, sensor design in SQLite, plus PRML and
+Hamming. **Status:** ported into Pulpo-Preview as a library surface
+(`pulpo/paged_sensor_store.py`, `pulpo/hamming_secded.py`,
+`pulpo/prml_reconstruct.py`, `pulpo/sensor_page_adapter.py`) on branch
+`feat/paged-sensor-store-2026-12-15` off main `91f5b6b`, draft PR for
+Mike to merge. Not wired into the kernel, service, CLI, Control
+Center, or sideband publish path. Canonical Pulpo1.0 untouched. No
+bench (bench is Beta-only), no production-readiness claim.
+
+```
+python3 -m unittest tests.test_paged_sensor_store -v
+```
+
+19 tests.
+
+## The mechanism, hardware first
+
+| Hardware concept | Seat in this prototype |
+|---|---|
+| Paging / page table | Observations are written into fixed-size logical pages (`records_per_page`). SQLite holds the page table (`pages`: first/last seq, count, state, page hash, ECC) and the observations with their `page_id`. |
+| Resident set / page fault / eviction | A bounded set of pages lives in RAM. Touching a non-resident sealed page faults it in from SQLite and verifies it. Eviction drops the RAM copy, never the data. The open append page is pinned. |
+| Predictive cache / prefetcher | Stride prediction (repeated delta → next page at that stride), a Markov next-page predictor learned from demand transitions, sequential fallback. Prefetched pages land in probation. |
+| Scan-resistant admission | Scan/prefetch admissions can only evict probation pages; a page earns protection by a demand hit while resident. A full sequential scan cannot flush the hot set. |
+| Sensors | Cache/paging counters (hits, misses, faults, prefetches issued/useful, mispredictions, evictions) are exposed as a sensor reading. Dispatch-shaped observations flow in through the adapter and a reading comes back out. |
+| Hamming SECDED | (72,64) ECC over sealed page payload bytes: 7 Hamming parity bits + overall parity per 8-byte word. Syndrome locates single-bit damage, detects double-bit damage. |
+| PRML / Viterbi | Pure-function decoder over a damaged observation sequence (dropped / duplicated / reordered / corrupt), branch-metric costs in plain units, legal-transition grammar, best path + margin over second-best. |
+
+SQLite's own paging is set and read back, not assumed: `page_size=8192`
+(set before creation), `journal_mode=WAL` where supported, bounded
+`cache_size` (2 MiB default). `settings()` reports the actual pragma
+values, including `page_count` and `freelist_count`.
+
+## The rules (invariants and boundaries)
+
+- **Separate, deletable, non-canonical.** This is a telemetry database.
+  It is not canonical Pulpo state, not a second ledger, not an audit
+  source, not a memory system, and holds no authority. Deleting the
+  file loses sensor history and nothing else.
+- **Telemetry durability ≠ evidence durability.** The store runs
+  `synchronous=NORMAL` under WAL, deliberately weaker than canonical
+  evidence at `synchronous=FULL`. A crash may lose recent observations;
+  the reading then goes UNKNOWN, never green. The two are never
+  conflated.
+- **Eviction ≠ amnesia; absence ≠ evidence.** A missing, retained-out,
+  or unverifiable page reads UNKNOWN. Retention bounds sealed pages by
+  deleting the oldest telemetry pages; what retention removed can never
+  later be read as "nothing happened."
+- **Prefetch data only; no speculative authority.** A CPU rolls back a
+  mispredicted branch; a mispredicted permit cannot be rolled back, so
+  prediction here moves pages and nothing else. Misprediction cost is
+  one wasted read, counted as a sensor signal.
+- **Correction proposes, the hash disposes.** Hamming locates
+  single-bit damage and proposes the fix; it is accepted only if the
+  corrected payload then hashes to the sealed page hash exactly, and
+  every corrected bit is reported in the result. Double-bit damage,
+  forged ECC, or a hash mismatch after correction all read UNKNOWN.
+  Nothing is silently repaired.
+- **PRML never manufactures PASS and never sits at a gate.** Exact
+  verification runs first and is untouched. Reconstruction speaks only
+  after exactness has failed: wide margin →
+  `RECONSTRUCTED_WITH_BOUNDARIES` at most; thin margin or no legal
+  path → UNKNOWN. Never intent matching, never transport repair.
+- **Sensors price, the gate decides, the chain proves.** Readings are
+  Recorded, never Verified. Drop rate over 5%, stale over 30 s, or an
+  empty window read UNKNOWN, in the dispatch-sensor discipline.
+- **No authority surface.** No module imports kernel/permit/policy/
+  state/service code; a test asserts it by AST inspection.
+
+## Design decisions worth arguing with
+
+- **Page payload** is the canonical JSON lines of the page's records;
+  hash and ECC are computed over those bytes at seal time. On fault-in
+  the payload is rebuilt from stored rows and verified; if a flipped
+  byte broke JSON parsing, the raw stored bytes are reconstructed so
+  the syndrome can still locate the damage — the hash still disposes,
+  so a wrong reconstruction reads UNKNOWN.
+- **PRML costs** (plain units): missing 4, duplicate 1, reorder 2,
+  corrupt 8, extra 5; margin threshold 3. Shape from the Dec 11
+  sketch (missing > duplicate, corrupt ≫ missing, illegal transitions
+  are not priced — they are not legal paths). The numbers are policy,
+  set in the open, not measured channel constants.
+- **Predictive cache ceiling, stated plainly:** the Dec 10 Beta
+  profile measured commit/fsync at 98.1% of a durable append
+  (3.28 ms vs 0.063 ms in-transaction), so a predictive cache caps
+  durable-append gain at ~1.9% (~1.019×). It earns its keep on
+  read/verify paths and cold/large histories. Group commit — the
+  write-side version — stays design-first (ack/retry/recovery) and is
+  out of scope here except as this documented boundary.
+- **Adapter uses the real dispatch shape:** the `dispatch_observations()`
+  fields from `pulpo/audit_parallel.py` as consumed by
+  `pulpo/dispatch_sensors.py`; the drop-rate calibration is imported
+  from `dispatch_sensors` so the two sensor surfaces cannot drift.
+- **Locality trains the predictor (Mike, 2026-12-15).** Main traffic is
+  mostly common calls and common data — evaluate / issue / consume /
+  append over the same policy, directives, audit head/tail, and permit
+  index — so the working set is small and repeats. That is what the
+  predictive cache is for: frequency admission (a page earns residency
+  by repeated demand hits on the main road, not one scan touch),
+  verb-transition prefetch (evaluate predicts issue, issue predicts
+  consume), and per-action working sets faulted in as a burst. The
+  boundary is unchanged: cache the road, never cache authority —
+  cached copies are epoch-keyed, revocation is a shootdown, and the
+  spent-permit check always goes to canonical state atomically. This
+  PR implements the page-level mechanism (stride + Markov + frequency
+  protection) on telemetry pages; applying the same discipline to
+  canonical read paths is a later, separately approved step.
+
+## Claim classification
+
+- **Proposed:** the whole design. Nothing here is adopted Pulpo
+  architecture until Mike says so.
+- **Verified:** only what the 19 tests ran — seal/fault/evict/
+  retention, missing-page UNKNOWN, prefetch hit and mispredict
+  counting, scan resistance, Hamming single-bit correct-and-hash-verify
+  (including through the store), double-bit detection, forged-ECC
+  fail-closed, PRML drop/duplicate/reorder recovery at wide margin,
+  thin-margin and illegal-transition UNKNOWN, determinism, the
+  no-authority import check, and dispatch observations flowing through
+  pages to a reading with drop/stale/empty UNKNOWN.
+- **Recorded:** the Dec 10 Beta numbers and Dec 11/12 sketch findings
+  quoted above.
+- **Unknown:** performance on real hardware, behavior at production
+  chain sizes, overhead per observation, prefetch hit rate on real
+  access patterns. That is what the Beta plan below is for.
+
+## What this does not prove
+
+Not production readiness, not a throughput claim, not evidence
+integrity for canonical state, not a replacement for exact
+verification, and not a durability story. The ECC protects telemetry
+pages against bit damage; it does not make telemetry into evidence,
+and a corrected page is reported as corrected, forever distinguishable
+from a clean one.
+
+## Beta-only measurement plan (not run here)
+
+Bench rule: Beta only, averages with run-to-run variance, matched load
+classes (idle vs model-active) or the exchange reads UNKNOWN — the
+dispatch-sensor variance rule applies: a gain inside variance is a
+stop, not a swing.
+
+1. Cold vs warm page fault latency at page sizes 4K/8K/16K and
+   `records_per_page` 16/64/256.
+2. Prefetch hit rate and misprediction rate on recorded access
+   patterns (sequential verify scan, dispatch-reading window, random
+   page reads), predictor on vs off.
+3. Overhead per observation appended (seal cost amortized: hash + ECC
+   per page) vs the current sideband-only path.
+4. Resident-set sizing: hit rate vs `resident_pages`, scan-resistance
+   check with a hot set plus full scans.
+5. Retention/space: bytes per observation, freelist behavior under
+   retention churn.
+6. Sensor overhead: counters on vs off, same load class, variance
+   stated.
+
+## Adversarial transformation review (prototype scale)
+
+- **Flip:** flip a payload bit → syndrome locates it, hash disposes;
+  flip two → detected, UNKNOWN. Flip an ECC byte → forged-ECC test,
+  UNKNOWN.
+- **Reverse:** read pages in reverse / replay old pages — manifest
+  seq ranges make staleness visible; readings carry stale checks.
+- **Invert:** treat absence as health — missing/retained-out/empty all
+  read UNKNOWN by construction and test.
+- **Inside-Out:** use the telemetry store as evidence — boundary is
+  structural: separate file, weaker durability, no authority imports,
+  corrected pages labelled corrected.
+- **Darken:** drop observations silently — drop-rate counter forces
+  UNKNOWN past 5%; page-verify failures surface in the reading.
+- **Lighten:** skip verification for speed — fault-in always verifies
+  hash + ECC; there is no unverified read path for sealed pages.
+- **Amplify:** flood appends / scans to flush the cache or grow
+  without bound — resident set and retention are both bounded;
+  scan-resistant admission protects hot pages.
+- **Negate:** predictor as authority — prediction moves data only;
+  misprediction is a counted wasted read, never an act.
+
+## Port status and next steps (separate approvals)
+
+This document is the port: library modules + tests + change record
+(`docs/CHANGE_RECORD_2026-12-15_PAGED_SENSOR_STORE.md`), draft PR,
+merge is Mike's. Beta measurement plan above executes before any
+default-on wiring. Wiring into the sideband bus / Control Center
+Sensors panel, and any application of paging/prefetch discipline to
+canonical read paths, are second, separately approved steps.
+Canonical Pulpo1.0 is untouched by any of this.
