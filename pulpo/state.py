@@ -1672,6 +1672,12 @@ _RECOVERY_BUDGET_TABLES = frozenset({"directive_budgets", "budget_spend"})
 # without it (digest unchanged from pins captured before this port
 # over databases that never gained the table).
 _RECOVERY_LEASE_TABLES = frozenset({"leases"})
+# Group-commit dedupe ledger (2026-12-15): dedupe keys are canonical
+# state, so a recovery pin must cover them -- a restore that dropped
+# the ledger would let a reconciled retry append a second time. It
+# arrives by migration, so a pre-group-commit database legitimately
+# lacks it: the pin accepts the table sets with or without it.
+_RECOVERY_GROUP_COMMIT_TABLES = frozenset({"group_commit_dedupe"})
 
 
 def _validate_recovery_checkpoint(value: str) -> None:
@@ -1693,9 +1699,14 @@ def _recovery_checkpoint(connection: sqlite3.Connection) -> str:
     ).fetchall()
     tables = {name for kind, name, _, _ in objects if kind == "table" and not name.startswith("sqlite_")}
     canonical_tables = tables - {"audit_verification_checkpoint"}
-    if (canonical_tables not in (_RECOVERY_TABLES, _RECOVERY_TABLES | _RECOVERY_BUDGET_TABLES,
-                                 _RECOVERY_TABLES | _RECOVERY_LEASE_TABLES,
-                                 _RECOVERY_TABLES | _RECOVERY_BUDGET_TABLES | _RECOVERY_LEASE_TABLES)
+    _optional = (_RECOVERY_BUDGET_TABLES, _RECOVERY_LEASE_TABLES,
+                 _RECOVERY_GROUP_COMMIT_TABLES)
+    _accepted = {
+        _RECOVERY_TABLES | frozenset().union(*combo)
+        for mask in range(1 << len(_optional))
+        for combo in [[t for i, t in enumerate(_optional) if mask & (1 << i)]]
+    }
+    if (canonical_tables not in _accepted
             or any(kind == "view" or (sql and "CREATE VIRTUAL TABLE" in sql.upper())
                    for kind, _, _, sql in objects)):
         raise StateRecoveryError("unsupported or incomplete recovery schema")
@@ -1869,6 +1880,7 @@ class SQLiteKernelState:
         # there as not issued, exactly as before leases existed, and
         # issuance fails loudly.
         self._has_lease_table = False
+        self._has_group_commit_dedupe = False
         # Runtime verification cache (see GovernanceKernel.verify_audit):
         # the fingerprint a full verification last covered, or None.
         # (record count, head hash, total_changes, data_version).
@@ -1920,6 +1932,7 @@ class SQLiteKernelState:
         table_names = {row[0] for row in self._connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
         self._has_budget_tables = "directive_budgets" in table_names and "budget_spend" in table_names
         self._has_lease_table = "leases" in table_names
+        self._has_group_commit_dedupe = "group_commit_dedupe" in table_names
 
     @classmethod
     def recover(cls, path: str | PathLike[str], *, expected_checkpoint: str) -> "SQLiteKernelState":
@@ -1997,6 +2010,7 @@ class SQLiteKernelState:
             CREATE TABLE IF NOT EXISTS leases (lease TEXT PRIMARY KEY, lease_digest TEXT NOT NULL, intent_hash TEXT NOT NULL, directive_id TEXT NOT NULL, directive_version INTEGER NOT NULL, directive_hash TEXT NOT NULL, directive_issued_at_ns INTEGER NOT NULL, directive_expires_at_ns INTEGER NOT NULL, parent_directive_hash TEXT, expires_at_ns INTEGER NOT NULL, max_commands INTEGER NOT NULL, commands_used INTEGER NOT NULL DEFAULT 0, sequence_floor INTEGER NOT NULL, last_sequence INTEGER, safe_fallback TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS audit (sequence INTEGER PRIMARY KEY, event TEXT NOT NULL, payload_json TEXT NOT NULL, previous_hash TEXT NOT NULL, timestamp_ns INTEGER NOT NULL, hash TEXT NOT NULL, signature TEXT);
             CREATE TABLE IF NOT EXISTS audit_verification_checkpoint (id INTEGER PRIMARY KEY CHECK (id = 1), checkpoint_json TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS group_commit_dedupe (dedupe_key TEXT PRIMARY KEY, payload_digest TEXT NOT NULL, sequence INTEGER NOT NULL, hash TEXT NOT NULL);
         """
         if migrate_schema:
             for statement in schema.split(";"):
@@ -2961,6 +2975,100 @@ class SQLiteKernelState:
     def append(self, event: str, payload: dict[str, Any], timestamp_ns: int) -> None:
         with self._connection:
             self._connection.execute("BEGIN IMMEDIATE"); self._append(event, payload, timestamp_ns)
+
+    def append_grouped_batch(self, requests: list[dict[str, Any]],
+                             timestamp_ns: int) -> list[dict[str, Any]]:
+        """Append a group-commit batch in ONE BEGIN IMMEDIATE transaction.
+
+        Each request: {"event", "payload", "dedupe_key",
+        "payload_digest"}. Dedupe rows are written in the same
+        transaction as their audit records, so an ack after commit
+        and a later reconciliation by dedupe key always agree.
+        Per-request outcomes, FIFO order: appended (sequence/hash),
+        duplicate (original sequence/hash, nothing appended), or
+        refused (dedupe key reused with a different payload digest).
+        A store-level failure aborts the whole batch: no partial
+        outcomes are returned and nothing is acked.
+        """
+        if not getattr(self, "_has_group_commit_dedupe", False):
+            raise RuntimeError(
+                "group_commit_dedupe table absent; open with migration enabled")
+        outcomes: list[dict[str, Any] | None] = [None] * len(requests)
+        with self._connection:
+            self._connection.execute("BEGIN IMMEDIATE")
+            fresh: list[int] = []
+            seen_in_batch: dict[str, int] = {}
+            for i, req in enumerate(requests):
+                key = req["dedupe_key"]
+                if key in seen_in_batch:
+                    prior = seen_in_batch[key]
+                    if requests[prior]["payload_digest"] == req["payload_digest"]:
+                        outcomes[i] = {"status": "duplicate_of_batch",
+                                       "prior_index": prior}
+                    else:
+                        outcomes[i] = {"status": "refused",
+                                       "reason": "dedupe_key_payload_mismatch"}
+                    continue
+                seen_in_batch[key] = i
+                row = self._connection.execute(
+                    "SELECT payload_digest, sequence, hash FROM "
+                    "group_commit_dedupe WHERE dedupe_key = ?",
+                    (key,)).fetchone()
+                if row is not None:
+                    if row[0] == req["payload_digest"]:
+                        outcomes[i] = {"status": "duplicate",
+                                       "sequence": row[1], "hash": row[2]}
+                    else:
+                        outcomes[i] = {"status": "refused",
+                                       "reason": "dedupe_key_payload_mismatch"}
+                else:
+                    fresh.append(i)
+            if fresh:
+                tip = self._connection.execute(
+                    "SELECT COALESCE(MAX(sequence), 0) FROM audit"
+                ).fetchone()[0]
+                self._append_many(
+                    [(requests[i]["event"], requests[i]["payload"])
+                     for i in fresh], timestamp_ns)
+                # Sequences are rowid-alias assignments inside this one
+                # transaction: contiguous from the pre-batch tip.
+                hashes = [r[0] for r in self._connection.execute(
+                    "SELECT hash FROM audit WHERE sequence > ? "
+                    "ORDER BY sequence", (tip,)).fetchall()]
+                if len(hashes) != len(fresh):
+                    raise RuntimeError("grouped append sequence mismatch")
+                for offset, i in enumerate(fresh):
+                    seq = tip + 1 + offset
+                    self._connection.execute(
+                        "INSERT INTO group_commit_dedupe VALUES (?, ?, ?, ?)",
+                        (requests[i]["dedupe_key"],
+                         requests[i]["payload_digest"], seq, hashes[offset]))
+                    outcomes[i] = {"status": "appended", "sequence": seq,
+                                   "hash": hashes[offset]}
+            for i, outcome in enumerate(outcomes):
+                if outcome is not None and outcome["status"] == "duplicate_of_batch":
+                    prior = outcomes[outcome["prior_index"]]
+                    if prior["status"] == "refused":
+                        outcomes[i] = dict(prior)
+                    else:
+                        outcomes[i] = {"status": "duplicate",
+                                       "sequence": prior["sequence"],
+                                       "hash": prior["hash"]}
+        return outcomes  # type: ignore[return-value]
+
+    def group_commit_outcome(self, dedupe_key: str) -> dict[str, Any] | None:
+        """Reconcile a dedupe key: original outcome or None if the
+        request provably never committed."""
+        if not getattr(self, "_has_group_commit_dedupe", False):
+            return None
+        row = self._connection.execute(
+            "SELECT payload_digest, sequence, hash FROM "
+            "group_commit_dedupe WHERE dedupe_key = ?",
+            (dedupe_key,)).fetchone()
+        if row is None:
+            return None
+        return {"status": "appended", "payload_digest": row[0],
+                "sequence": row[1], "hash": row[2]}
 
     def _append_unique_scan(
         self, event: str, identity_field: str, identity_value: Any
