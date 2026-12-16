@@ -66,21 +66,48 @@ class PageRead:
     verify_status: str = ""   # VERIFIED_CLEAN | CORRECTED_AND_HASH_VERIFIED
     corrected_bits: list = field(default_factory=list)
     detail: str = ""
+    # Hash-first accounting: ecc_checked False means the page hash
+    # was exact and ECC was not consulted -- stated, never implied
+    # clean. Resident hits carry the state from their fault-in.
+    ecc_checked: bool = False
+    ecc_status: str = ""
 
 
 class PredictivePageCache:
     """Bounded resident set with stride + Markov prefetch prediction.
 
-    Admission is scan-resistant: pages brought in by a scan or a
-    prefetch land in probation and can only evict other probation
-    pages; a page earns protection by being demand-read while resident.
-    A full sequential scan therefore cannot flush the hot set.
+    Admission is scan-resistant and segmented (Beta finding
+    2026-12-15: sequential recall 0.226 at resident=8 because every
+    demanded page became protected forever, the resident set filled
+    with protected pages, and prefetch admission was bypassed from
+    then on -- prediction was fine, residency policy starved it):
+
+    - Pages land in probation (scan, prefetch, first demand fault).
+    - A page earns protection only by a resident demand hit, never
+      by first touch -- frequency admission, not scan admission.
+    - The protected segment is capped at half the resident set
+      (stated bound below); promoting past the cap demotes the
+      least-recently-used protected page back to probation. Hot
+      pages stay; yesterday's hot pages make room.
+    - Scan/prefetch admission evicts probation only, and never a
+      prefetched page that has not been used yet: evicting an
+      unused prefetch to admit the next one is the recall leak.
+      Prefetch distance is one page, inside the probation bound.
+    - A full sequential scan still cannot flush the hot set.
+
+    Memory bound, stated: at most ``capacity`` sealed pages resident
+    (``protected_capacity`` of them protected), each at most
+    ``records_per_page`` records, plus the pinned open page.
     """
 
     def __init__(self, capacity_pages: int):
         if capacity_pages < 1:
             raise ValueError("capacity_pages must be >= 1")
         self.capacity = capacity_pages
+        # Segment bound: half the resident set may be protected, so
+        # probation always has room for prefetches to land and be
+        # used. Capacity 1 degenerates to the single page.
+        self.protected_capacity = max(1, capacity_pages // 2)
         self._resident: OrderedDict[int, dict] = OrderedDict()
         # page_id -> {records, protected, prefetched_unused}
         self._last_demand: list[int] = []          # recent demand pages
@@ -101,7 +128,9 @@ class PredictivePageCache:
         return entry
 
     def admit(self, page_id: int, records: list, *,
-              scan: bool = False, prefetched: bool = False) -> bool:
+              scan: bool = False, prefetched: bool = False,
+              verify_status: str = "", ecc_checked: bool = False,
+              ecc_status: str = "") -> bool:
         """Admit a page; return False if scan-resistant bypass applies."""
         if page_id in self._resident:
             return True
@@ -118,18 +147,47 @@ class PredictivePageCache:
             "records": records,
             "protected": False,
             "prefetched_unused": prefetched,
+            "verify_status": verify_status,
+            "ecc_checked": ecc_checked,
+            "ecc_status": ecc_status,
         }
         return True
 
     def _victim(self, *, scan_or_prefetch: bool) -> int | None:
-        for page_id, entry in self._resident.items():   # LRU first
-            if not entry["protected"]:
+        # LRU probation first, but never an unused prefetch: that
+        # page was faulted in for the next demand, and evicting it
+        # to admit a scan/prefetch page is exactly the sequential
+        # recall leak measured on Beta.
+        for page_id, entry in self._resident.items():
+            if not entry["protected"] and not entry["prefetched_unused"]:
                 return page_id
         if scan_or_prefetch:
             return None        # scans/prefetches never flush hot pages
+        # Demand admission may take an unused prefetch (counted as a
+        # misprediction by the caller), then LRU protected.
+        for page_id, entry in self._resident.items():
+            if not entry["protected"]:
+                return page_id
         return next(iter(self._resident), None)
 
-    def note_demand(self, page_id: int) -> int | None:
+    def _promote(self, page_id: int) -> None:
+        """Protect a page, demoting LRU protected past the segment cap."""
+        entry = self._resident.get(page_id)
+        if entry is None:
+            return
+        entry["protected"] = True
+        entry["prefetched_unused"] = False
+        self._resident.move_to_end(page_id)
+        protected = [pid for pid, e in self._resident.items()
+                     if e["protected"]]
+        excess = len(protected) - self.protected_capacity
+        for pid in protected[:max(0, excess)]:
+            if pid != page_id:
+                self._resident[pid]["protected"] = False
+                self.counters["demotions"] += 1
+
+    def note_demand(self, page_id: int, *,
+                    resident_hit: bool = False) -> int | None:
         """Record a demand access; return the predicted next page.
 
         Stride first: a repeated delta predicts page+delta. Otherwise
@@ -143,8 +201,12 @@ class PredictivePageCache:
         self._last_demand = (self._last_demand + [page_id])[-3:]
         entry = self._resident.get(page_id)
         if entry is not None:
-            entry["protected"] = True
             entry["prefetched_unused"] = False
+            # Protection is earned by a resident hit, not first
+            # touch: a page faulted in by this very demand stays in
+            # probation until demanded again while resident.
+            if resident_hit:
+                self._promote(page_id)
         if len(self._last_demand) == 3:
             a, b, c = self._last_demand
             if b - a == c - b and c - b != 0:
@@ -352,17 +414,28 @@ class PagedSensorStore:
             # byte inside fields_json that broke JSON parsing.
             payload = self._raw_payload(raw_rows, payload_len)
         verdict = verify_page_payload(payload, bytes(ecc), page_hash)
+        # Hash-first accounting, priced into the reading: clean
+        # pages skip the syndrome walk and say so; ECC runs only
+        # when the hash fails.
+        if verdict.ecc_checked:
+            self.counters["ecc_checks"] += 1
+        else:
+            self.counters["ecc_skipped_hash_exact"] += 1
         if verdict.status == "UNKNOWN":
             self.counters["page_verify_unknown"] += 1
             return PageRead("UNKNOWN", page_id, verify_status="UNKNOWN",
-                            detail=verdict.detail)
+                            detail=verdict.detail,
+                            ecc_checked=verdict.ecc_checked,
+                            ecc_status=verdict.ecc_status)
         records = [json.loads(line) for line in
                    verdict.payload.decode().split("\n") if line]
         return PageRead("OK", page_id, records=records, source="fault",
                         verify_status=verdict.status,
                         corrected_bits=(verdict.ecc.corrected_bits
                                         if verdict.ecc else []),
-                        detail=verdict.detail)
+                        detail=verdict.detail,
+                        ecc_checked=verdict.ecc_checked,
+                        ecc_status=verdict.ecc_status)
 
     @staticmethod
     def _raw_payload(raw_rows, payload_len: int) -> bytes:
@@ -402,27 +475,35 @@ class PagedSensorStore:
         if not scan and self.cache.counters["demand_reads"] > 1:
             self.cache.counters["prefetchable_demands"] += 1
         entry = self.cache.get(page_id)
-        if entry is not None:
+        resident_hit = entry is not None
+        if resident_hit:
             was_prefetched = entry["prefetched_unused"]
             self.cache.counters["hits"] += 1
             if was_prefetched:
                 self.cache.counters["prefetch_useful"] += 1
             result = PageRead(
                 "OK", page_id, records=entry["records"],
-                source="prefetch_hit" if was_prefetched else "resident")
+                source="prefetch_hit" if was_prefetched else "resident",
+                verify_status=entry.get("verify_status", ""),
+                ecc_checked=entry.get("ecc_checked", False),
+                ecc_status=entry.get("ecc_status", ""))
         else:
             self.cache.counters["misses"] += 1
             self.cache.counters["faults"] += 1
             result = self._fault_in(page_id)
             if result.status != "OK":
                 return result
-            self.cache.admit(page_id, result.records, scan=scan)
+            self.cache.admit(page_id, result.records, scan=scan,
+                             verify_status=result.verify_status,
+                             ecc_checked=result.ecc_checked,
+                             ecc_status=result.ecc_status)
         if predict and not scan:
-            predicted = self.cache.note_demand(page_id)
+            predicted = self.cache.note_demand(
+                page_id, resident_hit=resident_hit)
             if predicted is not None:
                 self._prefetch(predicted)
         elif not scan:
-            self.cache.note_demand(page_id)
+            self.cache.note_demand(page_id, resident_hit=resident_hit)
         return result
 
     def _prefetch(self, page_id: int) -> None:
@@ -443,7 +524,15 @@ class PagedSensorStore:
         if result.status != "OK":
             self.cache.counters["mispredictions"] += 1
             return
-        self.cache.admit(page_id, result.records, prefetched=True)
+        if not self.cache.admit(
+                page_id, result.records, prefetched=True,
+                verify_status=result.verify_status,
+                ecc_checked=result.ecc_checked,
+                ecc_status=result.ecc_status):
+            # Admission bypassed (probation full of unused
+            # prefetches / protected hot set): the read was wasted,
+            # counted as such -- never silently dropped.
+            self.cache.counters["mispredictions"] += 1
 
     @_locked
     def scan_pages(self, page_ids=None) -> list[PageRead]:
@@ -509,6 +598,19 @@ class PagedSensorStore:
                                       for v in transitions.values()),
             "evictions": c["evictions"],
             "admission_bypassed": c["admission_bypassed"],
+            "demotions": c["demotions"],
+            # Resident bound, stated: capacity sealed pages (half
+            # protectable) of records_per_page records each, plus
+            # the pinned open page. Nothing resident beyond this.
+            "resident_capacity_pages": self.cache.capacity,
+            "protected_capacity_pages": self.cache.protected_capacity,
+            "max_resident_records": (self.cache.capacity
+                                     * self.records_per_page),
+            # Hash-first ECC accounting: checks actually run vs
+            # skipped because the page hash was exact.
+            "ecc_checks": self.counters["ecc_checks"],
+            "ecc_skipped_hash_exact":
+                self.counters["ecc_skipped_hash_exact"],
             "unknown": unknown,
         }
 

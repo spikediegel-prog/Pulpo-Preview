@@ -31,6 +31,16 @@ DEFAULT_COSTS = {
     "extra": 5,       # an observation that belongs to no true position
 }
 DEFAULT_MARGIN_THRESHOLD = 3   # best must beat second-best by this much
+# Stated input cap (Beta finding, 2026-12-15: 512 records OOM-killed at
+# 5.0 GB RSS). A sealed page holds 64 records; 256 is four pages of
+# headroom. Beyond the cap the answer is UNKNOWN, stated -- never an
+# unbounded trellis, and never a guessed reconstruction.
+MAX_RECONSTRUCT_SPAN = 256
+# Reachable-state budget: adversarial observation shapes (random seqs)
+# can still grow the trellis combinatorially inside the span cap.
+# Exceeding the budget reads UNKNOWN, stated -- bounded work, never
+# an unbounded decode and never a forced fit.
+MAX_TRELLIS_STATES = 250_000
 
 
 @dataclass
@@ -64,38 +74,145 @@ def reconstruct(observations, *, expected_start=None, expected_end=None,
         expected_start = min(seqs) if seqs else 0
     if expected_end is None:
         expected_end = max(seqs) if seqs else expected_start - 1
+    span = expected_end - expected_start + 1
+    if span > MAX_RECONSTRUCT_SPAN or len(obs) > MAX_RECONSTRUCT_SPAN:
+        return Reconstruction(
+            "UNKNOWN",
+            detail=f"input beyond stated cap {MAX_RECONSTRUCT_SPAN} "
+                   f"(span {span}, observations {len(obs)}); "
+                   "reconstruct per sealed page, not unbounded")
     positions = list(range(expected_start, expected_end + 1))
+    n, m = len(positions), len(obs)
 
     # Trellis state: (next true position index, next observation index,
-    # last placed event). Every transition advances i, j, or both, so
-    # the trellis is a DAG: settle states from the end backwards,
-    # keeping the two best distinct completions per state so the final
-    # margin is best-vs-second-best complete explanations.
-    events = {None} | {o.get("event") for o in obs}
-    emitted_marks = {None} | set(positions)
-    n, m = len(positions), len(obs)
-    states = [(i, j, e, last) for i in range(n + 1) for j in range(m + 1)
-              for e in events for last in emitted_marks]
-    states.sort(key=lambda st: -(st[0] + st[1]))
+    # last placed event, last emitted seq). Two changes from the first
+    # build, both semantics-preserving:
+    # 1. Only states reachable from the start are settled. The first
+    #    build enumerated the full cross product, including the
+    #    last-emitted dimension -- that is what OOM-killed on Beta.
+    # 2. Completions are backpointer nodes (cost, emitted chunk node,
+    #    edits chunk node), not copied tuples, so memory is O(states),
+    #    not O(states x sequence length).
+    # Every transition advances i, j, or both, so the trellis is a DAG:
+    # settle reachable states from the end backwards, keeping the two
+    # best distinct completions per state so the final margin is
+    # best-vs-second-best complete explanations.
+    # Canonicalize last-emitted: it is only ever compared against the
+    # seq of a remaining observation (duplicate check), so two values
+    # that no remaining observation can tell apart are the same state.
+    # Replace it with the largest remaining seq it covers, or None.
+    # In common traffic that collapses the dimension almost entirely;
+    # semantics are unchanged (verified against the first build).
+    from bisect import bisect_right
+    suffix_seqs = [[] for _ in range(m + 1)]
+    seen = set()
+    for j in range(m - 1, -1, -1):
+        seq = obs[j].get("seq")
+        if isinstance(seq, int) and positions and seq >= positions[0]:
+            seen.add(seq)
+        suffix_seqs[j] = sorted(seen)
+
+    def canonical(state):
+        i, j, last_event, last_emitted = state
+        if last_emitted is None:
+            return state
+        seqs = suffix_seqs[j] if j <= m else []
+        k = bisect_right(seqs, last_emitted)
+        return (i, j, last_event, seqs[k - 1] if k else None)
+
+    start = (0, 0, None, None)
+    reachable = {start}
+    stack = [start]
+    transitions_from = {}
+    while stack:
+        state = stack.pop()
+        steps = [(canonical(nxt), step) for nxt, step in _transitions(
+            state[0], state[1], state[2], state[3],
+            0, (), (), positions, obs, legal_transitions, costs)]
+        transitions_from[state] = steps
+        for nxt, _step in steps:
+            if nxt not in reachable:
+                reachable.add(nxt)
+                stack.append(nxt)
+        if len(reachable) > MAX_TRELLIS_STATES:
+            return Reconstruction(
+                "UNKNOWN",
+                detail=f"trellis budget {MAX_TRELLIS_STATES} states "
+                       "exceeded; observation shape too damaged to "
+                       "decode within bounds")
+
+    def materialize(node):
+        chunks = []
+        while node is not None:
+            chunk, node = node
+            chunks.append(chunk)
+        return tuple(item for chunk in chunks for item in chunk)
+
+    def compare_nodes(a, b):
+        # Lexicographic compare of two chunk chains without
+        # materializing either sequence.
+        while True:
+            if a is b:
+                return 0
+            if a is None:
+                return -1
+            if b is None:
+                return 1
+            for x, y in zip(a[0], b[0]):
+                if x != y:
+                    return -1 if x < y else 1
+            if len(a[0]) != len(b[0]):
+                # Shorter chunk continues into its tail; compare the
+                # remainder against the other chunk's remainder by
+                # re-chunking -- rare, fall back to materialized.
+                ma, mb = materialize(a), materialize(b)
+                return (ma > mb) - (ma < mb)
+            a, b = a[1], b[1]
+
+    from functools import cmp_to_key
+
+    def compare_candidates(a, b):
+        if a[0] != b[0]:
+            return -1 if a[0] < b[0] else 1
+        order = compare_nodes(a[1], b[1])
+        return order or compare_nodes(a[2], b[2])
+
+    # Completion: (cost, emitted node, edits node, emitted hash,
+    # edits hash). Hashes are structural and O(1) per candidate, so
+    # dedupe never materializes a sequence; a hash match is verified
+    # exactly before two completions are treated as one explanation.
+    empty_hash = hash(())
     best_from: dict = {}
-    for i, j, last_event, last_emitted in states:
+    for state in sorted(reachable, key=lambda st: -(st[0] + st[1])):
+        i, j = state[0], state[1]
         if i >= n and j >= m:
-            best_from[(i, j, last_event, last_emitted)] = [(0, (), ())]
+            best_from[state] = [(0, None, None, empty_hash, empty_hash)]
             continue
         candidates = []
-        for state, (step, emitted, edits) in _transitions(
-                i, j, last_event, last_emitted, 0, (), (),
-                positions, obs, legal_transitions, costs):
-            for tail_cost, tail_emitted, tail_edits in best_from.get(state, []):
-                candidates.append((step + tail_cost,
-                                   emitted + tail_emitted,
-                                   edits + tail_edits))
-        candidates = sorted(set(candidates),
-                            key=lambda p: (p[0], p[1], p[2]))
-        best_from[(i, j, last_event, last_emitted)] = candidates[:2]
-    frontier = {(0, 0, None, None): best_from.get((0, 0, None, None), [])}
+        for nxt, (step, emitted, edits) in transitions_from[state]:
+            for tail in best_from.get(nxt, []):
+                candidates.append((
+                    step + tail[0],
+                    (emitted, tail[1]) if emitted else tail[1],
+                    (edits, tail[2]) if edits else tail[2],
+                    hash((emitted, tail[3])) if emitted else tail[3],
+                    hash((edits, tail[4])) if edits else tail[4]))
+        distinct = []
+        for cand in candidates:
+            duplicate = False
+            for kept in distinct:
+                if (cand[0], cand[3], cand[4]) == (kept[0], kept[3], kept[4]) \
+                        and materialize(cand[1]) == materialize(kept[1]) \
+                        and materialize(cand[2]) == materialize(kept[2]):
+                    duplicate = True
+                    break
+            if not duplicate:
+                distinct.append(cand)
+        distinct.sort(key=cmp_to_key(compare_candidates))
+        best_from[state] = distinct[:2]
 
-    finals = list(frontier.get((0, 0, None, None), []))
+    finals = [(cost, materialize(emitted), materialize(edits))
+              for cost, emitted, edits, _eh, _xh in best_from.get(start, [])]
     if not finals:
         return Reconstruction(
             "UNKNOWN", detail="no legal path explains the observations")

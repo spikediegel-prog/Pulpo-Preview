@@ -139,30 +139,52 @@ class PageVerifyResult:
     payload: bytes | None = None
     ecc: EccResult | None = None
     detail: str = ""
+    # ECC accounting, stated on every result: hash-first means a
+    # hash-exact page does not pay the syndrome walk, and the result
+    # says so instead of claiming an ECC check that never ran.
+    ecc_checked: bool = False
+    ecc_status: str = "not_checked_hash_exact"
 
 
 def verify_page_payload(payload: bytes, ecc: bytes,
                         expected_hash: str) -> PageVerifyResult:
-    """Correction proposes, the exact hash disposes.
+    """Hash first; correction proposes, the exact hash disposes.
 
-    Clean ECC + hash match: VERIFIED_CLEAN. Single-bit damage whose
-    proposed correction then hashes exactly: CORRECTED_AND_HASH_VERIFIED,
-    with every corrected bit reported. Anything else -- double-bit
-    damage, forged ECC, hash mismatch after correction -- is UNKNOWN.
-    The damaged bytes are never handed back as if they were good.
+    The page hash is exactness; ECC is redundancy for locating
+    damage. So: hash-exact payload -> VERIFIED_CLEAN without paying
+    the pure-Python syndrome walk (Beta 2026-12-15: ECC verify
+    dominated cold-fault cost), with ecc_checked=False stated --
+    never a silent claim that ECC was verified. Corrupt/forged ECC
+    beside a hash-exact payload therefore does not impeach the
+    payload, and is not reported as known-good either: ECC state is
+    "not_checked_hash_exact" until a scrub or a damaged read checks
+    it. Only when the hash fails does ECC run: single-bit damage
+    whose proposed correction then hashes exactly is
+    CORRECTED_AND_HASH_VERIFIED with every corrected bit reported;
+    double-bit damage, forged ECC beside damaged payload, or hash
+    mismatch after correction all read UNKNOWN. The damaged bytes
+    are never handed back as if they were good.
     """
+    if hashlib.sha256(payload).hexdigest() == expected_hash:
+        return PageVerifyResult(
+            "VERIFIED_CLEAN", payload=payload,
+            detail="hash exact; ECC not consulted (hash-first fast path)",
+            ecc_checked=False, ecc_status="not_checked_hash_exact")
     result = ecc_check(payload, ecc)
     if result.status in ("double_error", "invalid"):
-        return PageVerifyResult("UNKNOWN", ecc=result, detail=result.detail)
+        return PageVerifyResult("UNKNOWN", ecc=result,
+                                detail=result.detail,
+                                ecc_checked=True, ecc_status=result.status)
     candidate = result.payload if result.payload is not None else payload
-    digest = hashlib.sha256(candidate).hexdigest()
-    if digest != expected_hash:
+    if hashlib.sha256(candidate).hexdigest() != expected_hash:
         return PageVerifyResult(
             "UNKNOWN", ecc=result,
-            detail="hash mismatch after ECC check; correction not accepted")
-    if result.status == "clean":
-        return PageVerifyResult("VERIFIED_CLEAN", payload=candidate,
-                                ecc=result, detail="ECC clean, hash exact")
+            detail="hash mismatch after ECC check; correction not accepted",
+            ecc_checked=True, ecc_status=result.status)
+    # Hash failed on the stored bytes but the ECC proposal hashes
+    # exactly. (result.status "clean" here would mean the stored
+    # payload already hashed exact, handled above.)
     return PageVerifyResult(
         "CORRECTED_AND_HASH_VERIFIED", payload=candidate, ecc=result,
-        detail=f"corrected bits {result.corrected_bits}, hash then exact")
+        detail=f"corrected bits {result.corrected_bits}, hash then exact",
+        ecc_checked=True, ecc_status=result.status)

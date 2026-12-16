@@ -115,6 +115,35 @@ class PredictiveCacheTests(unittest.TestCase):
         store.read_page(3)                  # predicts page 4: no such page
         self.assertGreaterEqual(store.sensor_reading()["mispredictions"], 1)
 
+    def test_sequential_recall_at_same_resident_bound(self):
+        # Beta 2026-12-15: sequential recall 0.226 at resident=8 --
+        # every demanded page became protected forever and prefetch
+        # admission was bypassed once the set filled. Segmented
+        # protection (cap = half) + never evicting an unused
+        # prefetch must restore recall at the SAME bound.
+        store = filled_store(pages=32, per_page=4, resident_pages=8)
+        store.cache._resident.clear()
+        for pid in range(1, 33):
+            self.assertEqual(store.read_page(pid).status, "OK")
+        reading = store.sensor_reading()
+        self.assertGreaterEqual(reading["prefetch_recall"], 0.9)
+        self.assertLessEqual(len(reading["resident_pages"]), 8)
+        self.assertEqual(reading["resident_capacity_pages"], 8)
+        self.assertEqual(reading["protected_capacity_pages"], 4)
+        self.assertEqual(reading["max_resident_records"], 8 * 4)
+        protected = [pid for pid, e in store.cache._resident.items()
+                     if e["protected"]]
+        self.assertLessEqual(len(protected), 4)
+
+    def test_hot_set_coverage_unchanged_by_segmentation(self):
+        store = filled_store(pages=8, per_page=4, resident_pages=8)
+        store.cache._resident.clear()
+        for pid in [1, 2, 3, 2, 3, 4, 2, 3, 4, 5] * 4:
+            store.read_page(pid)
+        reading = store.sensor_reading()
+        self.assertGreaterEqual(reading["demand_coverage"], 0.9)
+        self.assertEqual(reading["mispredict_waste"], 0)
+
     def test_scan_does_not_flush_hot_pages(self):
         store = filled_store(pages=8, resident_pages=3)
         store.cache._resident.clear()
@@ -148,14 +177,52 @@ class HammingTests(unittest.TestCase):
         self.assertEqual(result.status, "UNKNOWN")
         self.assertIsNone(result.payload)
 
-    def test_forged_ecc_fail_closed(self):
+    def test_forged_ecc_clean_hash_stated_not_silent(self):
+        # Hash-first semantics, pinned: the hash is exactness, ECC
+        # is redundancy. Forged ECC beside a hash-exact payload does
+        # not impeach the payload -- and is never claimed clean:
+        # ecc_checked=False, ecc_status states it was not consulted.
         ecc = bytearray(ecc_encode(self.PAYLOAD))
         ecc[0] ^= 0xFF                      # forged/tampered ECC byte
         result = verify_page_payload(
             self.PAYLOAD, bytes(ecc),
             hashlib.sha256(self.PAYLOAD).hexdigest())
+        self.assertEqual(result.status, "VERIFIED_CLEAN")
+        self.assertEqual(result.payload, self.PAYLOAD)
+        self.assertFalse(result.ecc_checked)
+        self.assertEqual(result.ecc_status, "not_checked_hash_exact")
+
+    def test_forged_ecc_damaged_payload_fail_closed(self):
+        # Forged ECC + damaged payload: hash fails, ECC runs, the
+        # proposal cannot hash exact -> UNKNOWN. Fail closed.
+        ecc = bytearray(ecc_encode(self.PAYLOAD))
+        ecc[0] ^= 0xFF
+        damaged = bytearray(self.PAYLOAD)
+        damaged[10] ^= 0x08
+        result = verify_page_payload(
+            bytes(damaged), bytes(ecc),
+            hashlib.sha256(self.PAYLOAD).hexdigest())
         self.assertEqual(result.status, "UNKNOWN")
         self.assertIsNone(result.payload)
+        self.assertTrue(result.ecc_checked)
+
+    def test_clean_page_skips_ecc_walk(self):
+        # Fast-path evidence: clean page, ECC not consulted; the
+        # store reading prices checks vs hash-exact skips.
+        result = verify_page_payload(
+            self.PAYLOAD, ecc_encode(self.PAYLOAD),
+            hashlib.sha256(self.PAYLOAD).hexdigest())
+        self.assertEqual(result.status, "VERIFIED_CLEAN")
+        self.assertFalse(result.ecc_checked)
+        store = filled_store(pages=2, resident_pages=1)
+        store.cache._resident.clear()
+        read = store.read_page(1, predict=False)
+        self.assertEqual(read.status, "OK")
+        self.assertFalse(read.ecc_checked)
+        self.assertEqual(read.ecc_status, "not_checked_hash_exact")
+        reading = store.sensor_reading()
+        self.assertGreaterEqual(reading["ecc_skipped_hash_exact"], 1)
+        self.assertEqual(reading["ecc_checks"], 0)
 
     def test_store_page_single_bit_damage_corrected_reported(self):
         store = filled_store(pages=2, resident_pages=1)
@@ -200,6 +267,34 @@ class PrmlTests(unittest.TestCase):
         result = reconstruct([{"seq": 0, "event": "execution"}],
                              legal_transitions=grammar)
         self.assertEqual(result.status, "UNKNOWN")
+
+    def test_512_records_unknown_bounded_not_oom(self):
+        # Beta 2026-12-15: 512 records OOM-killed (5.0 GB RSS).
+        # Beyond the stated 256 cap: UNKNOWN, stated, immediate.
+        import time as _time
+        obs = [{"seq": s} for s in range(512)]
+        t0 = _time.monotonic()
+        result = reconstruct(obs, expected_start=0, expected_end=511)
+        self.assertLess(_time.monotonic() - t0, 1.0)
+        self.assertEqual(result.status, "UNKNOWN")
+        self.assertIsNone(result.sequence)
+        self.assertIn("cap", result.detail)
+
+    def test_huge_seq_outlier_bounded(self):
+        # One huge seq previously built a billion-entry positions
+        # list; the span cap reads UNKNOWN instead.
+        result = reconstruct([{"seq": 0}, {"seq": 10 ** 9}])
+        self.assertEqual(result.status, "UNKNOWN")
+        self.assertIn("cap", result.detail)
+
+    def test_page_scale_semantics_unchanged(self):
+        obs = [{"seq": s} for s in range(64) if s % 17 != 16]
+        result = reconstruct(obs, expected_start=0, expected_end=63)
+        self.assertEqual(result.status, "RECONSTRUCTED_WITH_BOUNDARIES")
+        self.assertEqual(result.edits, ["record 16 missing",
+                                        "record 33 missing",
+                                        "record 50 missing"])
+        self.assertEqual(len(result.sequence), 61)
 
     def test_never_pass_and_deterministic(self):
         obs = [{"seq": s} for s in (0, 1, 3, 4)]

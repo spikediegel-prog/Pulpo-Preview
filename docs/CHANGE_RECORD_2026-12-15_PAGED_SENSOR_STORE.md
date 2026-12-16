@@ -151,3 +151,51 @@ pages with pool/bus shutdown); combined targeted run with
 **57 tests OK**. Authority unchanged, canonical mutations none,
 claim classification unchanged: design Proposed, tests Verified for
 what ran, performance Unknown pending the Beta stage.
+
+## Update — Beta measurement and "Fix all three" (Mike, 2026-12-15 23:32)
+
+Beta run at `7187658` (Public Beta, idle class, repeats 5,
+Hamming/PRML n=20; full note + JSON in the goal workspace):
+common-calls coverage 0.988 (79/80), precision 0.80, zero
+mispredict waste, transition table 5 states / 7 entries;
+scan-after-hot 3/3; real dispatch 129 published / 129 appended /
+0 errors, RECORDED. Three concerns found; Mike directed fixing
+all three in this layer. PR #240 stays draft/unmerged.
+
+1. **PRML OOM at 512 records** (5.0 GB RSS, exit 137; cubic
+   trellis). Fix: reachable-states-only settling, last-emitted
+   canonicalization, backpointer completions; stated bounds --
+   span/observation cap 256 and 250,000-state trellis budget,
+   both UNKNOWN. Also closes the huge-seq outlier hole
+   (billion-entry positions list). Evidence: 1,200-case fuzz
+   equivalence vs the original build, 0 mismatches (re-run
+   locally after applying); regression tests pin 512-record
+   UNKNOWN bounded, huge-seq UNKNOWN, page-scale semantics.
+2. **Sequential recall 0.226 at resident=8** (prediction fine;
+   every demanded page became protected forever and prefetch
+   admission was bypassed once the set filled). Fix: segmented
+   resident set -- protected segment capped at half capacity
+   with LRU demotion, protection earned only by a resident
+   demand hit, scan/prefetch admission never evicts an unused
+   prefetch. Same resident bound; memory bound stated in the
+   reading (capacity pages x records_per_page + pinned open
+   page). Tests pin sequential recall >= 0.9 at resident=8,
+   hot-set coverage unchanged, scan resistance unchanged.
+3. **Hamming verify dominated cold fault** (16.03 ms cold vs
+   0.017 ms resident; 57.33 ms at 64 KiB pure Python). Fix:
+   hash-first page read. Hash-exact -> VERIFIED_CLEAN with
+   `ecc_checked=False` / `ecc_status=not_checked_hash_exact`
+   stated and counted (`ecc_checks` vs
+   `ecc_skipped_hash_exact`); ECC runs only when the hash
+   fails, correction proposes and hash disposes as before.
+   Semantics pinned by test: corrupt/forged ECC beside a
+   hash-exact payload does not impeach the payload and is
+   never claimed clean; forged ECC beside damaged payload and
+   double-bit damage still fail closed UNKNOWN.
+
+Evidence: `tests.test_paged_sensor_store` **33 tests OK**;
+combined with dispatch sensors (14) and sideband (17):
+**64 tests OK**. Authority unchanged, canonical mutations
+none, no-authority AST test green. Beta re-measurement of the
+affected numbers follows in the goal workspace results note
+(Verified only for Beta at the stated commit/load class).

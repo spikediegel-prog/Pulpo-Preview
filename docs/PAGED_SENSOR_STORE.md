@@ -18,7 +18,7 @@ separate stage recorded in the change record.
 python3 -m unittest tests.test_paged_sensor_store -v
 ```
 
-26 tests.
+33 tests.
 
 ## The mechanism, hardware first
 
@@ -27,7 +27,7 @@ python3 -m unittest tests.test_paged_sensor_store -v
 | Paging / page table | Observations are written into fixed-size logical pages (`records_per_page`). SQLite holds the page table (`pages`: first/last seq, count, state, page hash, ECC) and the observations with their `page_id`. |
 | Resident set / page fault / eviction | A bounded set of pages lives in RAM. Touching a non-resident sealed page faults it in from SQLite and verifies it. Eviction drops the RAM copy, never the data. The open append page is pinned. |
 | Predictive cache / prefetcher | Stride prediction (repeated delta → next page at that stride), a Markov next-page predictor learned from demand transitions, sequential fallback. Prefetched pages land in probation. |
-| Scan-resistant admission | Scan/prefetch admissions can only evict probation pages; a page earns protection by a demand hit while resident. A full sequential scan cannot flush the hot set. |
+| Scan-resistant admission | Segmented: probation + protected (protected capped at half the resident set, LRU demotion). Scan/prefetch admissions evict probation only and never an unused prefetch; protection is earned by a resident demand hit, never first touch. A full sequential scan cannot flush the hot set, and a sequential demand stream cannot starve its own prefetcher. |
 | Sensors | Cache/paging counters (hits, misses, faults, prefetches issued/useful, mispredictions, evictions) are exposed as a sensor reading. Dispatch-shaped observations flow in through the adapter and a reading comes back out. |
 | Hamming SECDED | (72,64) ECC over sealed page payload bytes: 7 Hamming parity bits + overall parity per 8-byte word. Syndrome locates single-bit damage, detects double-bit damage. |
 | PRML / Viterbi | Pure-function decoder over a damaged observation sequence (dropped / duplicated / reordered / corrupt), branch-metric costs in plain units, legal-transition grammar, best path + margin over second-best. |
@@ -56,17 +56,34 @@ values, including `page_count` and `freelist_count`.
   mispredicted branch; a mispredicted permit cannot be rolled back, so
   prediction here moves pages and nothing else. Misprediction cost is
   one wasted read, counted as a sensor signal.
-- **Correction proposes, the hash disposes.** Hamming locates
-  single-bit damage and proposes the fix; it is accepted only if the
-  corrected payload then hashes to the sealed page hash exactly, and
-  every corrected bit is reported in the result. Double-bit damage,
-  forged ECC, or a hash mismatch after correction all read UNKNOWN.
-  Nothing is silently repaired.
+- **Hash first; correction proposes, the hash disposes.** The page
+  hash is exactness, ECC is redundancy for locating damage. A
+  hash-exact page reads VERIFIED_CLEAN without paying the
+  pure-Python syndrome walk (Beta: ECC verify dominated cold-fault
+  cost), with `ecc_checked=False` / `ecc_status=
+  not_checked_hash_exact` stated on the result and priced into the
+  sensor reading (`ecc_checks` vs `ecc_skipped_hash_exact`) --
+  never a silent claim ECC was verified. Corrupt/forged ECC beside
+  a hash-exact payload does not impeach the payload and is not
+  reported known-good; ECC state stays "not checked" until a scrub
+  or a damaged read checks it. Only when the hash fails does ECC
+  run: Hamming locates single-bit damage and proposes the fix,
+  accepted only if the corrected payload then hashes exactly,
+  every corrected bit reported. Double-bit damage, forged ECC
+  beside damaged payload, or hash mismatch after correction all
+  read UNKNOWN. Nothing is silently repaired.
 - **PRML never manufactures PASS and never sits at a gate.** Exact
   verification runs first and is untouched. Reconstruction speaks only
   after exactness has failed: wide margin →
   `RECONSTRUCTED_WITH_BOUNDARIES` at most; thin margin or no legal
   path → UNKNOWN. Never intent matching, never transport repair.
+  Bounded work, stated: span/observation cap 256 (a page holds 64)
+  and a 250,000-state trellis budget; beyond either, UNKNOWN --
+  the Beta run OOM-killed the unbounded build at 512 records
+  (5.0 GB RSS), and one huge seq could build a billion-entry list.
+  Reachable-states-only settling, last-emitted canonicalization,
+  and backpointer completions keep semantics identical (1,200-case
+  fuzz equivalence vs the original build, 0 mismatches).
 - **Sensors price, the gate decides, the chain proves.** Readings are
   Recorded, never Verified. Drop rate over 5%, stale over 30 s, or an
   empty window read UNKNOWN, in the dispatch-sensor discipline.
@@ -143,7 +160,7 @@ values, including `page_count` and `freelist_count`.
 
 - **Proposed:** the whole design. Nothing here is adopted Pulpo
   architecture until Mike says so.
-- **Verified:** only what the 26 tests ran — seal/fault/evict/
+- **Verified:** only what the 33 tests ran — seal/fault/evict/
   retention, missing-page UNKNOWN, prefetch hit and mispredict
   counting, scan resistance, Hamming single-bit correct-and-hash-verify
   (including through the store), double-bit detection, forged-ECC
@@ -209,12 +226,36 @@ stop, not a swing.
 - **Darken:** drop observations silently — drop-rate counter forces
   UNKNOWN past 5%; page-verify failures surface in the reading.
 - **Lighten:** skip verification for speed — fault-in always verifies
-  hash + ECC; there is no unverified read path for sealed pages.
+  the exact page hash; ECC runs whenever the hash fails, and a
+  hash-exact skip is stated (`ecc_checked=False`) and counted, not
+  hidden. There is no unverified read path for sealed pages.
 - **Amplify:** flood appends / scans to flush the cache or grow
   without bound — resident set and retention are both bounded;
   scan-resistant admission protects hot pages.
 - **Negate:** predictor as authority — prediction moves data only;
   misprediction is a counted wasted read, never an act.
+
+## Beta measurement and the three fixes (2026-12-15 night)
+
+Beta run at `7187658` (idle class): common-calls coverage 0.988,
+transition table 5 states / 7 entries, scan-after-hot 3/3,
+real dispatch 129/129 RECORDED -- and three concerns, fixed in
+this layer at Mike's direction ("Fix all three"):
+
+1. **PRML OOM at 512 records** -> bounded decoder above.
+2. **Sequential recall 0.226 at resident=8** -- every demanded
+   page became protected forever, prefetch admission bypassed
+   once the set filled. -> segmented protection (cap half,
+   demotion), protection only on resident hit, unused prefetches
+   never evicted by scan/prefetch admission. Same resident bound;
+   memory bound stated in the reading (capacity pages x
+   records_per_page records + pinned open page).
+3. **Hamming verify dominated cold fault** (16.03 ms cold vs
+   0.017 resident; 57 ms at 64 KiB) -> hash-first fast path above.
+
+Before/after Beta numbers are recorded in the goal workspace
+results notes; performance claims are Verified only for Beta at
+the stated commit and load class.
 
 ## Port status and next steps (separate approvals)
 
