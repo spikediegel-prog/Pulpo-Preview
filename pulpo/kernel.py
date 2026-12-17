@@ -25,6 +25,7 @@ from .authority import (
 )
 from .audit_parallel import AuditVerificationEngine, audit_row_has_valid_types
 from .gpu_acceleration import GpuAuditVerifier
+from .kernel_wiring import KernelWiringGate, WiringConfig
 from .ceremony import CeremonyEvidence, CeremonyTrust, CeremonyVerifier
 from .state import (
     AUDIT_SIGNATURE_ALGORITHMS,
@@ -565,8 +566,12 @@ class GovernanceKernel:
         veto_verifier: ApprovalVerifier | None = None,
         fallback_verifier: ApprovalVerifier | None = None,
         presenter_verifiers: dict[str, PresenterVerifier] | None = None,
+        wiring: WiringConfig | None = None,
     ) -> None:
         self.policy = policy
+        # Feature-flagged narrow-only adoption (Austin sequence);
+        # None/disabled = exact legacy behavior.
+        self._wiring = KernelWiringGate(wiring) if wiring is not None else None
         self._secret = secret or secrets.token_bytes(32)
         # Only explicitly configured keys define a durable issuer identity.
         # The default random per-process key must not invalidate shared-state
@@ -786,6 +791,27 @@ class GovernanceKernel:
             "envelope_hash": envelope.envelope_hash,
         }
 
+    def wiring_reading(self) -> dict[str, Any]:
+        """Read-only wiring status; grants/mutates nothing."""
+        if self._wiring is None:
+            return {"schema": "pulpo.kernel-wiring.v1", "flags": {},
+                    "authority_effect": "none", "boundary": "not adopted"}
+        return self._wiring.reading()
+
+    def _wiring_narrow(self, intent: Intent, digest: str,
+                       presenter: str | None, *,
+                       approval_path: bool = False) -> Decision | None:
+        if self._wiring is None:
+            return None
+        verdict = self._wiring.narrow(
+            intent, intent_hash=self.intent_hash(intent),
+            policy_hash=self.policy_hash, presenter=presenter)
+        if verdict.outcome == "deny":
+            return self._decide("deny", verdict.reason, digest)
+        if verdict.outcome == "require_approval" and not approval_path:
+            return self._decide("require_approval", verdict.reason, digest)
+        return None
+
     def lock_target(self, target_id: str, intent: Intent, *, version: int = 1) -> LockedTarget:
         """Record an exact proposed target without granting authority."""
 
@@ -907,6 +933,9 @@ class GovernanceKernel:
         failure = self._policy_failure(intent)
         if failure:
             return self._decide("deny", failure, digest)
+        narrowed = self._wiring_narrow(intent, digest, presenter)
+        if narrowed is not None:
+            return narrowed
         if intent.action in self.policy.approval_actions:
             return self._decide("require_approval", "approval_required", digest)
 
@@ -978,6 +1007,9 @@ class GovernanceKernel:
         failure = self._policy_failure(intent)
         if failure:
             return self._decide("deny", failure, digest)
+        narrowed = self._wiring_narrow(intent, self.intent_hash(intent), None, approval_path=True)
+        if narrowed is not None:
+            return narrowed
         if intent.action not in self.policy.approval_actions:
             if not isinstance(envelope, ApprovalEnvelope):
                 return self._decide("deny", "approval_envelope_invalid", digest)
