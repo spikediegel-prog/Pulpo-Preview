@@ -522,6 +522,121 @@ def _patches_command(args: argparse.Namespace) -> int:
     return 0
 
 
+
+def _signer_store(args):
+    from .signer_enrollment import (
+        SignerEnrollmentStore, default_store_directory)
+    return SignerEnrollmentStore(args.store or default_store_directory())
+
+
+def _signers_command(args) -> int:
+    """Durable signer enrollment: operator surface, grants nothing.
+
+    Enrollment pins public material + bounds under a named human.
+    The signer lane stays flag-off until deployment enables it; the
+    four checks and permit gate decide every act.
+    """
+    from .signer_adapters import Bounds
+    from .signer_enrollment import (
+        EnrollmentStoreError, SignerEnrollmentStore,
+        default_store_directory)
+    store_dir = args.store or default_store_directory()
+    try:
+        if args.signers_command == "verify-store":
+            reading = SignerEnrollmentStore.inspect(store_dir)
+            if args.json:
+                print(json.dumps(reading, indent=2))
+            else:
+                print(f"{reading['verdict']}: signer enrollment store "
+                      f"at {store_dir}")
+                if reading.get("detail"):
+                    print(reading["detail"])
+                print(f"signers: {len(reading.get('signers') or {})}")
+            return 0 if reading["verdict"].startswith("PASS") else 1
+        store = _signer_store(args)
+        if args.signers_command == "list":
+            reading = store.load().reading()
+            if args.json:
+                print(json.dumps(reading, indent=2))
+            else:
+                print(f"{reading['verdict']}: "
+                      f"{len(reading['signers'])} enrolled signer(s), "
+                      f"{reading['entry_count']} ledger entries")
+                for signer in reading["signers"].values():
+                    print(f"- {signer['signer_id']} [{signer['kind']}] "
+                          f"{signer['status']} "
+                          f"fp={signer['fingerprint_short']} "
+                          f"identity={signer['identity']} "
+                          f"verbs={','.join(signer['bounds']['verbs'])} "
+                          f"generation={signer['generation']}")
+                    for boundary in signer["boundaries"]:
+                        print(f"  boundary: {boundary}")
+            return 0
+        if args.signers_command == "enroll-x509":
+            def read_capped(path, what):
+                data = Path(path).read_bytes()
+                if len(data) > 262144:
+                    raise ValueError(f"{what} file too large")
+                return data
+            if args.revocation_mode in ("ocsp", "crl_or_ocsp"):
+                print("UNKNOWN: OCSP needs a deployment callback and "
+                      "cannot enroll durably from the CLI; use --crl "
+                      "with --revocation-mode crl, or explicit "
+                      "none_explicit")
+                return 1
+            now_ns = time.time_ns()
+            record = store.enroll_x509(
+                signer_id=args.signer_id,
+                leaf_certificate=read_capped(args.leaf, "leaf"),
+                trust_anchors=[read_capped(a, "trust anchor")
+                               for a in args.ca],
+                intermediates=[read_capped(c, "intermediate")
+                               for c in args.intermediate],
+                expected_identities=args.identity,
+                bounds=Bounds(
+                    verbs=tuple(args.verb),
+                    target_prefixes=tuple(args.target_prefix),
+                    max_amount=args.max_amount,
+                    envelope_hash=args.envelope_hash),
+                validity={
+                    "not_before_ns": now_ns,
+                    "not_after_ns": now_ns + int(
+                        args.validity_days * 86400 * 1_000_000_000),
+                },
+                revocation_mode=args.revocation_mode,
+                crls=[read_capped(c, "CRL") for c in args.crl],
+                allow_cn_identity=args.allow_cn_identity,
+                generation=args.generation,
+                enrolled_by=args.enrolled_by,
+            )
+            print(f"PASS: enrolled {record['signer_id']} "
+                  f"fp={record['fingerprint_short']} "
+                  f"identity={record['identity']}")
+            for boundary in record["boundaries"]:
+                print(f"boundary: {boundary}")
+            print("Enrollment grants nothing by itself; the signer "
+                  "lane stays flag-off until deployment enables it.")
+            return 0
+        if args.signers_command == "enroll-webauthn":
+            print("UNKNOWN: WebAuthn enrollment runs as a browser "
+                  "ceremony in the Control Center Signers page "
+                  "(trusted origin, user verification on device). "
+                  "The CLI does not accept attestation files or "
+                  "private material.")
+            return 1
+        if args.signers_command == "revoke":
+            record = store.revoke(
+                args.signer_id, revoked_by=args.revoked_by,
+                reason=args.reason)
+            print(f"PASS: revoked {record['signer_id']} "
+                  f"({args.reason})")
+            return 0
+    except EnrollmentStoreError as exc:
+        print(f"{exc.verdict}: {exc.reason}")
+        return 1
+    raise ValueError(f"unknown signers command: {args.signers_command}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pulpo")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -700,6 +815,67 @@ def build_parser() -> argparse.ArgumentParser:
     patches_show.add_argument("--store", help="patch store JSON path (default: the shipped store)")
     patches_show.add_argument("--json", action="store_true", help="machine-readable output")
     patches_show.set_defaults(func=_patches_command)
+
+
+    signers = subparsers.add_parser(
+        "signers",
+        help="durable signer enrollment (operator surface; pins public "
+        "material + bounds, grants nothing by itself)",
+    )
+    signers_sub = signers.add_subparsers(
+        dest="signers_command", required=True)
+    for name, help_text in (
+            ("list", "list enrolled signers and store health"),
+            ("verify-store", "verify ledger chain + manifest pin")):
+        cmd = signers_sub.add_parser(name, help=help_text)
+        cmd.add_argument("--store", help="enrollment store directory")
+        cmd.add_argument("--json", action="store_true",
+                         help="machine-readable output")
+        cmd.set_defaults(func=_signers_command)
+    enroll_x509 = signers_sub.add_parser(
+        "enroll-x509",
+        help="enroll an X.509 leaf under a pinned customer CA "
+        "(public material only; private keys refused)")
+    enroll_x509.add_argument("--store", help="enrollment store directory")
+    enroll_x509.add_argument("--signer-id", required=True)
+    enroll_x509.add_argument("--leaf", required=True,
+                             help="leaf certificate PEM/DER file")
+    enroll_x509.add_argument("--ca", action="append", required=True,
+                             help="pinned trust anchor PEM/DER (repeatable)")
+    enroll_x509.add_argument("--intermediate", action="append", default=[])
+    enroll_x509.add_argument("--crl", action="append", default=[])
+    enroll_x509.add_argument("--identity", action="append", required=True,
+                             help="expected SAN identity (repeatable)")
+    enroll_x509.add_argument("--verb", action="append", required=True,
+                             help="allowed verb bound (repeatable)")
+    enroll_x509.add_argument("--target-prefix", action="append", default=[])
+    enroll_x509.add_argument("--max-amount", type=float, default=None)
+    enroll_x509.add_argument("--envelope-hash", default="")
+    enroll_x509.add_argument("--validity-days", type=float, default=365)
+    enroll_x509.add_argument("--generation", type=int, default=0)
+    enroll_x509.add_argument(
+        "--revocation-mode", default="crl",
+        choices=["crl", "ocsp", "crl_or_ocsp", "none_explicit"],
+        help="ocsp needs a deployment callback; CLI enrolls crl or "
+        "explicit none")
+    enroll_x509.add_argument("--allow-cn-identity", action="store_true")
+    enroll_x509.add_argument("--enrolled-by", required=True,
+                             help="named human enrolling this signer")
+    enroll_x509.set_defaults(func=_signers_command)
+    enroll_webauthn = signers_sub.add_parser(
+        "enroll-webauthn",
+        help="WebAuthn enrollment runs in the Control Center browser "
+        "ceremony; this explains the path")
+    enroll_webauthn.add_argument("--store")
+    enroll_webauthn.set_defaults(func=_signers_command)
+    revoke = signers_sub.add_parser(
+        "revoke", help="revoke an enrolled signer (append-only)")
+    revoke.add_argument("--store", help="enrollment store directory")
+    revoke.add_argument("signer_id")
+    revoke.add_argument("--revoked-by", required=True,
+                        help="named human revoking this signer")
+    revoke.add_argument("--reason", required=True)
+    revoke.set_defaults(func=_signers_command)
 
     serve = subparsers.add_parser(
         "serve",

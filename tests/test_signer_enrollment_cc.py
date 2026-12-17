@@ -1,0 +1,339 @@
+"""Endpoint + CLI tests: durable enrollment Control Center surface.
+
+Local loopback server on an ephemeral port, ephemeral test CA and
+synthetic authenticator only. No live ceremony, no Beta/Dev install.
+"""
+import http.client
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+try:
+    import cryptography  # noqa: F401
+    from cryptography.hazmat.primitives import serialization
+    HAVE_CRYPTO = True
+except ImportError:
+    HAVE_CRYPTO = False
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+helpers = _load("enrollment_test_helpers",
+                ROOT / "tests" / "test_signer_enrollment.py")
+agent = _load("pulpo_cc_agent",
+              ROOT / "installer" / "html-control-center" / "agent.py")
+
+
+@unittest.skipUnless(HAVE_CRYPTO, "cryptography extra absent")
+class CcBase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ca, cls.ca_key = helpers.make_ca()
+        cls.leaf, cls.leaf_key = helpers.make_leaf(cls.ca, cls.ca_key)
+        cls.crl = helpers.make_crl(cls.ca, cls.ca_key)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store_dir = Path(self.tmp.name) / "store"
+        agent.TOKEN = "test-token"
+        agent.SIGNERS = agent.SignerService(
+            str(ROOT), store_dir=self.store_dir,
+            rp_id=helpers.RP, origin=helpers.ORIGIN)
+        from pulpo.captive_portal import CaptivePortal
+        agent.PORTAL = CaptivePortal(
+            box_name="Pulpo Test Box", trusted_origin=helpers.ORIGIN,
+            setup_state=lambda: "setup",
+            store_health=lambda: agent.SIGNERS.reading().get(
+                "store_health", "UNKNOWN"),
+            generation=agent.SIGNERS.current_generation)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), agent.Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        # addCleanup is LIFO: server_close registered first so shutdown
+        # runs first, then the listening socket actually closes (else it
+        # leaks and finalizes as a ResourceWarning under -W error).
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def request(self, method, path, payload=None, token="test-token",
+                headers=None, raw=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port,
+                                          timeout=10)
+        body = raw
+        hdrs = dict(headers or {})
+        if payload is not None:
+            body = json.dumps(payload).encode()
+            hdrs["Content-Type"] = "application/json"
+        if token:
+            hdrs["X-Pulpo-Token"] = token
+        conn.request(method, path, body=body, headers=hdrs)
+        response = conn.getresponse()
+        data = response.read()
+        conn.close()
+        try:
+            parsed = json.loads(data)
+        except ValueError:
+            parsed = data.decode("utf-8", "ignore")
+        return response.status, parsed, dict(response.getheaders())
+
+    def x509_payload(self, **overrides):
+        payload = {
+            "signer_id": "svc-1",
+            "enrolled_by": "Mike Diegel",
+            "identity": helpers.IDENTITY,
+            "verbs": "append",
+            "target_prefixes": "audit/",
+            "validity_days": 365,
+            "revocation_mode": "crl",
+            "leaf_pem": helpers.pem_cert(self.leaf).decode(),
+            "ca_pem": helpers.pem_cert(self.ca).decode(),
+            "crl_pem": self.crl.public_bytes(
+                serialization.Encoding.PEM).decode(),
+        }
+        payload.update(overrides)
+        return payload
+
+
+class TestSignerEndpoints(CcBase):
+    def test_auth_required(self):
+        status, _, _ = self.request("GET", "/api/signers", token=None)
+        self.assertEqual(status, 401)
+        status, _, _ = self.request(
+            "POST", "/api/signers/enroll-x509",
+            self.x509_payload(), token=None)
+        self.assertEqual(status, 401)
+
+    def test_enroll_list_revoke_x509(self):
+        status, data, _ = self.request(
+            "POST", "/api/signers/enroll-x509", self.x509_payload())
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["signer"]["status"], "active")
+        status, data, _ = self.request("GET", "/api/signers")
+        self.assertEqual(status, 200)
+        self.assertIn("svc-1", data["signers"])
+        status, data, _ = self.request(
+            "POST", "/api/signers/revoke",
+            {"signer_id": "svc-1", "revoked_by": "Mike Diegel",
+             "reason": "rotated"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["signer"]["status"], "revoked")
+
+    def test_wrong_ca_and_private_key_refused(self):
+        other_ca, _ = helpers.make_ca(cn="Other CA", serial=3000)
+        status, data, _ = self.request(
+            "POST", "/api/signers/enroll-x509",
+            self.x509_payload(
+                ca_pem=helpers.pem_cert(other_ca).decode()))
+        self.assertEqual(status, 400)
+        self.assertIn("chain", data["error"])
+        private_pem = self.leaf_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption()).decode()
+        status, data, _ = self.request(
+            "POST", "/api/signers/enroll-x509",
+            self.x509_payload(leaf_pem=private_pem))
+        self.assertEqual(status, 400)
+        self.assertIn("private key", data["error"].lower())
+
+    def test_oversized_and_malformed_refused(self):
+        status, _, _ = self.request(
+            "POST", "/api/signers/enroll-x509", raw=b"x" * 300000)
+        self.assertEqual(status, 413)
+        status, _, _ = self.request(
+            "POST", "/api/signers/enroll-x509", raw=b"not json")
+        self.assertEqual(status, 400)
+
+    def test_cross_origin_post_refused(self):
+        status, data, _ = self.request(
+            "POST", "/api/signers/enroll-x509", self.x509_payload(),
+            headers={"Origin": "https://evil.example"})
+        self.assertEqual(status, 403)
+
+    def test_webauthn_fixture_enrolls(self):
+        start = {"signer_id": "passkey-1",
+                 "enrolled_by": "Mike Diegel",
+                 "verbs": "append", "target_prefixes": "audit/",
+                 "validity_days": 365,
+                 "require_device_bound": True}
+        status, data, _ = self.request(
+            "POST", "/api/signers/webauthn/options", start)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(
+            data["options"]["authenticatorSelection"]
+            ["userVerification"], "required")
+        pending = agent.SIGNERS._pending[data["pending_id"]]
+        auth = helpers.SyntheticAuthenticator()
+        attestation, client = auth.attestation(
+            challenge=pending["challenge"])
+        status, data, _ = self.request(
+            "POST", "/api/signers/enroll-webauthn",
+            {"pending_id": data["pending_id"],
+             "attestation_object": helpers.b64u(attestation),
+             "client_data_json": helpers.b64u(client)})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["signer"]["kind"], "webauthn_passkey")
+        self.assertTrue(any(
+            "attestation-unverified" in b
+            for b in data["signer"]["boundaries"]))
+
+
+class TestPortalEndpoints(CcBase):
+    def test_probe_page_and_session_flow(self):
+        status, _, _ = self.request(
+            "GET", "/generate_204", token=None)
+        self.assertEqual(status, 204)  # portal off by default
+        status, issued, _ = self.request(
+            "POST", "/api/portal/issue-code",
+            {"issued_by": "Mike Diegel", "verbs": "append",
+             "target_prefixes": "audit/"})
+        self.assertEqual(status, 200, issued)
+        status, _, headers = self.request(
+            "GET", "/generate_204", token=None)
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["Location"], "/portal")
+        status, page, _ = self.request("GET", "/portal", token=None)
+        self.assertEqual(status, 200)
+        self.assertIn("one-time code", page.lower())
+        self.assertNotIn("svc-1", page)
+        # Wrong code refuses with attempts left, leaks nothing.
+        status, page, _ = self.request(
+            "POST", "/portal/code", raw=b"code=AAAA-AAAA",
+            token=None,
+            headers={"Content-Type":
+                     "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 400)
+        self.assertIn("attempt", page)
+        # Correct code mints enroll-only session.
+        status, page, _ = self.request(
+            "POST", "/portal/code",
+            raw=f"code={issued['code']}".encode(), token=None,
+            headers={"Content-Type":
+                     "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 200, page)
+        self.assertIn("enrollment_session=", page)
+        session = page.split("enrollment_session=")[1].split('"')[0]
+        # Session cannot list or revoke.
+        status, _, _ = self.request(
+            "GET", "/api/signers", token=None,
+            headers={"X-Pulpo-Enrollment-Session": session})
+        self.assertEqual(status, 401)
+        status, _, _ = self.request(
+            "POST", "/api/signers/revoke",
+            {"signer_id": "svc-1", "revoked_by": "x", "reason": "y"},
+            token=None,
+            headers={"X-Pulpo-Enrollment-Session": session})
+        self.assertEqual(status, 401)
+        # Session enrolls within ceiling; portal turns itself off.
+        status, data, _ = self.request(
+            "POST", "/api/signers/enroll-x509", self.x509_payload(),
+            token=None,
+            headers={"X-Pulpo-Enrollment-Session": session})
+        self.assertEqual(status, 200, data)
+        self.assertFalse(agent.PORTAL.enabled)
+
+    def test_session_cannot_widen(self):
+        status, issued, _ = self.request(
+            "POST", "/api/portal/issue-code",
+            {"issued_by": "Mike Diegel", "verbs": "append",
+             "target_prefixes": "audit/"})
+        result = agent.PORTAL.verify_code(issued["code"],
+                                          client_id="phone")
+        status, data, _ = self.request(
+            "POST", "/api/signers/enroll-x509",
+            self.x509_payload(verbs="append,delete"), token=None,
+            headers={"X-Pulpo-Enrollment-Session":
+                     result["enrollment_session"]})
+        self.assertEqual(status, 400)
+        self.assertIn("ceiling", data["error"])
+
+
+@unittest.skipUnless(HAVE_CRYPTO, "cryptography extra absent")
+class TestCli(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ca, cls.ca_key = helpers.make_ca()
+        cls.leaf, cls.leaf_key = helpers.make_leaf(cls.ca, cls.ca_key)
+        cls.crl = helpers.make_crl(cls.ca, cls.ca_key)
+
+    def run_cli(self, *args):
+        return subprocess.run(
+            [sys.executable, "-m", "pulpo.cli", *args],
+            cwd=ROOT, capture_output=True, text=True, timeout=60)
+
+    def test_cli_enroll_list_verify_revoke(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "leaf.pem").write_bytes(helpers.pem_cert(self.leaf))
+            (tmp / "ca.pem").write_bytes(helpers.pem_cert(self.ca))
+            (tmp / "crl.pem").write_bytes(self.crl.public_bytes(
+                serialization.Encoding.PEM))
+            store = str(tmp / "store")
+            result = self.run_cli(
+                "signers", "enroll-x509", "--store", store,
+                "--signer-id", "svc-1",
+                "--leaf", str(tmp / "leaf.pem"),
+                "--ca", str(tmp / "ca.pem"),
+                "--crl", str(tmp / "crl.pem"),
+                "--identity", helpers.IDENTITY,
+                "--verb", "append", "--target-prefix", "audit/",
+                "--enrolled-by", "Mike Diegel")
+            self.assertEqual(result.returncode, 0, result.stdout
+                             + result.stderr)
+            self.assertIn("PASS: enrolled svc-1", result.stdout)
+            result = self.run_cli("signers", "list", "--store", store)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn("svc-1", result.stdout)
+            result = self.run_cli(
+                "signers", "verify-store", "--store", store)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            result = self.run_cli(
+                "signers", "revoke", "--store", store, "svc-1",
+                "--revoked-by", "Mike Diegel", "--reason", "rotated")
+            self.assertEqual(result.returncode, 0, result.stdout)
+            result = self.run_cli(
+                "signers", "enroll-webauthn", "--store", store)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Control Center", result.stdout)
+
+    def test_cli_private_key_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            private_pem = self.leaf_key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption())
+            (tmp / "leaf.pem").write_bytes(private_pem)
+            (tmp / "ca.pem").write_bytes(helpers.pem_cert(self.ca))
+            result = self.run_cli(
+                "signers", "enroll-x509", "--store", str(tmp / "store"),
+                "--signer-id", "svc-1",
+                "--leaf", str(tmp / "leaf.pem"),
+                "--ca", str(tmp / "ca.pem"),
+                "--identity", helpers.IDENTITY,
+                "--verb", "append", "--revocation-mode", "none_explicit",
+                "--enrolled-by", "Mike Diegel")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("private key",
+                          (result.stdout + result.stderr).lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
