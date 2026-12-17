@@ -544,6 +544,20 @@ nav button.active{background:linear-gradient(145deg,#7c3aed,#6d28d9);color:#fff;
         <p class="note" id="portal-result"></p>
       </section>
     </div>
+
+    <section class="card wide" style="margin-top:18px">
+      <h2>Authenticator step-up <span class="pill bound">Microsoft / Google Authenticator · step-up only</span></h2>
+      <p class="note" style="margin-top:0">A code from your authenticator app confirms it's you before sensitive actions — enrolling or revoking a signer, widening bounds, break-glass. It never signs an act and never grants authority by itself: signature, four checks, and the permit gate still decide. Honest limit: a code proves you held the phone in that 30-second window; it does not bind to one exact action. Enterprise route is your IdP's MFA (Entra push with number matching, Okta, Google) verified at the seam — Pulpo then holds no secret.</p>
+      <div id="stepup-status" class="note">Checking authenticator status…</div>
+      <div class="row"><div><label>Subject (named human)</label><input id="su-subject" placeholder="operator name"></div>
+      <div><label>Account label</label><input id="su-account" placeholder="operator@customer.example"></div></div>
+      <button id="su-enroll">Enroll authenticator</button>
+      <div id="su-enroll-result"></div>
+      <label>Confirmation code (from the app)</label>
+      <input id="su-confirm-code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" style="max-width:220px">
+      <button id="su-confirm">Confirm enrollment</button>
+      <p class="note" id="su-result"></p>
+    </section>
   </div>
 
   <div class="view" id="view-settings">
@@ -556,6 +570,20 @@ nav button.active{background:linear-gradient(145deg,#7c3aed,#6d28d9);color:#fff;
       <p class="note" id="set-result">Settings save atomically. A crash or reboot will not lose them.</p>
     </section>
   </div>
+
+<div id="stepup-modal-backdrop" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:60;align-items:center;justify-content:center">
+  <div role="dialog" aria-modal="true" aria-labelledby="stepup-modal-title" style="background:var(--surface,#14181d);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:22px;max-width:420px;width:92%">
+    <h2 id="stepup-modal-title" style="margin-top:0">Confirm it's you</h2>
+    <p class="note" id="stepup-modal-detail"></p>
+    <label>Authenticator code</label>
+    <input id="stepup-modal-code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
+    <div class="row" style="margin-top:14px">
+      <button id="stepup-modal-submit">Confirm</button>
+      <button id="stepup-modal-cancel" style="background:var(--surface2);color:var(--text);border:1px solid var(--line)">Cancel</button>
+    </div>
+    <p class="note" id="stepup-modal-result"></p>
+  </div>
+</div>
 <div id="card-modal-backdrop">
   <div id="card-modal" role="dialog" aria-modal="true" aria-labelledby="card-modal-title">
     <div class="modal-head">
@@ -699,6 +727,9 @@ function signerVerdict(el,data,okText){
   if(data.verdict==="PASS"||data.signer){
     el.textContent="PASS — "+(data.detail||okText||"done");
     el.style.color="var(--green)";
+  }else if(data.verdict==="PASS_WITH_BOUNDARIES"){
+    el.textContent="PASS_WITH_BOUNDARIES — "+(okText||data.detail||"done");
+    el.style.color="var(--amber)";
   }else{
     el.textContent=(data.verdict||"FAIL")+" — "+(data.error||"refused");
     el.style.color=data.verdict==="UNKNOWN"?"var(--amber)":"var(--red)";
@@ -741,8 +772,12 @@ async function loadSigners(){
         const reason=prompt("Reason for revoking "+id+":");
         if(!reason)return;
         if(!confirm("Revoke signer "+id+"? It will no longer verify acts."))return;
+        const stepupToken=await stepupPrompt(by,"revoke-signer",id,reason,
+          "revoke signer "+id);
+        if(stepupToken===undefined)return;
         const {data}=await apiSigner("/api/signers/revoke",{method:"POST",
-          body:JSON.stringify({signer_id:id,revoked_by:by,reason})});
+          body:JSON.stringify({signer_id:id,revoked_by:by,reason,
+            stepup_token:stepupToken})});
         signerVerdict($("signer-note"),data,"revoked "+id);
         loadSigners();
       };
@@ -757,6 +792,79 @@ async function loadSigners(){
     $("portal-pill").className="pill "+(data.enabled?"bound":"pass");
   }catch(e){$("portal-pill").textContent="portal UNKNOWN";}
 }
+
+// ---- Authenticator step-up (Microsoft/Google Authenticator) ----
+async function sha256Hex(text){
+  const buf=await crypto.subtle.digest("SHA-256",
+    new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map(
+    b=>b.toString(16).padStart(2,"0")).join("");
+}
+let stepupActive={};
+async function loadStepup(){
+  try{
+    const {data}=await apiSigner("/api/stepup/status");
+    stepupActive={};
+    const creds=Object.values(data.credentials||{});
+    creds.forEach(c=>{if(c.status==="active")stepupActive[c.subject]=c;});
+    $("stepup-status").innerHTML=creds.length?creds.map(c=>
+      `<div>${esc(c.subject)} · ${esc(c.method)} · <strong style="color:${c.status==="active"?"#39ff14":"var(--red)"}">${esc(c.status.toUpperCase())}</strong>${c.locked?' · <span style="color:var(--amber)">LOCKED</span>':""} · recovery codes left ${esc(c.recovery_codes_remaining)}${c.last_stepup_at?" · last step-up "+esc(new Date(c.last_stepup_at*1000).toLocaleString()):""}</div>`
+    ).join(""):"No authenticator enrolled yet. Enroll one to require a code before enrolling/revoking signers — until then those actions are not step-up gated, so first setup cannot brick itself.";
+  }catch(e){$("stepup-status").textContent="Authenticator status UNKNOWN — not a pass.";}
+}
+function stepupPrompt(subject,purpose,signerId,extra,label){
+  return new Promise(async resolve=>{
+    if(!stepupActive[subject]){resolve(null);return;}
+    const backdrop=$("stepup-modal-backdrop");
+    $("stepup-modal-detail").textContent=
+      "Confirm it's you to "+label+". Enter the current code from Microsoft or Google Authenticator. This confirms presence only — it does not sign or approve the act by itself.";
+    $("stepup-modal-code").value="";
+    $("stepup-modal-result").textContent="";
+    backdrop.style.display="flex";
+    $("stepup-modal-code").focus();
+    const actionHash=await sha256Hex(
+      purpose+"|"+signerId+"|"+subject+"|"+(extra||""));
+    $("stepup-modal-cancel").onclick=()=>{
+      backdrop.style.display="none";resolve(undefined);};
+    $("stepup-modal-submit").onclick=async()=>{
+      const {data}=await apiSigner("/api/stepup/verify",{method:"POST",
+        body:JSON.stringify({subject,
+          code:$("stepup-modal-code").value.trim(),
+          purpose,action_hash:actionHash})});
+      if(data.token){backdrop.style.display="none";
+        $("stepup-modal-code").value="";resolve(data.token);}
+      else{$("stepup-modal-result").textContent=
+        (data.verdict||"FAIL")+" — "+(data.error||"code refused");
+        $("stepup-modal-result").style.color="var(--red)";}
+    };
+  });
+}
+$("su-enroll").onclick=async()=>{
+  const subject=$("su-subject").value.trim();
+  const {data}=await apiSigner("/api/stepup/enroll",{method:"POST",
+    body:JSON.stringify({subject,
+      account:$("su-account").value.trim()||subject})});
+  if(data.otpauth_uri){
+    $("su-enroll-result").innerHTML=
+      "<p class='note' style='color:var(--amber)'>Shown once — save it now. Add it to Microsoft or Google Authenticator by typing the manual key (QR rendering is a follow-up), then confirm with a current code below.</p>"+
+      "<label>Manual key</label><input readonly value='"+esc(data.manual_key)+"' onclick='this.select()'>"+
+      "<label>otpauth URI</label><input readonly value='"+esc(data.otpauth_uri)+"' onclick='this.select()'>"+
+      "<p class='note'>Recovery codes — single-use, save offline, shown once:<br><strong>"+
+      (data.recovery_codes||[]).map(esc).join("<br>")+"</strong></p>";
+    signerVerdict($("su-result"),data,"enrollment started");
+  }else signerVerdict($("su-result"),data);
+  loadStepup();
+};
+$("su-confirm").onclick=async()=>{
+  const {data}=await apiSigner("/api/stepup/confirm",{method:"POST",
+    body:JSON.stringify({subject:$("su-subject").value.trim(),
+      code:$("su-confirm-code").value.trim()})});
+  signerVerdict($("su-result"),data,"authenticator confirmed");
+  if(data.verdict==="PASS"){
+    $("su-enroll-result").innerHTML="";
+    $("su-confirm-code").value="";}
+  loadStepup();
+};
 $("signer-refresh").onclick=loadSigners;
 $("sx-enroll").onclick=async()=>{
   const payload={signer_id:$("sx-id").value.trim(),
@@ -767,6 +875,11 @@ $("sx-enroll").onclick=async()=>{
     revocation_mode:$("sx-revocation").value,
     leaf_pem:$("sx-leaf").value,ca_pem:$("sx-ca").value,
     crl_pem:$("sx-crl").value};
+  const stepupToken=await stepupPrompt(payload.enrolled_by,
+    "enroll-signer",payload.signer_id,"",
+    "enroll signer "+payload.signer_id);
+  if(stepupToken===undefined)return;
+  payload.stepup_token=stepupToken;
   const {data}=await apiSigner("/api/signers/enroll-x509",
     {method:"POST",body:JSON.stringify(payload)});
   signerVerdict($("sx-result"),data,"certificate enrolled");
@@ -800,7 +913,12 @@ $("sw-enroll").onclick=async()=>{
     result.textContent="Touch your security key or use fingerprint / face / PIN unlock on this device…";
     result.style.color="var(--muted)";
     const cred=await navigator.credentials.create({publicKey:options});
+    const stepupToken=await stepupPrompt(start.enrolled_by,
+      "enroll-signer",start.signer_id,"",
+      "enroll signer "+start.signer_id);
+    if(stepupToken===undefined){result.textContent="Cancelled at step-up.";return;}
     const finish={pending_id:opt.data.pending_id,
+      stepup_token:stepupToken,
       attestation_object:bufToB64u(cred.response.attestationObject),
       client_data_json:bufToB64u(cred.response.clientDataJSON)};
     const {data}=await apiSigner("/api/signers/enroll-webauthn",
@@ -835,7 +953,7 @@ function showView(v){
   document.querySelectorAll(".view").forEach(el=>el.classList.toggle("active",el.id==="view-"+v));
   document.querySelectorAll("#mainnav button").forEach(b=>b.classList.toggle("active",b.dataset.view===v));
   history.replaceState(null,"","?view="+v);
-  if(v==="signers")loadSigners();
+  if(v==="signers"){loadSigners();loadStepup();}
 }
 document.querySelectorAll("#mainnav button").forEach(b=>b.onclick=()=>showView(b.dataset.view));
 const startView=new URLSearchParams(location.search).get("view");

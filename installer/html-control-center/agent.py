@@ -923,12 +923,14 @@ class SignerService:
         self._lock = threading.RLock()
         self.import_error = None
         try:
+            from pulpo import authenticator_stepup as stepup
             from pulpo import signer_enrollment as enrollment
             from pulpo.captive_portal import CaptivePortal
             from pulpo.signer_adapters import (
                 Bounds, WebAuthnPolicy, enroll_webauthn_credential,
                 webauthn_registration_options)
             self._enrollment = enrollment
+            self._stepup = stepup
             self._Bounds = Bounds
             self._WebAuthnPolicy = WebAuthnPolicy
             self._enroll_webauthn = enroll_webauthn_credential
@@ -943,6 +945,62 @@ class SignerService:
 
     def _store(self):
         return self._enrollment.SignerEnrollmentStore(self.store_dir)
+
+    def _stepup_store(self):
+        # Sibling store: step-up credentials are not signers and
+        # never construct a signer registry entry.
+        return self._stepup.AuthenticatorStepUpStore(
+            self.store_dir.parent / "authenticator-stepup")
+
+    @staticmethod
+    def _stepup_action_hash(purpose, signer_id, subject, extra=""):
+        import hashlib as _hl
+        return _hl.sha256(
+            f"{purpose}|{signer_id}|{subject}|{extra}".encode()
+        ).hexdigest()
+
+    def _require_stepup(self, payload, purpose, signer_id, subject,
+                        extra=""):
+        """Default ON once a credential is enrolled for the subject,
+        off until enrolled so first setup is not bricked. Step-up is
+        necessary-not-sufficient; enrollment/revocation still go
+        through the same store gate as before."""
+        if not subject:
+            return
+        store = self._stepup_store()
+        if not store.has_active(str(subject)):
+            return
+        store.consume_token(
+            payload.get("stepup_token"), purpose=purpose,
+            subject=str(subject),
+            action_hash=self._stepup_action_hash(
+                purpose, signer_id, subject, extra),
+            generation=self.current_generation())
+
+    def stepup_status(self):
+        return self._stepup_store().reading()
+
+    def stepup_enroll(self, payload):
+        return self._stepup_store().enroll_totp(
+            subject=payload.get("subject"),
+            account=payload.get("account") or payload.get("subject"))
+
+    def stepup_confirm(self, payload):
+        return self._stepup_store().confirm_totp(
+            subject=payload.get("subject"), code=payload.get("code"))
+
+    def stepup_verify(self, payload):
+        return self._stepup_store().verify_totp(
+            subject=payload.get("subject"), code=payload.get("code"),
+            purpose=payload.get("purpose"),
+            action_hash=payload.get("action_hash"),
+            generation=self.current_generation())
+
+    def stepup_revoke(self, payload):
+        return self._stepup_store().revoke(
+            subject=payload.get("subject"),
+            revoked_by=payload.get("revoked_by"),
+            reason=payload.get("reason"))
 
     def reading(self):
         if not self.available:
@@ -996,6 +1054,11 @@ class SignerService:
     def enroll_x509(self, payload, session_token=None):
         bounds = self._bounds(payload)
         self._authorize_session(session_token, "enroll_x509", bounds)
+        if not session_token:
+            self._require_stepup(
+                payload, "enroll-signer", payload.get("signer_id"),
+                payload.get("stepup_subject")
+                or payload.get("enrolled_by"))
         def pem_list(value):
             if isinstance(value, str):
                 return [value] if value.strip() else []
@@ -1073,6 +1136,11 @@ class SignerService:
         start = pending["payload"]
         bounds = pending["bounds"]
         self._authorize_session(session_token, "enroll_webauthn", bounds)
+        if not session_token:
+            self._require_stepup(
+                payload, "enroll-signer", start.get("signer_id"),
+                payload.get("stepup_subject")
+                or start.get("enrolled_by"))
         credential = self._enroll_webauthn(
             attestation_object=payload.get("attestation_object") or "",
             client_data_json=payload.get("client_data_json") or "",
@@ -1096,6 +1164,10 @@ class SignerService:
                           "never left the device."}
 
     def revoke(self, payload):
+        self._require_stepup(
+            payload, "revoke-signer", payload.get("signer_id"),
+            payload.get("stepup_subject") or payload.get("revoked_by"),
+            extra=str(payload.get("reason") or ""))
         record = self._store().revoke(
             payload.get("signer_id"),
             revoked_by=payload.get("revoked_by"),
@@ -1248,6 +1320,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/sextant": lambda: BRIDGE.sextant(),
             "/api/signers": lambda: SIGNERS.reading() if SIGNERS else {"verdict": "UNKNOWN", "detail": "signer service unavailable", "signers": {}},
             "/api/portal/status": lambda: PORTAL.operator_status() if PORTAL else {"enabled": False, "detail": "portal unavailable"},
+            "/api/stepup/status": lambda: SIGNERS.stepup_status() if SIGNERS and SIGNERS.available else {"verdict": "UNKNOWN", "credentials": {}},
         }
         if parsed.path == "/api/gate":
             q = parse_qs(parsed.query)
@@ -1309,11 +1382,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "origin_mismatch",
                 "detail": "cross-origin POST refused"})
         limit = MAX_SIGNER_BODY if parsed.path.startswith(
-            "/api/signers") else MAX_BODY
+            ("/api/signers", "/api/stepup")) else MAX_BODY
         payload, error = self._json_payload(limit)
         if error:
             return self._json(error[0], error[1])
         if parsed.path.startswith("/api/signers") or \
+                parsed.path.startswith("/api/stepup") or \
                 parsed.path.startswith("/api/portal/"):
             if not SIGNERS.available:
                 return self._json(503, {
@@ -1341,6 +1415,21 @@ class Handler(BaseHTTPRequestHandler):
                                       "enrollment sessions are "
                                       "enroll-only"})
                     return self._json(200, SIGNERS.revoke(payload))
+                if parsed.path.startswith("/api/stepup/"):
+                    if not self._authed():
+                        return self._json(401, {
+                            "error": "unauthorized",
+                            "detail": "authenticator step-up needs "
+                                      "operator token"})
+                    if parsed.path == "/api/stepup/enroll":
+                        return self._json(200, SIGNERS.stepup_enroll(payload))
+                    if parsed.path == "/api/stepup/confirm":
+                        return self._json(200, SIGNERS.stepup_confirm(payload))
+                    if parsed.path == "/api/stepup/verify":
+                        return self._json(200, SIGNERS.stepup_verify(payload))
+                    if parsed.path == "/api/stepup/revoke":
+                        return self._json(200, SIGNERS.stepup_revoke(payload))
+                    return self._json(404, {"error": "not_found"})
                 if parsed.path == "/api/portal/issue-code":
                     if not self._authed():
                         return self._json(401, {"error": "unauthorized"})
