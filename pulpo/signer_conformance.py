@@ -43,6 +43,7 @@ import json
 import secrets as _secrets
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -349,6 +350,14 @@ def class_specs() -> dict:
             "no live AD instance, live proof UNKNOWN; CRL cases "
             "use ephemeral test CA",
             True, _ad_cases),
+        ClassSpec(
+            "identity_lifecycle",
+            "subject-binding + authority-chain examination "
+            "2026-12-17; synthetic operators, mock KMS signer for "
+            "kernel seam; signer lane flag-off by default in "
+            "deployment (wired only when deployment opts in); "
+            "Beta evidence is not production evidence",
+            True, _identity_lifecycle_cases),
         ClassSpec(
             "deployment_callback_kms_pkcs11_workload",
             "MOCK-SHAPE ONLY: callback/KMS/PKCS#11/workload "
@@ -1426,6 +1435,158 @@ class _IdpFixture:
         kw.setdefault("provider", "entra")
         kw.setdefault("now", NOW_S)
         return verify_idp_id_token(token, **kw)
+
+
+def _identity_lifecycle_cases() -> list:
+    """Subject-binding + authority-chain cases (examination
+    2026-12-17): authentication establishes identity, never
+    authority; a caller must not choose an arbitrary subject to
+    skip or imply step-up once any operator is enrolled."""
+    cls = "identity_lifecycle"
+
+    def case(case_id, description, expected, build, control=False):
+        return ConformanceCase(case_id, cls, description, expected,
+                               _totp_case_run(build), control=control)
+
+    def enroll_second(fixture, subject="operator-2"):
+        secret = _secrets.token_bytes(20)
+        enrollment = fixture.store.enroll_totp(
+            subject=subject, secret=secret)
+        fixture.store.confirm_totp(
+            subject=subject,
+            code=fixture._totp(
+                secret, at_seconds=fixture.clock_box["now"]))
+        fixture.clock_box["now"] += 31
+        return secret, enrollment
+
+    def positive(fixture):
+        fixture.confirm()
+        minted = fixture.verify(action_hash="lifecycle-act")
+        return _from_call(lambda: fixture.store.consume_token(
+            minted["token"], purpose="revoke-signer",
+            subject=fixture.subject, action_hash="lifecycle-act"))
+
+    def arbitrary_subject_skip(fixture):
+        fixture.confirm()
+        return _from_call(lambda: fixture.store.require_stepup(
+            subject="never-enrolled", purpose="revoke-signer"))
+
+    def code_as_other_operator(fixture):
+        fixture.confirm()
+        enroll_second(fixture)
+        return _from_call(lambda: fixture.store.verify_totp(
+            subject="operator-2", code=fixture.code(),
+            purpose="revoke-signer"))
+
+    def recovery_as_other_operator(fixture):
+        fixture.confirm()
+        enroll_second(fixture)
+        recovery = fixture.enrollment["recovery_codes"][0]
+        return _from_call(lambda: fixture.store.verify_recovery(
+            subject="operator-2", code=recovery,
+            purpose="break-glass"))
+
+    def token_for_other_operator(fixture):
+        fixture.confirm()
+        enroll_second(fixture)
+        minted = fixture.verify(action_hash="lifecycle-act")
+        return _from_call(lambda: fixture.store.consume_token(
+            minted["token"], purpose="revoke-signer",
+            subject="operator-2", action_hash="lifecycle-act"))
+
+    def generation_bump_invalidates(fixture):
+        fixture.confirm()
+        minted = fixture.verify(action_hash="lifecycle-act",
+                                generation=GENERATION)
+        return _from_call(lambda: fixture.store.consume_token(
+            minted["token"], purpose="revoke-signer",
+            subject=fixture.subject, action_hash="lifecycle-act",
+            generation=GENERATION + 1))
+
+    def revoked_signer_no_permit(fixture):
+        # Authority chain seam: signer lane enabled, generation
+        # bumped (revocation) after act signing -> kernel denies,
+        # no permit issues. Library/wiring boundary stated in
+        # class boundary; deployment flag remains off by default.
+        from . import GovernanceKernel, Intent, Policy
+        from .kernel_wiring import WiringConfig
+        from .revocation_wiring import CanonicalRevocationAuthority
+        from .signer_adapters import (
+            Bounds as SignerBounds, SignedAct, SignerRegistry,
+            cloud_kms_adapter)
+        auth = CanonicalRevocationAuthority()
+        bounds = SignerBounds(("pay",), ("vendor/",), 1000.0, "env")
+        registry = SignerRegistry()
+        registry.register("svc", cloud_kms_adapter(
+            provider="aws", key_id="k1", key_resource="arn",
+            verifier=lambda p, s: True), bounds)
+        now = time.time_ns()
+        act = SignedAct(
+            {"verb": "pay", "target": "vendor/acme", "amount": 500},
+            "svc", "cloud_kms", "k1", bounds, now - 10,
+            now + 10 ** 12, auth.current(), "ab" * 32)
+        kernel = GovernanceKernel(
+            Policy(allowed_actions=frozenset({"pay"}), max_cost=1000),
+            wiring=WiringConfig(
+                signer=True, authority=auth,
+                signer_registry=registry,
+                signed_act_provider=lambda i, p: act))
+        intent = Intent("operator-1", "pay", "vendor/acme", 500, "s1")
+        if kernel.evaluate(intent).permit is None:
+            return FAIL, "control permit did not issue pre-revocation"
+        auth.bump()
+        decision = kernel.evaluate(intent)
+        if decision.permit is not None:
+            return FAIL, "permit issued for revoked-generation signer"
+        return REFUSED, f"kernel denied: {decision.reason}"
+
+    def permit_double_consume(fixture):
+        from . import GovernanceKernel, Intent, Policy
+        kernel = GovernanceKernel(Policy(
+            allowed_actions=frozenset({"pay"}), max_cost=1000))
+        intent = Intent("operator-1", "pay", "vendor/acme", 500, "s1")
+        decision = kernel.evaluate(intent)
+        if decision.permit is None:
+            return FAIL, "control permit did not issue"
+        if not kernel.consume(decision.permit, intent):
+            return FAIL, "first consume refused"
+        if kernel.consume(decision.permit, intent):
+            return FAIL, "permit consumed twice"
+        return REFUSED, "second consume refused (one-use permit)"
+
+    return [
+        case("lifecycle.positive-control",
+             "enrolled operator steps up and token consumes for "
+             "the bound action",
+             PASS, positive, control=True),
+        case("lifecycle.arbitrary-subject-skip",
+             "naming a never-enrolled subject while operators "
+             "exist refuses instead of skipping step-up",
+             REFUSED, arbitrary_subject_skip),
+        case("lifecycle.code-as-other-operator",
+             "operator A's authenticator code presented as "
+             "operator B refuses",
+             REFUSED, code_as_other_operator),
+        case("lifecycle.recovery-as-other-operator",
+             "operator A's recovery code spent for operator B "
+             "refuses",
+             REFUSED, recovery_as_other_operator),
+        case("lifecycle.token-for-other-operator",
+             "step-up token minted for A cannot be consumed "
+             "as B",
+             REFUSED, token_for_other_operator),
+        case("lifecycle.generation-bump-invalidates-token",
+             "generation bump mid-lifecycle invalidates the "
+             "step-up token",
+             REFUSED, generation_bump_invalidates),
+        case("lifecycle.revoked-signer-no-permit",
+             "revocation generation bump denies permit issuance "
+             "for the previously valid signer act",
+             REFUSED, revoked_signer_no_permit),
+        case("lifecycle.permit-double-consume",
+             "permit consumes exactly once; replay refuses",
+             REFUSED, permit_double_consume),
+    ]
 
 
 def _idp_cases() -> list:

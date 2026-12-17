@@ -959,31 +959,68 @@ class SignerService:
             f"{purpose}|{signer_id}|{subject}|{extra}".encode()
         ).hexdigest()
 
-    def _require_stepup(self, payload, purpose, signer_id, subject,
+    def _require_stepup(self, payload, purpose, signer_id, principal,
                         extra=""):
-        """Default ON once a credential is enrolled for the subject,
-        off until enrolled so first setup is not bricked. Step-up is
-        necessary-not-sufficient; enrollment/revocation still go
-        through the same store gate as before."""
-        if not subject:
-            return
+        """Bind the authenticated principal to the step-up subject.
+
+        Lifecycle examination 2026-12-17: the subject used to be
+        caller-chosen (stepup_subject / enrolled_by / revoked_by)
+        and step-up silently skipped when that subject had no
+        credential -- an installation-token holder could name any
+        human, skip MFA, and have evidence imply that human acted.
+        Now: principal is required, a supplied stepup_subject must
+        equal it, and once ANY operator credential is active the
+        principal must be an enrolled operator presenting a token
+        bound to this exact action. The off state is first-operator
+        bootstrap only: no active credential anywhere."""
+        if not principal or not str(principal).strip():
+            raise ValueError(
+                "named operator principal required "
+                "(enrolled_by/revoked_by)")
+        principal = str(principal)
+        named = payload.get("stepup_subject")
+        if named and str(named) != principal:
+            raise ValueError(
+                "step-up subject does not match the named operator "
+                "principal; refusing caller-chosen subject")
         store = self._stepup_store()
-        if not store.has_active(str(subject)):
-            return
+        if not store.any_active():
+            return  # first-operator bootstrap; nothing to step up to
+        if not store.has_active(principal):
+            raise ValueError(
+                f"no active authenticator for operator "
+                f"{principal!r} while other operators are enrolled; "
+                "step-up subject must be an enrolled operator")
         store.consume_token(
             payload.get("stepup_token"), purpose=purpose,
-            subject=str(subject),
+            subject=principal,
             action_hash=self._stepup_action_hash(
-                purpose, signer_id, subject, extra),
+                purpose, signer_id, principal, extra),
             generation=self.current_generation())
 
     def stepup_status(self):
         return self._stepup_store().reading()
 
     def stepup_enroll(self, payload):
-        return self._stepup_store().enroll_totp(
-            subject=payload.get("subject"),
-            account=payload.get("account") or payload.get("subject"))
+        store = self._stepup_store()
+        subject = payload.get("subject")
+        if store.any_active():
+            # Not bootstrap: enrolling another operator's
+            # authenticator requires an existing operator's step-up,
+            # bound to the new subject. An installation token alone
+            # must not mint a new authenticated identity.
+            self._require_stepup(
+                payload, "enroll-signer", f"stepup:{subject}",
+                payload.get("authorizing_subject"))
+        result = store.enroll_totp(
+            subject=subject,
+            account=payload.get("account") or subject)
+        if not store.any_active():
+            result["boundary"] = (
+                "first-operator bootstrap: no active authenticator "
+                "existed; installation token + physical access are "
+                "the bootstrap boundary, stated not hidden")
+        return result
 
     def stepup_confirm(self, payload):
         return self._stepup_store().confirm_totp(
@@ -997,8 +1034,22 @@ class SignerService:
             generation=self.current_generation())
 
     def stepup_revoke(self, payload):
-        return self._stepup_store().revoke(
-            subject=payload.get("subject"),
+        store = self._stepup_store()
+        subject = payload.get("subject")
+        if subject and store.has_active(str(subject)):
+            # Revoking an active authenticator is consequential:
+            # requires step-up from an enrolled operator (self or
+            # another), bound to this subject + reason. Otherwise
+            # an installation-token holder could revoke every
+            # operator and re-bootstrap as themselves. Pending
+            # (unconfirmed) credentials may be cleaned up without
+            # step-up -- narrowing only.
+            self._require_stepup(
+                payload, "revoke-signer", f"stepup:{subject}",
+                payload.get("revoked_by"),
+                extra=str(payload.get("reason") or ""))
+        return store.revoke(
+            subject=subject,
             revoked_by=payload.get("revoked_by"),
             reason=payload.get("reason"))
 
@@ -1051,14 +1102,35 @@ class SignerService:
         if session_token:
             PORTAL.complete_session(session_token)
 
+    def _enrollment_principal(self, payload, signer_id,
+                              session_token):
+        """Who evidence may claim enrolled this signer.
+
+        Operator path: the named enrolled_by, step-up bound once
+        operators exist. Portal-session path: physical-presence
+        code, not a named human -- evidence must not claim a
+        caller-chosen human authenticated. Once operator
+        credentials exist, a portal session no longer bypasses
+        step-up either; the enrolling operator steps up and is
+        the recorded principal."""
+        if not session_token:
+            principal = payload.get("enrolled_by")
+            self._require_stepup(
+                payload, "enroll-signer", signer_id, principal)
+            return principal
+        if self._stepup_store().any_active():
+            principal = (payload.get("stepup_subject")
+                         or payload.get("enrolled_by"))
+            self._require_stepup(
+                payload, "enroll-signer", signer_id, principal)
+            return principal
+        return "captive-portal-enrollment-session"
+
     def enroll_x509(self, payload, session_token=None):
         bounds = self._bounds(payload)
         self._authorize_session(session_token, "enroll_x509", bounds)
-        if not session_token:
-            self._require_stepup(
-                payload, "enroll-signer", payload.get("signer_id"),
-                payload.get("stepup_subject")
-                or payload.get("enrolled_by"))
+        principal = self._enrollment_principal(
+            payload, payload.get("signer_id"), session_token)
         def pem_list(value):
             if isinstance(value, str):
                 return [value] if value.strip() else []
@@ -1078,7 +1150,7 @@ class SignerService:
             crls=pem_list(payload.get("crl_pem")),
             allow_cn_identity=bool(payload.get("allow_cn_identity")),
             generation=int(payload.get("generation") or 0),
-            enrolled_by=payload.get("enrolled_by"),
+            enrolled_by=principal,
         )
         self._complete_session(session_token)
         return {"verdict": "PASS", "signer": record,
@@ -1136,11 +1208,12 @@ class SignerService:
         start = pending["payload"]
         bounds = pending["bounds"]
         self._authorize_session(session_token, "enroll_webauthn", bounds)
-        if not session_token:
-            self._require_stepup(
-                payload, "enroll-signer", start.get("signer_id"),
-                payload.get("stepup_subject")
-                or start.get("enrolled_by"))
+        merged = dict(start)
+        merged.update({k: payload[k] for k in
+                       ("stepup_subject", "stepup_token")
+                       if k in payload})
+        principal = self._enrollment_principal(
+            merged, start.get("signer_id"), session_token)
         credential = self._enroll_webauthn(
             attestation_object=payload.get("attestation_object") or "",
             client_data_json=payload.get("client_data_json") or "",
@@ -1156,7 +1229,7 @@ class SignerService:
             validity=self._validity(start), policy=pending["policy"],
             user_handle=user_handle,
             generation=int(start.get("generation") or 0),
-            enrolled_by=start.get("enrolled_by"))
+            enrolled_by=principal)
         self._complete_session(session_token)
         return {"verdict": "PASS", "signer": record,
                 "detail": "Enrolled. UV proved biometric-or-PIN "
@@ -1166,7 +1239,7 @@ class SignerService:
     def revoke(self, payload):
         self._require_stepup(
             payload, "revoke-signer", payload.get("signer_id"),
-            payload.get("stepup_subject") or payload.get("revoked_by"),
+            payload.get("revoked_by"),
             extra=str(payload.get("reason") or ""))
         record = self._store().revoke(
             payload.get("signer_id"),

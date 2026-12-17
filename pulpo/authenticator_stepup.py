@@ -992,15 +992,41 @@ class AuthenticatorStepUpStore:
         record = self._credentials.get(subject)
         return bool(record and record["status"] == "active")
 
+    def active_subjects(self) -> tuple:
+        """Subjects with an active credential, sorted. Subject
+        binding rule (lifecycle examination 2026-12-17): once ANY
+        operator is enrolled, a caller may not name an unenrolled
+        subject to skip step-up or to imply that human
+        authenticated."""
+        self._fresh()
+        return tuple(sorted(
+            subject for subject, record in self._credentials.items()
+            if record["status"] == "active"))
+
+    def any_active(self) -> bool:
+        return bool(self.active_subjects())
+
     def require_stepup(self, *, subject, purpose, token=None,
                        action_hash=None, generation: int = 0,
                        policy_enabled: bool = True) -> dict:
         """Gate helper: default ON once a credential is enrolled,
-        off until enrolled so first setup is not bricked."""
+        off until enrolled so first setup is not bricked.
+
+        Bootstrap boundary, stated plain: the off state exists only
+        while NO operator credential is active. Once any operator
+        is enrolled, naming a subject with no active credential
+        refuses -- the caller does not get to choose an arbitrary
+        subject and skip, or imply, authentication."""
         if not policy_enabled:
             return {"verdict": "PASS_WITH_BOUNDARIES",
                     "detail": "step-up policy disabled by deployment"}
         if not self.has_active(subject):
+            if self.any_active():
+                raise StepUpError(
+                    f"no active authenticator for {subject!r} while "
+                    "other operators are enrolled; step-up subject "
+                    "must be an enrolled operator, refusing "
+                    "caller-chosen subject")
             return {"verdict": "PASS_WITH_BOUNDARIES",
                     "detail": "no authenticator enrolled for "
                               f"{subject!r}; step-up not yet required "
