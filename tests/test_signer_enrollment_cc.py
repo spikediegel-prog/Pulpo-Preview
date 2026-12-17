@@ -66,6 +66,10 @@ class CcBase(unittest.TestCase):
         self.thread = threading.Thread(
             target=self.server.serve_forever, daemon=True)
         self.thread.start()
+        # addCleanup is LIFO: server_close registered first so shutdown
+        # runs first, then the listening socket actually closes (else it
+        # leaks and finalizes as a ResourceWarning under -W error).
+        self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
     def request(self, method, path, payload=None, token="test-token",
