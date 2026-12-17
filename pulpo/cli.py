@@ -618,6 +618,14 @@ def _signers_command(args) -> int:
             print("Enrollment grants nothing by itself; the signer "
                   "lane stays flag-off until deployment enables it.")
             return 0
+        if args.signers_command == "conformance":
+            from .signer_conformance import render_report, run_all
+            report = run_all(classes=args.conformance_class or None)
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                print(render_report(report))
+            return 0 if report["verdict"].startswith("PASS") else 1
         if args.signers_command == "enroll-webauthn":
             print("UNKNOWN: WebAuthn enrollment runs as a browser "
                   "ceremony in the Control Center Signers page "
@@ -937,6 +945,20 @@ def build_parser() -> argparse.ArgumentParser:
     enroll_x509.add_argument("--enrolled-by", required=True,
                              help="named human enrolling this signer")
     enroll_x509.set_defaults(func=_signers_command)
+    conformance = signers_sub.add_parser(
+        "conformance",
+        help="run the signer conformance harness: negative-case "
+        "battery per adapter class, plain verdict table")
+    conformance.add_argument("--store",
+                             help="unused; harness fixtures are "
+                             "ephemeral")
+    conformance.add_argument(
+        "--class", dest="conformance_class", action="append",
+        default=[], metavar="CLASS",
+        help="limit to one adapter class (repeatable)")
+    conformance.add_argument("--json", action="store_true",
+                             help="machine-readable output")
+    conformance.set_defaults(func=_signers_command)
     enroll_webauthn = signers_sub.add_parser(
         "enroll-webauthn",
         help="WebAuthn enrollment runs in the Control Center browser "
