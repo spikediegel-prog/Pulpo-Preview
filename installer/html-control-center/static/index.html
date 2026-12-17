@@ -66,7 +66,7 @@ td{padding:8px;word-break:normal;overflow-wrap:break-word;border-bottom:1px soli
 .receipt .d{color:var(--muted);font-size:13px;line-height:1.55;margin-top:4px;max-width:720px}
 .receipt .date{font-family:"IBM Plex Mono",monospace;color:var(--muted);font-size:12px}
 label{display:block;color:var(--muted);font-size:13px;margin:12px 0 5px}
-input,select{width:100%;background:var(--surface2);border:1px solid var(--line);color:var(--text);
+input,select,textarea{width:100%;background:var(--surface2);border:1px solid var(--line);color:var(--text);
   border-radius:9px;padding:9px 12px;font-family:"IBM Plex Mono",monospace;font-size:13.5px}
 button{background:linear-gradient(145deg,#7c3aed,#6d28d9);color:#fff;border:none;border-radius:9px;
   padding:10px 20px;font-family:"Libre Franklin",sans-serif;font-weight:600;font-size:14px;cursor:pointer;margin-top:16px}
@@ -152,6 +152,7 @@ nav button.active{background:linear-gradient(145deg,#7c3aed,#6d28d9);color:#fff;
   <button data-view="sideband">Sideband</button>
   <button data-view="spyglass">Spyglass</button>
   <button data-view="sextant">Sextant</button>
+  <button data-view="signers">Signers</button>
   <button data-view="settings">Settings</button>
 </nav>
 <main>
@@ -482,6 +483,69 @@ nav button.active{background:linear-gradient(145deg,#7c3aed,#6d28d9);color:#fff;
     </div>
   </div>
 
+
+  <div class="view" id="view-signers">
+    <section class="verdict">
+      <div>
+        <div class="big" id="signer-health">UNKNOWN</div>
+        <div class="note" style="margin:0">Durable signer enrollment. Public material + bounds only — enrollment grants nothing by itself. The signer lane stays off until deployment enables it, and the permit gate still decides every act.</div>
+      </div>
+      <span class="pill bound" id="signer-health-pill">checking</span>
+    </section>
+
+    <section class="card wide">
+      <h2>Enrolled signers <span class="pill pass">hash-chained store</span></h2>
+      <table><thead><tr><th>Signer</th><th>Identity</th><th>Bounds</th><th>Status</th><th>Action</th></tr></thead>
+      <tbody id="signer-rows"><tr><td colspan="5">Loading…</td></tr></tbody></table>
+      <p class="note" id="signer-note"></p>
+      <button id="signer-refresh">Refresh signers</button>
+    </section>
+
+    <div class="card-row-2" style="margin-top:18px">
+      <section class="card">
+        <h2>Enroll certificate <span class="pill pass">X.509 / RSA / ECDSA</span></h2>
+        <p class="note" style="margin-top:0">Paste the leaf and your CA certificate. Public certificates only — a private key is refused by name. Keep private keys in your CA, HSM, or device.</p>
+        <label>Signer ID</label><input id="sx-id" placeholder="svc-1">
+        <label>Enrolled by (named human)</label><input id="sx-by" placeholder="operator name">
+        <label>Expected identity (SAN URI / DNS / email / UPN)</label><input id="sx-identity" placeholder="spiffe://customer.example/svc-1">
+        <div class="row"><div><label>Verbs (comma separated)</label><input id="sx-verbs" value="append"></div>
+        <div><label>Target prefixes</label><input id="sx-targets" value="audit/"></div></div>
+        <div class="row"><div><label>Validity days</label><input id="sx-days" type="number" value="365" min="1" max="3650"></div>
+        <div><label>Revocation</label><select id="sx-revocation"><option value="crl">CRL (pinned below)</option><option value="none_explicit">None — explicit operator choice</option></select></div></div>
+        <label>Leaf certificate PEM</label><textarea id="sx-leaf" rows="5" spellcheck="false"></textarea>
+        <label>Customer CA certificate PEM</label><textarea id="sx-ca" rows="5" spellcheck="false"></textarea>
+        <label>CRL PEM (for CRL revocation)</label><textarea id="sx-crl" rows="3" spellcheck="false"></textarea>
+        <button id="sx-enroll">Enroll certificate</button>
+        <p class="note" id="sx-result"></p>
+      </section>
+
+      <section class="card">
+        <h2>Enroll passkey <span class="pill pass">biometric-or-PIN unlock</span></h2>
+        <p class="note" style="margin-top:0">Your fingerprint, face, or PIN unlock stays on your device. Pulpo receives only the attestation — never a fingerprint, face, or template. UV proves unlock happened, not which method.</p>
+        <label>Signer ID</label><input id="sw-id" placeholder="operator-passkey">
+        <label>Enrolled by (named human)</label><input id="sw-by" placeholder="operator name">
+        <div class="row"><div><label>Verbs (comma separated)</label><input id="sw-verbs" value="append"></div>
+        <div><label>Target prefixes</label><input id="sw-targets" value="audit/"></div></div>
+        <div class="row"><div><label>Validity days</label><input id="sw-days" type="number" value="365" min="1" max="3650"></div>
+        <div><label>Credential policy</label><select id="sw-policy">
+          <option value="device">Device-bound preferred</option>
+          <option value="synced">Allow synced passkey (boundary stated)</option>
+        </select></div></div>
+        <button id="sw-enroll">Enroll passkey on this device</button>
+        <p class="note" id="sw-result">Needs a secure context: this page on localhost, or the trusted HTTPS Control Center origin. A raw captive-portal page cannot run this ceremony.</p>
+
+        <h2 style="margin-top:26px">Captive-portal front door <span class="pill bound" id="portal-pill">checking</span></h2>
+        <p class="note" style="margin-top:0">For the setup network only: issue a one-time code, show it on the box, and the person enrolling connects like hotel WiFi, enters the code, then finishes here on the trusted page. The portal itself takes no certificates, keys, or fingerprints.</p>
+        <label>Code issued by (named human)</label><input id="portal-by" placeholder="operator name">
+        <div class="row"><div><label>Ceiling verbs</label><input id="portal-verbs" value="append"></div>
+        <div><label>Ceiling target prefixes</label><input id="portal-targets" value="audit/"></div></div>
+        <button id="portal-issue">Issue one-time portal code</button>
+        <button id="portal-disable" style="background:var(--surface2);color:var(--text);border:1px solid var(--line)">Turn portal off</button>
+        <p class="note" id="portal-result"></p>
+      </section>
+    </div>
+  </div>
+
   <div class="view" id="view-settings">
     <section class="card">
       <h2>Settings <span class="pill pass">persisted · atomic</span></h2>
@@ -506,7 +570,7 @@ nav button.active{background:linear-gradient(145deg,#7c3aed,#6d28d9);color:#fff;
 </main>
 <footer>
   <div>The GPU does the dreaming. The CPU holds the permit book.</div>
-  <div class="mono">loopback-only · token-authenticated · observer posture · fail-closed</div>
+  <div class="mono">loopback-only · token-authenticated · observer + narrow signer enrollment · fail-closed</div>
 </footer>
 <script>
 const $=id=>document.getElementById(id);
@@ -615,10 +679,163 @@ $("set-save").onclick=async()=>{
     (n?` ${esc(n)} gate-flagged change(s) recorded as proposals, not applied. Gate approval required.`:"");
   document.activeElement.blur(); refresh();
 };
+
+// ---- Signers: durable enrollment + captive-portal front door ----
+let enrollmentSession=sessionStorage.getItem("pulpo-enrollment-session")||"";
+const fragSession=new URLSearchParams(location.hash.slice(1)).get("enrollment_session");
+if(fragSession){enrollmentSession=fragSession;
+  sessionStorage.setItem("pulpo-enrollment-session",enrollmentSession);
+  history.replaceState(null,"",location.pathname+"?view=signers");}
+async function apiSigner(path,opts={}){
+  const headers={"Content-Type":"application/json",...(opts.headers||{})};
+  if(token)headers["X-Pulpo-Token"]=token;
+  if(enrollmentSession)headers["X-Pulpo-Enrollment-Session"]=enrollmentSession;
+  const r=await fetch(path,{...opts,headers});
+  const data=await r.json().catch(()=>({}));
+  if(r.status===401&&!enrollmentSession)$("tokenbar").style.display="block";
+  return {status:r.status,data};
+}
+function signerVerdict(el,data,okText){
+  if(data.verdict==="PASS"||data.signer){
+    el.textContent="PASS — "+(data.detail||okText||"done");
+    el.style.color="var(--green)";
+  }else{
+    el.textContent=(data.verdict||"FAIL")+" — "+(data.error||"refused");
+    el.style.color=data.verdict==="UNKNOWN"?"var(--amber)":"var(--red)";
+  }
+}
+async function loadSigners(){
+  const health=$("signer-health"),pill=$("signer-health-pill");
+  try{
+    const {data}=await apiSigner("/api/signers");
+    const verdict=data.store_health||data.verdict||"UNKNOWN";
+    health.textContent=verdict;
+    health.style.color=verdict==="PASS"?"#39ff14":
+      verdict==="UNKNOWN"?"var(--amber)":"var(--red)";
+    pill.textContent=verdict.toLowerCase().replaceAll("_"," ");
+    pill.className="pill "+(verdict==="PASS"?"pass":
+      verdict==="PASS_WITH_BOUNDARIES"?"bound":"fail");
+    const signers=Object.values(data.signers||{});
+    $("signer-rows").innerHTML=signers.map(sg=>{
+      const statusColor=sg.status==="active"?"#39ff14":"var(--red)";
+      const bounds=(sg.bounds.verbs||[]).join(", ")+
+        ((sg.bounds.target_prefixes||[]).length?
+          " → "+sg.bounds.target_prefixes.join(", "):"")+
+        (sg.bounds.max_amount!=null?" · cap "+sg.bounds.max_amount:"");
+      const boundaries=(sg.boundaries||[]).map(b=>
+        `<div class="hash">boundary: ${esc(b)}</div>`).join("");
+      const revoked=sg.revoked?`<div class="hash">revoked by ${esc(sg.revoked.by)}: ${esc(sg.revoked.reason)}</div>`:"";
+      return `<tr><td>${esc(sg.signer_id)}<br><span class="hash">${esc(sg.kind)} · fp ${esc(sg.fingerprint_short)}</span></td>
+        <td>${esc(sg.identity)}<br><span class="hash">enrolled by ${esc(sg.enrolled_by)} · generation ${esc(sg.generation)}</span>${boundaries}</td>
+        <td>${esc(bounds)}</td>
+        <td style="color:${statusColor};font-weight:700">${esc(sg.status.toUpperCase())}${revoked}</td>
+        <td>${sg.status==="active"?`<button data-revoke="${esc(sg.signer_id)}" style="margin:0;padding:6px 12px">Revoke</button>`:"—"}</td></tr>`;
+    }).join("")||'<tr><td colspan="5">No signers enrolled yet. Enroll a certificate or passkey — enrollment grants nothing by itself.</td></tr>';
+    $("signer-note").textContent=(data.detail?data.detail+" · ":"")+
+      (data.gap_note||"");
+    document.querySelectorAll("[data-revoke]").forEach(btn=>{
+      btn.onclick=async()=>{
+        const id=btn.dataset.revoke;
+        const by=prompt("Revoke "+id+"? This appends a revocation; the signer stops verifying. Revoked by (named human):");
+        if(!by)return;
+        const reason=prompt("Reason for revoking "+id+":");
+        if(!reason)return;
+        if(!confirm("Revoke signer "+id+"? It will no longer verify acts."))return;
+        const {data}=await apiSigner("/api/signers/revoke",{method:"POST",
+          body:JSON.stringify({signer_id:id,revoked_by:by,reason})});
+        signerVerdict($("signer-note"),data,"revoked "+id);
+        loadSigners();
+      };
+    });
+  }catch(e){
+    health.textContent="UNKNOWN";health.style.color="var(--amber)";
+    $("signer-note").textContent="Signer store unreachable from this page. UNKNOWN — not a pass.";
+  }
+  try{
+    const {data}=await apiSigner("/api/portal/status");
+    $("portal-pill").textContent=data.enabled?"portal open":"portal off";
+    $("portal-pill").className="pill "+(data.enabled?"bound":"pass");
+  }catch(e){$("portal-pill").textContent="portal UNKNOWN";}
+}
+$("signer-refresh").onclick=loadSigners;
+$("sx-enroll").onclick=async()=>{
+  const payload={signer_id:$("sx-id").value.trim(),
+    enrolled_by:$("sx-by").value.trim(),
+    identity:$("sx-identity").value.trim(),
+    verbs:$("sx-verbs").value,target_prefixes:$("sx-targets").value,
+    validity_days:Number($("sx-days").value),
+    revocation_mode:$("sx-revocation").value,
+    leaf_pem:$("sx-leaf").value,ca_pem:$("sx-ca").value,
+    crl_pem:$("sx-crl").value};
+  const {data}=await apiSigner("/api/signers/enroll-x509",
+    {method:"POST",body:JSON.stringify(payload)});
+  signerVerdict($("sx-result"),data,"certificate enrolled");
+  if(data.signer){enrollmentSession="";
+    sessionStorage.removeItem("pulpo-enrollment-session");loadSigners();}
+};
+const b64uToBuf=s=>{s=s.replaceAll("-","+").replaceAll("_","/");
+  while(s.length%4)s+="=";const raw=atob(s);
+  return Uint8Array.from(raw,c=>c.charCodeAt(0)).buffer;};
+const bufToB64u=b=>btoa(String.fromCharCode(...new Uint8Array(b)))
+  .replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
+$("sw-enroll").onclick=async()=>{
+  const result=$("sw-result");
+  if(!window.PublicKeyCredential||!window.isSecureContext){
+    result.textContent="UNKNOWN — WebAuthn needs a secure context. Open this page on localhost or the trusted HTTPS Control Center origin; a raw captive-portal page cannot run the ceremony.";
+    result.style.color="var(--amber)";return;
+  }
+  try{
+    const start={signer_id:$("sw-id").value.trim(),
+      enrolled_by:$("sw-by").value.trim(),
+      verbs:$("sw-verbs").value,target_prefixes:$("sw-targets").value,
+      validity_days:Number($("sw-days").value),
+      require_device_bound:$("sw-policy").value==="device",
+      allow_synced_passkey:$("sw-policy").value==="synced"};
+    const opt=await apiSigner("/api/signers/webauthn/options",
+      {method:"POST",body:JSON.stringify(start)});
+    if(!opt.data.options){signerVerdict(result,opt.data);return;}
+    const options=opt.data.options;
+    options.challenge=b64uToBuf(options.challenge);
+    options.user.id=b64uToBuf(options.user.id);
+    result.textContent="Touch your security key or use fingerprint / face / PIN unlock on this device…";
+    result.style.color="var(--muted)";
+    const cred=await navigator.credentials.create({publicKey:options});
+    const finish={pending_id:opt.data.pending_id,
+      attestation_object:bufToB64u(cred.response.attestationObject),
+      client_data_json:bufToB64u(cred.response.clientDataJSON)};
+    const {data}=await apiSigner("/api/signers/enroll-webauthn",
+      {method:"POST",body:JSON.stringify(finish)});
+    signerVerdict(result,data,"passkey enrolled");
+    if(data.signer){enrollmentSession="";
+      sessionStorage.removeItem("pulpo-enrollment-session");loadSigners();}
+  }catch(e){
+    result.textContent="FAIL — ceremony did not complete: "+e.message;
+    result.style.color="var(--red)";
+  }
+};
+$("portal-issue").onclick=async()=>{
+  const {data}=await apiSigner("/api/portal/issue-code",{method:"POST",
+    body:JSON.stringify({issued_by:$("portal-by").value.trim(),
+      verbs:$("portal-verbs").value,
+      target_prefixes:$("portal-targets").value})});
+  if(data.code){
+    $("portal-result").innerHTML="One-time code for the box display: "+
+      "<strong style='font-size:20px;letter-spacing:.18em;color:#39ff14'>"+
+      esc(data.code)+"</strong><br>"+esc(data.detail);
+  }else signerVerdict($("portal-result"),data);
+  loadSigners();
+};
+$("portal-disable").onclick=async()=>{
+  const {data}=await apiSigner("/api/portal/disable",
+    {method:"POST",body:"{}"});
+  $("portal-result").textContent=data.detail||"Portal off.";
+  loadSigners();
+};
 function showView(v){
   document.querySelectorAll(".view").forEach(el=>el.classList.toggle("active",el.id==="view-"+v));
   document.querySelectorAll("#mainnav button").forEach(b=>b.classList.toggle("active",b.dataset.view===v));
   history.replaceState(null,"","?view="+v);
+  if(v==="signers")loadSigners();
 }
 document.querySelectorAll("#mainnav button").forEach(b=>b.onclick=()=>showView(b.dataset.view));
 const startView=new URLSearchParams(location.search).get("view");

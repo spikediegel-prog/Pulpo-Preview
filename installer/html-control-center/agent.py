@@ -11,10 +11,19 @@ Security boundaries:
   bind is refused: token auth over cleartext HTTP is not offered.
 * Per-install auth token, generated on first run, stored 0600 in
   the config directory. Every API call requires it.
-* Observer posture inherited from the Qt Control Center: this
-  service holds no signer, no execution path, no canonical writer.
+* Observer posture inherited from the Qt Control Center, plus one
+  narrow operator surface: durable signer enrollment (public
+  material + bounds under a named human, token-authenticated,
+  loopback only). Enrollment grants nothing by itself; this service
+  holds no private key, no execution path, no canonical writer, and
+  the signer lane stays flag-off until deployment enables it.
   Permit decisions shown here come from the real GovernanceKernel
   evaluate() path when Pulpo is importable.
+* Captive-portal front door (disabled by default): detection probes
+  + one-time physical-presence code on a deployment-wired setup
+  network. The portal never takes certificates, keys, fingerprints,
+  or WebAuthn ceremonies; enrollment finishes on this trusted
+  origin. This layer never reconfigures host networking.
 
 Settings persist with atomic writes (temp file + fsync + rename),
 so a crash or reboot cannot lose them — the Dec 12 lesson.
@@ -44,6 +53,8 @@ CONFIG_DIR = Path(os.environ.get(
 SETTINGS_PATH = CONFIG_DIR / "settings.json"
 PROPOSALS_PATH = CONFIG_DIR / "gate-proposals.json"
 MAX_BODY = 65536
+MAX_SIGNER_BODY = 262144
+MAX_PORTAL_BODY = 4096
 TOKEN_PATH = CONFIG_DIR / "token"
 
 # Settings transferred from the Qt Control Center (inventory 2026-12-12).
@@ -873,15 +884,230 @@ class PulpoBridge:
             "uptime_seconds": round(time.time() - self._started),
             "kernel": "real" if self.real else "unavailable",
             "import_error": ("kernel unavailable" if self.import_error else None),
-            "posture": "observer — no signer, no execution, no canonical writer",
+            "posture": "observer + operator signer enrollment — no private key, no execution, no canonical writer",
             "loadavg": [round(x, 2) for x in os.getloadavg()],
             "cpu_count": os.cpu_count(),
         }
+
+
+# ---------------------------------------------------------------- signers
+class SignerService:
+    """Durable enrollment operator surface. Grants nothing by itself.
+
+    One code path: CLI, this API, and portal handoff all enroll
+    through pulpo.signer_enrollment. Private key material refuses
+    in the store layer; no form here accepts it.
+    """
+
+    def __init__(self, pulpo_path=None, store_dir=None,
+                 rp_id=None, origin=None, port=8765):
+        candidates = [pulpo_path] if pulpo_path else []
+        candidates += [
+            str(APP_DIR.parent.parent),
+            str(Path.home() / "workspace/projects/pulpo-preview"),
+            str(Path.home() / "pulpo-workspace"),
+        ]
+        for cand in candidates:
+            if cand and (Path(cand) / "pulpo").is_dir() \
+                    and cand not in sys.path:
+                sys.path.insert(0, cand)
+                break
+        self.store_dir = Path(
+            store_dir or os.environ.get("PULPO_SIGNER_STORE")
+            or CONFIG_DIR / "signer-enrollment")
+        self.rp_id = rp_id or os.environ.get(
+            "PULPO_WEBAUTHN_RP_ID", "localhost")
+        self.origin = origin or os.environ.get(
+            "PULPO_WEBAUTHN_ORIGIN", f"http://localhost:{port}")
+        self._pending = {}
+        self._lock = threading.RLock()
+        self.import_error = None
+        try:
+            from pulpo import signer_enrollment as enrollment
+            from pulpo.captive_portal import CaptivePortal
+            from pulpo.signer_adapters import (
+                Bounds, WebAuthnPolicy, enroll_webauthn_credential,
+                webauthn_registration_options)
+            self._enrollment = enrollment
+            self._Bounds = Bounds
+            self._WebAuthnPolicy = WebAuthnPolicy
+            self._enroll_webauthn = enroll_webauthn_credential
+            self._registration_options = webauthn_registration_options
+            self._CaptivePortal = CaptivePortal
+        except Exception as exc:  # surface UNKNOWN, never invent
+            self.import_error = str(exc)
+
+    @property
+    def available(self):
+        return self.import_error is None
+
+    def _store(self):
+        return self._enrollment.SignerEnrollmentStore(self.store_dir)
+
+    def reading(self):
+        if not self.available:
+            return {"verdict": "UNKNOWN", "store_health": "UNKNOWN",
+                    "detail": "signer enrollment unavailable: "
+                              + str(self.import_error),
+                    "signers": {}}
+        return self._enrollment.SignerEnrollmentStore.inspect(
+            self.store_dir)
+
+    def current_generation(self):
+        reading = self.reading()
+        generations = [s.get("generation", 0)
+                       for s in (reading.get("signers") or {}).values()]
+        return max(generations, default=0)
+
+    def _bounds(self, payload):
+        def split(value):
+            if isinstance(value, str):
+                return tuple(v.strip() for v in value.split(",")
+                             if v.strip())
+            if isinstance(value, list):
+                return tuple(value)
+            return ()
+        max_amount = payload.get("max_amount")
+        if max_amount in ("", None):
+            max_amount = None
+        return self._Bounds(
+            verbs=split(payload.get("verbs")),
+            target_prefixes=split(payload.get("target_prefixes")),
+            max_amount=max_amount,
+            envelope_hash=str(payload.get("envelope_hash") or ""))
+
+    def _validity(self, payload):
+        days = payload.get("validity_days", 365)
+        if not isinstance(days, (int, float)) or isinstance(days, bool) \
+                or days <= 0 or days > 3650:
+            raise ValueError("validity_days must be 1..3650")
+        now_ns = time.time_ns()
+        return {"not_before_ns": now_ns,
+                "not_after_ns": now_ns + int(days * 86400 * 1_000_000_000)}
+
+    def _authorize_session(self, session_token, action, bounds):
+        if session_token:
+            PORTAL.authorize(session_token, action, bounds)
+
+    def _complete_session(self, session_token):
+        if session_token:
+            PORTAL.complete_session(session_token)
+
+    def enroll_x509(self, payload, session_token=None):
+        bounds = self._bounds(payload)
+        self._authorize_session(session_token, "enroll_x509", bounds)
+        def pem_list(value):
+            if isinstance(value, str):
+                return [value] if value.strip() else []
+            if isinstance(value, list):
+                return value
+            return []
+        record = self._store().enroll_x509(
+            signer_id=payload.get("signer_id"),
+            leaf_certificate=payload.get("leaf_pem") or "",
+            trust_anchors=pem_list(payload.get("ca_pem")),
+            intermediates=pem_list(payload.get("intermediates_pem")),
+            expected_identities=payload.get("identities")
+            or payload.get("identity") or [],
+            bounds=bounds,
+            validity=self._validity(payload),
+            revocation_mode=payload.get("revocation_mode") or "crl",
+            crls=pem_list(payload.get("crl_pem")),
+            allow_cn_identity=bool(payload.get("allow_cn_identity")),
+            generation=int(payload.get("generation") or 0),
+            enrolled_by=payload.get("enrolled_by"),
+        )
+        self._complete_session(session_token)
+        return {"verdict": "PASS", "signer": record,
+                "detail": "Enrolled. Enrollment grants nothing by "
+                          "itself; signer lane stays flag-off until "
+                          "deployment enables it."}
+
+    def webauthn_options(self, payload, session_token=None):
+        bounds = self._bounds(payload)
+        self._authorize_session(
+            session_token, "start_enrollment", bounds)
+        policy = self._policy(payload)
+        challenge = secrets.token_bytes(32)
+        user_handle = secrets.token_bytes(16)
+        pending_id = secrets.token_urlsafe(24)
+        options = self._registration_options(
+            rp_id=self.rp_id, rp_name="Pulpo Control Center",
+            user_handle=user_handle,
+            user_name=str(payload.get("enrolled_by") or "operator"),
+            challenge=challenge, attestation="direct", policy=policy)
+        with self._lock:
+            self._pending = {
+                k: v for k, v in self._pending.items()
+                if v["expires_at"] > time.time()}
+            self._pending[pending_id] = {
+                "challenge": challenge,
+                "user_handle": user_handle,
+                "payload": dict(payload),
+                "bounds": bounds,
+                "policy": policy,
+                "expires_at": time.time() + 600,
+            }
+        return {"pending_id": pending_id, "options": options,
+                "rp_id": self.rp_id, "origin": self.origin,
+                "detail": "Fingerprint/face/PIN unlock stays on the "
+                          "device; Pulpo receives only attestation."}
+
+    def _policy(self, payload):
+        return self._WebAuthnPolicy(
+            require_user_verified=True,
+            require_device_bound=bool(
+                payload.get("require_device_bound")),
+            allow_synced_passkey=bool(
+                payload.get("allow_synced_passkey")),
+            require_attestation=bool(
+                payload.get("require_attestation")))
+
+    def enroll_webauthn(self, payload, session_token=None):
+        pending_id = payload.get("pending_id")
+        with self._lock:
+            pending = self._pending.pop(pending_id, None)
+        if pending is None or pending["expires_at"] <= time.time():
+            raise ValueError(
+                "enrollment ceremony expired or unknown; start again")
+        start = pending["payload"]
+        bounds = pending["bounds"]
+        self._authorize_session(session_token, "enroll_webauthn", bounds)
+        credential = self._enroll_webauthn(
+            attestation_object=payload.get("attestation_object") or "",
+            client_data_json=payload.get("client_data_json") or "",
+            expected_challenge=pending["challenge"],
+            rp_id=self.rp_id, origin=self.origin,
+            policy=pending["policy"])
+        import base64 as _b64
+        user_handle = _b64.urlsafe_b64encode(
+            pending["user_handle"]).rstrip(b"=").decode()
+        record = self._store().enroll_webauthn(
+            signer_id=start.get("signer_id"),
+            credential=credential, bounds=bounds,
+            validity=self._validity(start), policy=pending["policy"],
+            user_handle=user_handle,
+            generation=int(start.get("generation") or 0),
+            enrolled_by=start.get("enrolled_by"))
+        self._complete_session(session_token)
+        return {"verdict": "PASS", "signer": record,
+                "detail": "Enrolled. UV proved biometric-or-PIN "
+                          "unlock on device, not which; template "
+                          "never left the device."}
+
+    def revoke(self, payload):
+        record = self._store().revoke(
+            payload.get("signer_id"),
+            revoked_by=payload.get("revoked_by"),
+            reason=payload.get("reason"))
+        return {"verdict": "PASS", "signer": record}
 
 # ---------------------------------------------------------------- http
 
 BRIDGE: PulpoBridge
 TOKEN: str
+SIGNERS: SignerService
+PORTAL = None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -919,31 +1145,109 @@ class Handler(BaseHTTPRequestHandler):
         except (UnicodeEncodeError, AttributeError):
             return False
 
+
+    def _origin_ok(self) -> bool:
+        """CSRF strengthening: custom token header already forces a
+        preflight cross-origin; when Origin/Referer is present it
+        must also match this Host."""
+        host = self.headers.get("Host", "")
+        for header in ("Origin", "Referer"):
+            value = self.headers.get(header)
+            if value:
+                parsed = urlparse(value)
+                if parsed.netloc != host:
+                    return False
+        return True
+
+    def _read_body(self, limit):
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_len)
+        except (TypeError, ValueError):
+            return None, (400, {"error": "bad_content_length"})
+        if length < 0:
+            return None, (400, {"error": "bad_content_length"})
+        if length > limit:
+            return None, (413, {"error": "body_too_large",
+                                "max_bytes": limit})
+        try:
+            self.connection.settimeout(10)
+            body = self.rfile.read(length) if length else b""
+        except (TimeoutError, OSError):
+            return None, (400, {"error": "incomplete_body"})
+        if len(body) < length:
+            return None, (400, {"error": "incomplete_body"})
+        return body, None
+
+    def _json_payload(self, limit):
+        body, error = self._read_body(limit)
+        if error:
+            return None, error
+        try:
+            payload = json.loads(body or b"{}")
+        except ValueError:
+            return None, (400, {"error": "bad_json"})
+        if not isinstance(payload, dict):
+            return None, (400, {"error": "payload_must_be_object"})
+        return payload, None
+
+    def _signer_error(self, exc):
+        verdict = getattr(exc, "verdict", "FAIL")
+        code = 503 if verdict == "UNKNOWN" else 400
+        return self._json(code, {"verdict": verdict,
+                                 "error": getattr(exc, "reason", str(exc))})
+
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path in ("/", "/index.html"):
             page = (APP_DIR / "static" / "index.html").read_bytes()
             return self._send(200, page, "text/html; charset=utf-8")
+        # Captive-portal front door: probes + read-only page only.
+        # No signer data, no config, no enrollment on this surface.
+        if PORTAL is not None:
+            probe = PORTAL.probe_response(
+                parsed.path, self.client_address[0])
+            if probe is not None:
+                code, headers, body = probe
+                self.send_response(code)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                if body:
+                    self.wfile.write(body)
+                return
+            if parsed.path == "/portal":
+                if PORTAL is None or not PORTAL.enabled:
+                    return self._json(404, {"error": "portal_off",
+                        "detail": "captive portal is disabled by default"})
+                return self._send(200, PORTAL.portal_page(),
+                                  "text/html; charset=utf-8")
+            if parsed.path == "/portal/status":
+                return self._json(200, PORTAL.public_status() if PORTAL else {"portal_enabled": False})
         if not parsed.path.startswith("/api/"):
             return self._json(404, {"error": "not_found"})
         if not self._authed():
             return self._json(401, {"error": "unauthorized",
                                     "detail": "token required"})
         routes = {
-            "/api/status": BRIDGE.status,
+            "/api/status": lambda: BRIDGE.status(),
             "/api/activity": lambda: {"activity": BRIDGE.activity()},
-            "/api/verify": BRIDGE.verify_status,
-            "/api/sideband": BRIDGE.sideband,
+            "/api/verify": lambda: BRIDGE.verify_status(),
+            "/api/sideband": lambda: BRIDGE.sideband(),
             "/api/settings": lambda: {**load_settings(),
                 "_pending_gate_proposals": len(pending_proposals())},
             "/api/settings/schema": lambda: {"schema": SETTINGS_SCHEMA},
             "/api/receipts": receipts,
-            "/api/agents": BRIDGE.agents,
-            "/api/evidence": BRIDGE.evidence,
-            "/api/policy": BRIDGE.policy,
-            "/api/sensors": BRIDGE.sensors,
-            "/api/spyglass": BRIDGE.spyglass,
-            "/api/sextant": BRIDGE.sextant,
+            "/api/agents": lambda: BRIDGE.agents(),
+            "/api/evidence": lambda: BRIDGE.evidence(),
+            "/api/policy": lambda: BRIDGE.policy(),
+            "/api/sensors": lambda: BRIDGE.sensors(),
+            "/api/spyglass": lambda: BRIDGE.spyglass(),
+            "/api/sextant": lambda: BRIDGE.sextant(),
+            "/api/signers": lambda: SIGNERS.reading() if SIGNERS else {"verdict": "UNKNOWN", "detail": "signer service unavailable", "signers": {}},
+            "/api/portal/status": lambda: PORTAL.operator_status() if PORTAL else {"enabled": False, "detail": "portal unavailable"},
         }
         if parsed.path == "/api/gate":
             q = parse_qs(parsed.query)
@@ -972,29 +1276,86 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
-        if not self._authed():
+        # Portal code form: unauthenticated by design, no-JS form,
+        # attempt-limited in the portal layer, enrolls nothing.
+        if parsed.path == "/portal/code":
+            if PORTAL is None or not PORTAL.enabled:
+                return self._json(404, {"error": "portal_off"})
+            body, error = self._read_body(MAX_PORTAL_BODY)
+            if error:
+                return self._json(error[0], error[1])
+            form = parse_qs(body.decode("utf-8", "ignore"))
+            try:
+                result = PORTAL.verify_code(
+                    (form.get("code") or [""])[0],
+                    client_id=self.client_address[0])
+            except Exception as exc:
+                return self._send(
+                    400, PORTAL.portal_page(
+                        getattr(exc, "reason", str(exc))),
+                    "text/html; charset=utf-8")
+            return self._send(
+                200, PORTAL.handoff_page(result["enrollment_session"]),
+                "text/html; charset=utf-8")
+        enroll_paths = ("/api/signers/enroll-x509",
+                        "/api/signers/webauthn/options",
+                        "/api/signers/enroll-webauthn")
+        session_token = self.headers.get("X-Pulpo-Enrollment-Session")
+        if not self._authed() and not (
+                parsed.path in enroll_paths and session_token):
             return self._json(401, {"error": "unauthorized",
                                     "detail": "token required"})
-        raw_len = self.headers.get("Content-Length", "0")
-        try:
-            length = int(raw_len)
-        except (TypeError, ValueError):
-            return self._json(400, {"error": "bad_content_length"})
-        if length < 0:
-            return self._json(400, {"error": "bad_content_length"})
-        if length > MAX_BODY:
-            return self._json(413, {"error": "body_too_large",
-                                    "max_bytes": MAX_BODY})
-        try:
-            self.connection.settimeout(10)
-            body = self.rfile.read(length) if length else b"{}"
-            if len(body) < length:
-                return self._json(400, {"error": "incomplete_body"})
-            payload = json.loads(body or b"{}")
-        except (ValueError, TimeoutError, OSError):
-            return self._json(400, {"error": "bad_json"})
-        if not isinstance(payload, dict):
-            return self._json(400, {"error": "payload_must_be_object"})
+        if not self._origin_ok():
+            return self._json(403, {"error": "origin_mismatch",
+                "detail": "cross-origin POST refused"})
+        limit = MAX_SIGNER_BODY if parsed.path.startswith(
+            "/api/signers") else MAX_BODY
+        payload, error = self._json_payload(limit)
+        if error:
+            return self._json(error[0], error[1])
+        if parsed.path.startswith("/api/signers") or \
+                parsed.path.startswith("/api/portal/"):
+            if not SIGNERS.available:
+                return self._json(503, {
+                    "verdict": "UNKNOWN",
+                    "error": "signer enrollment unavailable: "
+                             + str(SIGNERS.import_error)})
+            try:
+                if parsed.path == "/api/signers/enroll-x509":
+                    return self._json(200, SIGNERS.enroll_x509(
+                        payload, session_token if not self._authed()
+                        else None))
+                if parsed.path == "/api/signers/webauthn/options":
+                    return self._json(200, SIGNERS.webauthn_options(
+                        payload, session_token if not self._authed()
+                        else None))
+                if parsed.path == "/api/signers/enroll-webauthn":
+                    return self._json(200, SIGNERS.enroll_webauthn(
+                        payload, session_token if not self._authed()
+                        else None))
+                if parsed.path == "/api/signers/revoke":
+                    if not self._authed():
+                        return self._json(401, {
+                            "error": "unauthorized",
+                            "detail": "revoke needs operator token; "
+                                      "enrollment sessions are "
+                                      "enroll-only"})
+                    return self._json(200, SIGNERS.revoke(payload))
+                if parsed.path == "/api/portal/issue-code":
+                    if not self._authed():
+                        return self._json(401, {"error": "unauthorized"})
+                    ceiling = SIGNERS._bounds(payload) \
+                        if payload.get("verbs") else None
+                    return self._json(200, PORTAL.issue_code(
+                        issued_by=payload.get("issued_by"),
+                        ceiling=ceiling))
+                if parsed.path == "/api/portal/disable":
+                    if not self._authed():
+                        return self._json(401, {"error": "unauthorized"})
+                    return self._json(200, PORTAL.disable())
+            except Exception as exc:
+                return self._signer_error(exc)
+            return self._json(404, {"error": "not_found"})
         if parsed.path == "/api/settings":
             applied, proposals, errors = validate_settings(payload)
             if errors:
@@ -1037,6 +1398,51 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(404, {"error": "not_found"})
 
 
+
+class PortalHandler(Handler):
+    """Setup-network surface: probes + portal page/code only.
+
+    Inherits response helpers; every API/static route refuses here
+    so a setup-network client can never reach Control Center APIs
+    through the portal listener.
+    """
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if PORTAL is not None:
+            probe = PORTAL.probe_response(
+                parsed.path, self.client_address[0])
+            if probe is not None:
+                code, headers, body = probe
+                self.send_response(code)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                if body:
+                    self.wfile.write(body)
+                return
+            if parsed.path == "/portal":
+                if not PORTAL.enabled:
+                    return self._json(404, {"error": "portal_off"})
+                return self._send(200, PORTAL.portal_page(),
+                                  "text/html; charset=utf-8")
+            if parsed.path == "/portal/status":
+                return self._json(200, PORTAL.public_status() if PORTAL else {"portal_enabled": False})
+            if parsed.path in ("/", "/index.html"):
+                return self._send(302, b"", "text/html")
+        return self._json(404, {"error": "not_found",
+                                "detail": "portal surface only"})
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        if parsed.path != "/portal/code":
+            return self._json(404, {"error": "not_found",
+                                    "detail": "portal surface only"})
+        return Handler.do_POST(self)
+
+
 def receipts() -> dict:
     """Evidence receipts: numbers with date and conditions."""
     return {"receipts": [
@@ -1067,12 +1473,25 @@ def receipts() -> dict:
 
 
 def main() -> int:
-    global BRIDGE, TOKEN
+    global BRIDGE, TOKEN, SIGNERS, PORTAL
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--bind", default="127.0.0.1",
                     help="default loopback only")
     ap.add_argument("--pulpo-path", default=None)
+    ap.add_argument("--signer-store", default=None,
+                    help="durable signer enrollment store directory")
+    ap.add_argument("--webauthn-rp-id", default=None)
+    ap.add_argument("--webauthn-origin", default=None,
+                    help="trusted origin for passkey enrollment")
+    ap.add_argument("--box-name", default="Pulpo")
+    ap.add_argument("--portal-enabled", action="store_true",
+                    help="explicitly enable captive-portal front door "
+                    "on the deployment-wired setup network")
+    ap.add_argument("--portal-bind", default=None,
+                    help="setup interface address for portal listener "
+                    "(never wildcard, never production LAN)")
+    ap.add_argument("--portal-port", type=int, default=8080)
     args = ap.parse_args()
     if args.bind not in ("127.0.0.1", "::1", "localhost"):
         ap.error(f"refusing non-loopback bind {args.bind!r}: token auth "
@@ -1080,6 +1499,36 @@ def main() -> int:
                  "a tunnel/VPN for remote access")
     TOKEN = load_or_create_token()
     BRIDGE = PulpoBridge(args.pulpo_path)
+    SIGNERS = SignerService(
+        args.pulpo_path, store_dir=args.signer_store,
+        rp_id=args.webauthn_rp_id, origin=args.webauthn_origin,
+        port=args.port)
+    if SIGNERS.available:
+        PORTAL = SIGNERS._CaptivePortal(
+            box_name=args.box_name,
+            trusted_origin=SIGNERS.origin,
+            setup_state=lambda: ("enrollment open" if PORTAL.enabled
+                                 else "setup"),
+            store_health=lambda: SIGNERS.reading().get(
+                "store_health", "UNKNOWN"),
+            generation=SIGNERS.current_generation)
+        if args.portal_enabled:
+            PORTAL.enable()
+        if args.portal_bind:
+            from pulpo.captive_portal import validate_setup_bind
+            try:
+                validate_setup_bind(
+                    args.portal_bind,
+                    explicitly_enabled=args.portal_enabled)
+            except Exception as exc:
+                ap.error(str(exc))
+            portal_server = ThreadingHTTPServer(
+                (args.portal_bind, args.portal_port), PortalHandler)
+            threading.Thread(
+                target=portal_server.serve_forever, daemon=True).start()
+            print(f"Captive portal on http://{args.portal_bind}:"
+                  f"{args.portal_port}/portal (setup network only; "
+                  "deployment wires that network)")
     server = ThreadingHTTPServer((args.bind, args.port), Handler)
     print(f"Pulpo Control Center agent on http://{args.bind}:{args.port}/")
     print(f"Kernel: {'real' if BRIDGE.real else 'UNAVAILABLE — ' + str(BRIDGE.import_error)}")

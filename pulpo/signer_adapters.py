@@ -310,6 +310,7 @@ class LocalEd25519Adapter:
         self.key_fingerprint = hashlib.sha256(public_key).hexdigest()
         self._public_key = bytes(public_key)
 
+
     def verify(self, payload: bytes, signature: str) -> Optional[bool]:
         sig = _hex_sig(signature)
         if sig is None:
@@ -2096,6 +2097,51 @@ class X509CertificateAdapter:
         except Exception:
             return False
         return True
+
+    def enrollment_check(self):
+        """Enrollment-time verdict: (True, "valid") or (False/None, reason).
+
+        Chain, identity, leaf usability, and revocation data are
+        checked when a human pins the certificate, so a wrong CA or
+        identity mismatch refuses at enrollment instead of surfacing
+        as a mysterious refusal on the first act. None = UNKNOWN
+        (required revocation data missing/stale).
+        """
+        now = self._now()
+        leaf = self._leaf
+        if not (leaf.not_valid_before_utc <= now
+                < leaf.not_valid_after_utc):
+            return False, (
+                "certificate expired or not yet valid: "
+                f"{leaf.not_valid_before_utc.isoformat()} .. "
+                f"{leaf.not_valid_after_utc.isoformat()}")
+        if not set(self.expected_identities).intersection(
+                self._identities()):
+            return False, (
+                "identity mismatch: certificate SAN does not carry "
+                f"{list(self.expected_identities)}")
+        if not self._leaf_usable(now):
+            return False, (
+                "leaf not usable: check KeyUsage digital_signature, "
+                "EKU, and signature hash (SHA-1/MD5 refused)")
+        paths = self._paths(now)
+        if not paths:
+            return False, (
+                "chain does not reach a pinned trust anchor: wrong "
+                "CA, missing intermediate, or path_len violation")
+        unknown = False
+        for path in paths:
+            result = self._revocation_result(path, now)
+            if result is True:
+                return True, "valid"
+            if result is None:
+                unknown = True
+        if unknown:
+            return None, (
+                "revocation UNKNOWN: required CRL/OCSP data missing "
+                "or stale; enrollment refuses until usable "
+                "revocation data is pinned")
+        return False, "certificate revoked"
 
     def verify(self, payload: bytes, signature: str) -> Optional[bool]:
         sig = _hex_sig(signature)
