@@ -31,9 +31,17 @@ Storage: a sibling hash-chained ledger next to the signer
 enrollment store, deliberately NOT the signer ledger -- a step-up
 credential is not a signer, and keeping the ledgers separate means
 a step-up record can never construct a signer registry entry.
-Same discipline: append-only, atomic write + fsync, 0600/0700,
+Same discipline: append-only, fsync before ack, 0600/0700,
 pinned manifest, tamper/truncation reads UNKNOWN and refuses,
-never repairs. TOTP secrets are stored AES-GCM-sealed under a
+never repairs. Ledger format v2 is JSONL (header line + one entry
+per line) so a verify appends O(1) bytes instead of rewriting the
+whole store -- v1 whole-document stores are read and migrated on
+first append. The pin records head+count of the last acked append;
+chain-valid entries beyond the pin are a crash-interrupted append
+whose replay record is already durable, so they are accepted and
+re-pinned on next append, while anything at or below the pin that
+is missing, torn, or altered reads UNKNOWN. A torn final line
+beyond the pin was never acked and is dropped on recovery. TOTP secrets are stored AES-GCM-sealed under a
 local sealing key file (0600, separate from the ledger). Boundary,
 plain: a local sealing key file is not HSM/KMS custody; deployment
 can supply the sealing key from its own custody via constructor or
@@ -59,6 +67,7 @@ from typing import Optional
 from urllib.parse import quote
 
 SCHEMA = "pulpo.authenticator-stepup.v1"
+SCHEMA_V2 = "pulpo.authenticator-stepup.v2"
 LEDGER_NAME = "stepup-ledger.json"
 PIN_NAME = "stepup-pin.json"
 LOCK_NAME = ".stepup.lock"
@@ -236,6 +245,14 @@ class AuthenticatorStepUpStore:
         self._credentials: dict = {}
         self._tokens: dict = {}
         self._loaded = False
+        # Cache of on-disk state as last read/written by this process.
+        # Freshness is decided by pin (count+manifest) and ledger size
+        # -- both O(1) -- never by re-reading the whole ledger. Any
+        # mismatch falls back to a full validating reload.
+        self._disk_format = None  # None (empty) | "v1" | "v2"
+        self._disk_ledger_size = 0
+        self._disk_pin = (0, None)  # (entry_count, manifest_hash)
+        self._torn_tail_bytes = 0
 
     def _now(self) -> float:
         value = self._clock()
@@ -264,7 +281,8 @@ class AuthenticatorStepUpStore:
         finally:
             os.close(fd)
 
-    def _atomic_write(self, path: Path, data: bytes) -> None:
+    def _atomic_write(self, path: Path, data: bytes,
+                      dir_fsync: bool = True) -> None:
         fd, tmp_name = tempfile.mkstemp(
             dir=self.directory, prefix=path.name + ".", suffix=".tmp")
         try:
@@ -275,11 +293,8 @@ class AuthenticatorStepUpStore:
                 os.fsync(fh.fileno())
             os.replace(tmp_name, path)
             os.chmod(path, 0o600)
-            dir_fd = os.open(self.directory, os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
+            if dir_fsync:
+                self._fsync_dir()
         except BaseException:
             try:
                 os.unlink(tmp_name)
@@ -287,51 +302,81 @@ class AuthenticatorStepUpStore:
                 pass
             raise
 
+    def _fsync_dir(self) -> None:
+        dir_fd = os.open(self.directory, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+
     def _manifest_hash(self, entries) -> str:
         head = entries[-1]["entry_hash"] if entries else GENESIS_HASH
         return _hash({"schema": SCHEMA, "head_hash": head,
                       "entry_count": len(entries)})
 
-    def _persist(self, entries) -> None:
-        self._atomic_write(
-            self.ledger_path,
-            _canonical({"schema": SCHEMA, "entries": entries}) + b"\n")
+    def _write_pin(self, entries) -> None:
+        """Atomically pin head+count. The directory fsync here also
+        covers the ledger replace/append that preceded it, so one
+        append batch costs three fsyncs total (ledger, pin, dir)
+        and ack happens only after all three."""
         self._atomic_write(self.pin_path, _canonical({
-            "schema": SCHEMA,
+            "schema": SCHEMA_V2,
             "manifest_hash": self._manifest_hash(entries),
             "entry_count": len(entries)}) + b"\n")
+        self._disk_pin = (len(entries), self._manifest_hash(entries))
+
+    def _persist_full(self, entries) -> None:
+        """Whole-ledger v2 write: first creation and v1 migration."""
+        lines = [_canonical({"schema": SCHEMA_V2})]
+        lines += [_canonical(entry) for entry in entries]
+        data = b"\n".join(lines) + b"\n"
+        self._atomic_write(self.ledger_path, data, dir_fsync=False)
+        self._disk_format = "v2"
+        self._disk_ledger_size = len(data)
+        self._write_pin(entries)
+
+    def _persist_append(self, new_entries, entries) -> None:
+        """Append-only v2 write: O(1) bytes regardless of store
+        size. Ledger fsync first (replay record durable), then pin;
+        ack only after both plus the directory fsync in _write_pin.
+        A crash between ledger fsync and pin leaves chain-valid
+        entries beyond the pin, accepted on recovery -- the replay
+        record is already durable, so acceptance is the safe side."""
+        data = b"".join(_canonical(entry) + b"\n"
+                        for entry in new_entries)
+        fd = os.open(self.ledger_path,
+                     os.O_WRONLY | os.O_APPEND, 0o600)
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        self._disk_ledger_size += len(data)
+        self._write_pin(entries)
 
     _ENTRY_TYPES = ("enroll_totp", "activate_totp", "enroll_idp",
                     "revoke", "verify_ok", "verify_fail",
                     "recovery_used", "token_mint", "token_consume")
 
-    def _read_entries(self) -> list:
-        if not self.ledger_path.exists() and not self.pin_path.exists():
-            return []
-        if not self.ledger_path.exists() or not self.pin_path.exists():
-            raise _unknown(
-                "step-up store incomplete: ledger or pin missing; "
-                "refusing partial trust")
+    def _read_pin(self):
         try:
-            document = json.loads(self.ledger_path.read_bytes())
             pin = json.loads(self.pin_path.read_bytes())
         except (OSError, ValueError) as exc:
             raise _unknown(
-                f"step-up store unreadable/malformed: {exc}") from exc
-        if not isinstance(document, dict) \
-                or document.get("schema") != SCHEMA \
-                or not isinstance(document.get("entries"), list):
-            raise _unknown("step-up ledger schema malformed")
-        entries = document["entries"]
+                f"step-up pin unreadable/malformed: {exc}") from exc
+        if not isinstance(pin, dict) \
+                or pin.get("schema") not in (SCHEMA, SCHEMA_V2) \
+                or not isinstance(pin.get("entry_count"), int) \
+                or pin["entry_count"] < 0 \
+                or not isinstance(pin.get("manifest_hash"), str):
+            raise _unknown("step-up pin malformed")
+        return pin
+
+    def _validate_chain(self, entries) -> None:
         if len(entries) > MAX_ENTRIES:
             raise _unknown("step-up ledger too large")
-        if not isinstance(pin, dict) or pin.get("schema") != SCHEMA \
-                or pin.get("manifest_hash") != self._manifest_hash(entries) \
-                or pin.get("entry_count") != len(entries):
-            raise _unknown(
-                "step-up manifest pin mismatch: store tampered, "
-                "truncated, or crash-interrupted; refusing load, "
-                "never repairing")
         prev = GENESIS_HASH
         for index, entry in enumerate(entries):
             if not isinstance(entry, dict) \
@@ -346,26 +391,153 @@ class AuthenticatorStepUpStore:
                     f"step-up ledger entry {index} hash mismatch: "
                     "tampered record refused")
             prev = entry["entry_hash"]
+
+    def _read_entries(self) -> list:
+        """Full validating read. Sets the on-disk cache fields.
+        Hot paths avoid this via the pin+size freshness check."""
+        if not self.ledger_path.exists() and not self.pin_path.exists():
+            self._disk_format = None
+            self._disk_ledger_size = 0
+            self._disk_pin = (0, self._manifest_hash([]))
+            self._torn_tail_bytes = 0
+            return []
+        if not self.ledger_path.exists() or not self.pin_path.exists():
+            raise _unknown(
+                "step-up store incomplete: ledger or pin missing; "
+                "refusing partial trust")
+        pin = self._read_pin()
+        try:
+            raw = self.ledger_path.read_bytes()
+        except OSError as exc:
+            raise _unknown(
+                f"step-up store unreadable: {exc}") from exc
+        first_line = raw.split(b"\n", 1)[0]
+        try:
+            header = json.loads(first_line)
+        except ValueError:
+            header = None
+        if isinstance(header, dict) \
+                and header.get("schema") == SCHEMA_V2 \
+                and "entries" not in header:
+            entries = self._read_entries_v2(raw, pin)
+            disk_format = "v2"
+        else:
+            entries = self._read_entries_v1(raw, pin)
+            disk_format = "v1"
+            self._torn_tail_bytes = 0
+        self._validate_chain(entries)
+        self._disk_format = disk_format
+        self._disk_ledger_size = len(raw)
+        self._disk_pin = (pin["entry_count"], pin["manifest_hash"])
         return entries
+
+    def _read_entries_v1(self, raw: bytes, pin: dict) -> list:
+        try:
+            document = json.loads(raw)
+        except ValueError as exc:
+            raise _unknown(
+                f"step-up store malformed: {exc}") from exc
+        if not isinstance(document, dict) \
+                or document.get("schema") != SCHEMA \
+                or not isinstance(document.get("entries"), list) \
+                or pin.get("schema") != SCHEMA:
+            raise _unknown("step-up ledger schema malformed")
+        entries = document["entries"]
+        if pin["manifest_hash"] != self._manifest_hash(entries) \
+                or pin["entry_count"] != len(entries):
+            raise _unknown(
+                "step-up manifest pin mismatch: store tampered, "
+                "truncated, or crash-interrupted; refusing load, "
+                "never repairing")
+        return entries
+
+    def _read_entries_v2(self, raw: bytes, pin: dict) -> list:
+        lines = raw.split(b"\n")
+        torn_tail = None
+        if lines and lines[-1] == b"":
+            lines.pop()
+        elif lines:
+            # No trailing newline: final segment may be a torn,
+            # never-acked append. Decided after pin comparison.
+            torn_tail = lines.pop()
+        entries = []
+        for line in lines[1:]:
+            try:
+                entries.append(json.loads(line))
+            except ValueError as exc:
+                raise _unknown(
+                    "step-up ledger line malformed: tampered or "
+                    f"truncated record refused ({exc})") from exc
+        if torn_tail is not None:
+            try:
+                entries.append(json.loads(torn_tail))
+            except ValueError:
+                if len(entries) < pin["entry_count"]:
+                    raise _unknown(
+                        "step-up ledger torn within pinned entries: "
+                        "truncated record refused")
+                # Torn beyond the pin: never acked, drop it. The
+                # next append rewrites from the accepted prefix --
+                # see _append_batch recovery note.
+                self._torn_tail_bytes = len(torn_tail)
+            else:
+                self._torn_tail_bytes = 0
+        else:
+            self._torn_tail_bytes = 0
+        if len(entries) < pin["entry_count"]:
+            raise _unknown(
+                "step-up ledger truncated below pinned entry count; "
+                "refusing load, never repairing")
+        if self._manifest_hash(entries[:pin["entry_count"]]) \
+                != pin["manifest_hash"]:
+            raise _unknown(
+                "step-up manifest pin mismatch: pinned prefix "
+                "tampered or substituted; refusing load")
+        return entries
+
+    def _disk_unchanged(self) -> bool:
+        """O(1) freshness: pin (count+manifest) and ledger size
+        match what this process last read or wrote. Every acked
+        append updates the pin, so a matching pin means no other
+        writer has acked since; a size change catches a
+        crash-interrupted append that never reached the pin. Any
+        doubt returns False and the caller reloads with full
+        validation."""
+        try:
+            if not self.ledger_path.exists() \
+                    and not self.pin_path.exists():
+                return not self._entries
+            if self.ledger_path.stat().st_size \
+                    != self._disk_ledger_size:
+                return False
+            pin = self._read_pin()
+        except (OSError, StepUpError):
+            return False
+        return (pin["entry_count"], pin["manifest_hash"]) \
+            == self._disk_pin
+
+    def _reload_locked(self) -> None:
+        entries = self._read_entries()
+        credentials: dict = {}
+        tokens: dict = {}
+        for entry in entries:
+            self._apply(credentials, tokens, entry)
+        self._entries = entries
+        self._credentials = credentials
+        self._tokens = tokens
+        self._loaded = True
 
     def load(self) -> "AuthenticatorStepUpStore":
         with self._lock:
-            entries = self._read_entries()
-            credentials: dict = {}
-            tokens: dict = {}
-            for entry in entries:
-                self._apply(credentials, tokens, entry)
-            self._entries = entries
-            self._credentials = credentials
-            self._tokens = tokens
-            self._loaded = True
+            self._reload_locked()
             return self
 
     def _ensure_loaded(self):
         if not self._loaded:
             self.load()
 
-    def _apply(self, credentials: dict, tokens: dict, entry: dict):
+    def _apply(self, credentials: dict, tokens: dict, entry: dict,
+               for_append: bool = False):
         kind = entry["type"]
         payload = entry.get("payload")
         if not isinstance(payload, dict):
@@ -424,6 +596,21 @@ class AuthenticatorStepUpStore:
                                  "reason": payload.get("reason"),
                                  "at": entry.get("at")}
         elif kind == "verify_ok":
+            timestep = payload.get("timestep", -1)
+            if timestep >= 0 and timestep <= record.get(
+                    "last_timestep", -1):
+                # Replay guard at the ledger seam: a second process
+                # that decided from stale state cannot land a
+                # duplicate verify_ok, because append validation
+                # runs against freshly reloaded state under the
+                # file lock. In a loaded ledger this is tamper or
+                # corruption, hence UNKNOWN there.
+                if for_append:
+                    raise StepUpError(
+                        "authenticator code already used "
+                        "(replay refused)")
+                raise _unknown(
+                    "step-up ledger replayed timestep in verify_ok")
             record["last_timestep"] = max(
                 record.get("last_timestep", -1),
                 payload.get("timestep", -1))
@@ -446,42 +633,71 @@ class AuthenticatorStepUpStore:
             record["last_stepup_at"] = entry.get("at")
             record["last_purpose"] = payload.get("purpose")
 
-    def _append(self, entry_type: str, payload: dict) -> dict:
-        """Append under file lock, reloading fresh state first so
-        replay/lockout state is never decided from a stale copy."""
+    def _append_batch(self, items) -> list:
+        """Append entries as one durable batch under the file lock.
+
+        Freshness first: pin+size check (O(1)); on any mismatch a
+        full validating reload, so replay/lockout state is never
+        decided from a stale copy. Entries are validated against
+        current state (including the verify_ok replay guard) before
+        anything is written. Ack only after ledger fsync + pin +
+        directory fsync. This is step-up evidence, not permit
+        consume; no group-commit waiting is introduced -- a batch
+        is exactly the entries of one verify (verify_ok +
+        token_mint), already-queued together by construction."""
         with self._lock, self._file_lock():
-            entries = self._read_entries()
-            credentials: dict = {}
-            tokens: dict = {}
-            for entry in entries:
-                self._apply(credentials, tokens, entry)
-            entry = {
-                "seq": len(entries), "type": entry_type,
-                "prev_hash": entries[-1]["entry_hash"]
-                if entries else GENESIS_HASH,
-                "at": self._now(), "payload": payload}
-            entry["entry_hash"] = _hash(entry)
-            # Validate the new entry applies cleanly before persist.
-            self._apply(credentials, tokens, entry)
-            entries = entries + [entry]
-            self._persist(entries)
+            if not self._loaded or not self._disk_unchanged():
+                self._reload_locked()
+            entries = list(self._entries)
+            new_entries = []
+            try:
+                for entry_type, payload in items:
+                    entry = {
+                        "seq": len(entries), "type": entry_type,
+                        "prev_hash": entries[-1]["entry_hash"]
+                        if entries else GENESIS_HASH,
+                        "at": self._now(), "payload": payload}
+                    entry["entry_hash"] = _hash(entry)
+                    self._apply(self._credentials, self._tokens,
+                                entry, for_append=True)
+                    entries.append(entry)
+                    new_entries.append(entry)
+            except BaseException:
+                self._loaded = False
+                raise
+            try:
+                if self._disk_format == "v2":
+                    if self._torn_tail_bytes:
+                        # Drop the never-acked torn tail before
+                        # appending after it would corrupt the line.
+                        keep = self._disk_ledger_size \
+                            - self._torn_tail_bytes
+                        fd = os.open(self.ledger_path, os.O_WRONLY)
+                        try:
+                            os.ftruncate(fd, keep)
+                            os.fsync(fd)
+                        finally:
+                            os.close(fd)
+                        self._disk_ledger_size = keep
+                        self._torn_tail_bytes = 0
+                    self._persist_append(new_entries, entries)
+                else:
+                    # Empty store or v1 migration: one full v2 write.
+                    self._persist_full(entries)
+            except BaseException:
+                self._loaded = False
+                raise
             self._entries = entries
-            self._credentials = credentials
-            self._tokens = tokens
             self._loaded = True
-            return entry
+            return new_entries
+
+    def _append(self, entry_type: str, payload: dict) -> dict:
+        return self._append_batch([(entry_type, payload)])[0]
 
     def _fresh(self):
         with self._lock, self._file_lock():
-            entries = self._read_entries()
-            credentials: dict = {}
-            tokens: dict = {}
-            for entry in entries:
-                self._apply(credentials, tokens, entry)
-            self._entries = entries
-            self._credentials = credentials
-            self._tokens = tokens
-            self._loaded = True
+            if not self._loaded or not self._disk_unchanged():
+                self._reload_locked()
 
     # -- sealing --------------------------------------------------------
     def _sealing(self) -> bytes:
@@ -703,20 +919,33 @@ class AuthenticatorStepUpStore:
                 "status": "revoked"}
 
     # -- token mint/consume ---------------------------------------------
-    def _mint_token(self, *, subject, purpose, method, action_hash,
-                    generation) -> dict:
+    def _token_entry(self, *, subject, purpose, method, action_hash,
+                     generation):
+        """Build (minted dict, ledger payload); caller appends the
+        token_mint entry in the same batch as its verify entry, so
+        one verify costs one durable append, not two."""
         token = _secrets.token_urlsafe(32)
         expires_at = self._now() + self.token_ttl_seconds
-        self._append("token_mint", {
+        payload = {
             "subject": subject,
             "token_hash": hashlib.sha256(token.encode()).hexdigest(),
             "purpose": purpose, "action_hash": action_hash,
             "generation": int(generation), "method": method,
-            "expires_at": expires_at})
-        return {"token": token, "purpose": purpose, "subject": subject,
-                "method": method, "expires_at": expires_at,
-                "action_hash": action_hash,
-                "generation": int(generation)}
+            "expires_at": expires_at}
+        minted = {"token": token, "purpose": purpose,
+                  "subject": subject, "method": method,
+                  "expires_at": expires_at,
+                  "action_hash": action_hash,
+                  "generation": int(generation)}
+        return minted, payload
+
+    def _mint_token(self, *, subject, purpose, method, action_hash,
+                    generation) -> dict:
+        minted, payload = self._token_entry(
+            subject=subject, purpose=purpose, method=method,
+            action_hash=action_hash, generation=generation)
+        self._append("token_mint", payload)
+        return minted
 
     def consume_token(self, token, *, purpose, subject,
                       action_hash=None, generation: int = 0) -> dict:
@@ -800,12 +1029,13 @@ class AuthenticatorStepUpStore:
             self._record_failure(subject, record)
             raise StepUpError(
                 "authenticator code already used (replay refused)")
-        self._append("verify_ok", {"subject": subject,
-                                   "timestep": matched,
-                                   "purpose": purpose})
-        minted = self._mint_token(
+        minted, token_payload = self._token_entry(
             subject=subject, purpose=purpose, method="totp",
             action_hash=action_hash, generation=generation)
+        self._append_batch([
+            ("verify_ok", {"subject": subject, "timestep": matched,
+                           "purpose": purpose}),
+            ("token_mint", token_payload)])
         minted["evidence"] = self._evidence(subject, purpose, "totp")
         minted["verdict"] = "PASS"
         return minted
@@ -829,12 +1059,14 @@ class AuthenticatorStepUpStore:
         if matched is None:
             self._record_failure(subject, record)
             raise StepUpError("recovery code does not match")
-        self._append("recovery_used", {
-            "subject": subject, "recovery_hash": matched,
-            "purpose": purpose})
-        minted = self._mint_token(
+        minted, token_payload = self._token_entry(
             subject=subject, purpose=purpose, method="recovery-code",
             action_hash=action_hash, generation=generation)
+        self._append_batch([
+            ("recovery_used", {"subject": subject,
+                               "recovery_hash": matched,
+                               "purpose": purpose}),
+            ("token_mint", token_payload)])
         minted["evidence"] = self._evidence(
             subject, purpose, "recovery-code")
         minted["verdict"] = "PASS_WITH_BOUNDARIES"
@@ -873,11 +1105,13 @@ class AuthenticatorStepUpStore:
             raise StepUpError(
                 "IdP subject does not match enrolled identity; "
                 "step-up not satisfied")
-        self._append("verify_ok", {"subject": subject, "timestep": -1,
-                                   "purpose": purpose})
-        minted = self._mint_token(
+        minted, token_payload = self._token_entry(
             subject=subject, purpose=purpose, method="idp-mfa",
             action_hash=action_hash, generation=generation)
+        self._append_batch([
+            ("verify_ok", {"subject": subject, "timestep": -1,
+                           "purpose": purpose}),
+            ("token_mint", token_payload)])
         minted["evidence"] = self._evidence(subject, purpose, "idp-mfa")
         minted["verdict"] = "PASS"
         return minted
