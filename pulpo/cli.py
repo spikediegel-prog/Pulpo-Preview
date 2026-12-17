@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import stat
 import time
 from dataclasses import replace
@@ -637,6 +638,80 @@ def _signers_command(args) -> int:
     raise ValueError(f"unknown signers command: {args.signers_command}")
 
 
+def _stepup_command(args) -> int:
+    """Authenticator step-up: necessary-not-sufficient, never a signer.
+
+    Codes are read from stdin, never argv. Secrets/URIs/recovery
+    codes print once at enrollment and are never stored in plaintext.
+    """
+    from .authenticator_stepup import (
+        AuthenticatorStepUpStore, PURPOSES, StepUpError,
+        default_stepup_directory)
+    store = AuthenticatorStepUpStore(
+        args.store or default_stepup_directory())
+    try:
+        if args.stepup_command == "status":
+            reading = store.reading()
+            if args.json:
+                print(json.dumps(reading, indent=2))
+            else:
+                print(f"{reading['verdict']}: authenticator step-up "
+                      f"store, {len(reading['credentials'])} credential(s)")
+                for cred in reading["credentials"].values():
+                    print(f"- {cred['subject']} [{cred['method']}] "
+                          f"{cred['status']}"
+                          + (" LOCKED" if cred["locked"] else "")
+                          + f" recovery={cred['recovery_codes_remaining']}")
+                print("Step-up only: never authority alone; signature, "
+                      "four checks, and permit gate still decide.")
+            return 0 if reading["verdict"].startswith("PASS") else 1
+        if args.stepup_command == "enroll":
+            result = store.enroll_totp(
+                subject=args.subject, account=args.account,
+                issuer=args.issuer, digits=args.digits,
+                algorithm=args.algorithm)
+            print("PASS_WITH_BOUNDARIES: authenticator enrollment "
+                  "started — shown ONCE, save it now")
+            print(f"otpauth URI: {result['otpauth_uri']}")
+            print(f"manual key: {result['manual_key']}")
+            print("recovery codes (single-use, save offline):")
+            for code in result["recovery_codes"]:
+                print(f"  {code}")
+            print("Add it to Microsoft or Google Authenticator, then "
+                  "confirm: pulpo stepup confirm --subject "
+                  f"{args.subject}  (code read from stdin)")
+            print("Step-up only: this never signs an act.")
+            return 0
+        if args.stepup_command in ("confirm", "verify"):
+            code = sys.stdin.read().strip().splitlines()
+            code = code[0].strip() if code else ""
+            if args.stepup_command == "confirm":
+                result = store.confirm_totp(
+                    subject=args.subject, code=code)
+                print(f"PASS: authenticator confirmed for "
+                      f"{result['subject']}")
+                return 0
+            result = store.verify_totp(
+                subject=args.subject, code=code, purpose=args.purpose,
+                action_hash=args.action_hash,
+                generation=args.generation)
+            print(f"PASS: step-up satisfied for {args.purpose}; "
+                  "token (single-use, short-lived):")
+            print(result["token"])
+            print("Necessary-not-sufficient: signature, four checks, "
+                  "and permit gate still decide.")
+            return 0
+        if args.stepup_command == "revoke":
+            store.revoke(subject=args.subject,
+                         revoked_by=args.revoked_by, reason=args.reason)
+            print(f"PASS: authenticator revoked for {args.subject}")
+            return 0
+    except StepUpError as exc:
+        print(f"{exc.verdict}: {exc.reason}")
+        return 1
+    raise ValueError(f"unknown stepup command: {args.stepup_command}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pulpo")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -876,6 +951,48 @@ def build_parser() -> argparse.ArgumentParser:
                         help="named human revoking this signer")
     revoke.add_argument("--reason", required=True)
     revoke.set_defaults(func=_signers_command)
+
+
+    stepup = subparsers.add_parser(
+        "stepup",
+        help="authenticator step-up (Microsoft/Google Authenticator "
+        "TOTP + IdP MFA; step-up only, never a signer)")
+    stepup_sub = stepup.add_subparsers(dest="stepup_command",
+                                       required=True)
+    su_status = stepup_sub.add_parser("status", help="step-up status")
+    su_status.add_argument("--store", help="step-up store directory")
+    su_status.add_argument("--json", action="store_true")
+    su_status.set_defaults(func=_stepup_command)
+    su_enroll = stepup_sub.add_parser(
+        "enroll", help="begin TOTP enrollment (URI/key shown once)")
+    su_enroll.add_argument("--store")
+    su_enroll.add_argument("--subject", required=True)
+    su_enroll.add_argument("--account")
+    su_enroll.add_argument("--issuer", default="Pulpo")
+    su_enroll.add_argument("--digits", type=int, default=6,
+                           choices=[6, 7, 8])
+    su_enroll.add_argument("--algorithm", default="SHA1",
+                           choices=["SHA1", "SHA256", "SHA512"])
+    su_enroll.set_defaults(func=_stepup_command)
+    su_confirm = stepup_sub.add_parser(
+        "confirm", help="confirm enrollment (code read from stdin)")
+    su_confirm.add_argument("--store")
+    su_confirm.add_argument("--subject", required=True)
+    su_confirm.set_defaults(func=_stepup_command)
+    su_verify = stepup_sub.add_parser(
+        "verify", help="verify code from stdin, mint step-up token")
+    su_verify.add_argument("--store")
+    su_verify.add_argument("--subject", required=True)
+    su_verify.add_argument("--purpose", required=True)
+    su_verify.add_argument("--action-hash")
+    su_verify.add_argument("--generation", type=int, default=0)
+    su_verify.set_defaults(func=_stepup_command)
+    su_revoke = stepup_sub.add_parser("revoke", help="revoke authenticator")
+    su_revoke.add_argument("--store")
+    su_revoke.add_argument("--subject", required=True)
+    su_revoke.add_argument("--revoked-by", required=True)
+    su_revoke.add_argument("--reason", required=True)
+    su_revoke.set_defaults(func=_stepup_command)
 
     serve = subparsers.add_parser(
         "serve",
