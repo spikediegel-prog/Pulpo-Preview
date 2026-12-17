@@ -164,7 +164,7 @@ class CanonicalWorkspaceGate:
         verdict=self.validate(block)
         if verdict!=CURRENT: refuse("stale_workspace" if verdict==REFUSED else "unknown_workspace")
         with self._lock:
-            if nonce in self._nonces: 
+            if nonce in self._nonces:
                 self._record("bind_refused","nonce_replay"); raise WorkspaceRefusal("nonce_replay")
             self._nonces.add(nonce)
         new=self._gate.write_permit_ref(block, permit_ref)
