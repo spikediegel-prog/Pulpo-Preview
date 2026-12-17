@@ -18,7 +18,13 @@ Pulpo verifies exactly four things, whoever holds the key:
 Custody is the customer's choice, integrated as adapters:
   - local Ed25519 sealed key reference (locator + pinned public key;
     signing stays in the caller's sealed store, verify-only here);
-  - WebAuthn / passkey assertion verification (real envelope checks);
+  - WebAuthn / passkey enrollment + assertion verification
+    (ES256/EdDSA/RS256; attestation fmt none/packed; sign-counter
+    clone detection; backup-eligibility policy). The UV flag proves
+    biometric-or-PIN user verification on the device and does not
+    identify which -- no reading here claims a biometric was used,
+    the template never leaves the device, and UV is an unlock for
+    the credential, never authority by itself;
   - hardware key via PKCS#11 API shape (tap-to-sign);
   - cloud KMS real API shapes: AWS KMS Sign/Verify, Azure Key Vault
     CryptographyClient, GCP KMS AsymmetricSign/Verify -- SDK imports
@@ -43,11 +49,14 @@ the canonical chain to project (this library appends nothing).
 Gaps, stated in every reading: the signer lane is flag-off by
 default (#254 wiring; deployment supplies registry + signed acts);
 provider adapters speak real API shapes with mock-transport tests;
-no live provider, CA, or OCSP network call has been made from this
-library (no credentials configured in tests, none asked for or
-stored; X.509 tests use an ephemeral in-memory test CA only);
-WebAuthn and X.509 crypto need the cryptography extra; Beta verify
-latency is UNKNOWN; evidence records are shapes, not canonical.
+no live provider, CA, OCSP, or FIDO MDS network call has been made
+from this library (no credentials configured in tests, none asked
+for or stored; X.509 tests use an ephemeral in-memory test CA and
+WebAuthn tests a synthetic authenticator only -- no live
+authenticator ceremony has been run); attestation formats beyond
+none/packed refuse explicitly; WebAuthn and X.509 crypto need the
+cryptography extra; Beta verify latency is UNKNOWN; evidence
+records are shapes, not canonical.
 """
 
 from __future__ import annotations
@@ -75,8 +84,10 @@ KMS_PROVIDERS = ("aws", "azure", "gcp")
 
 GAP_NOTE = (
     "signer lane flag-off by default (#254 wiring, deployment-supplied "
-    "registry); provider adapters real API shapes, mock/test-CA tested, "
-    "no live provider/CA/OCSP network call made; Beta latency UNKNOWN; "
+    "registry); provider adapters real API shapes, mock/test-CA/"
+    "synthetic-authenticator tested, no live provider/CA/OCSP/FIDO-MDS "
+    "network call or live authenticator ceremony made; WebAuthn UV "
+    "proves biometric-or-PIN unlock, not which; Beta latency UNKNOWN; "
     "evidence record is a shape, not canonical surface"
 )
 
@@ -442,17 +453,761 @@ def _b64url_decode(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
+def _b64url_encode(raw: bytes) -> str:
+    import base64
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+# --- WebAuthn / passkey: biometric-or-PIN unlock, never authority -------
+#
+# Mike's direction 2026-12-17: adopt the enterprise identity stack --
+# biometrics included -- the same way as certificates. Honest naming,
+# non-negotiable: the WebAuthn user-verified (UV) flag proves user
+# verification happened ON THE DEVICE (biometric or PIN); it does not
+# identify which method, and this module never claims otherwise. The
+# biometric template never leaves the device; Pulpo never sees
+# biometric data. UV unlocks the credential; the four checks and the
+# permit gate still decide authority.
+
+_WEBAUTHN_ALG_BY_COSE = {-7: "es256", -8: "eddsa", -257: "rs256"}
+_WEBAUTHN_COSE_BY_ALG = {v: k for k, v in _WEBAUTHN_ALG_BY_COSE.items()}
+_CBOR_MAX_BYTES = 65536
+_CBOR_MAX_DEPTH = 16
+_CBOR_MAX_ITEMS = 1024
+
+
+def _cbor_decode(data: bytes, offset: int = 0, _depth: int = 0):
+    """Strict minimal CBOR decoder for attestation objects / COSE keys.
+
+    Bounded input, depth, and item counts; indefinite lengths, floats,
+    tags, duplicate map keys, and trailing garbage all refuse. No new
+    dependency for one bounded format. Returns (value, next_offset).
+    Raises ValueError on anything malformed.
+    """
+    if _depth > _CBOR_MAX_DEPTH:
+        raise ValueError("cbor nesting too deep")
+    if len(data) > _CBOR_MAX_BYTES:
+        raise ValueError("cbor input too large")
+    if offset >= len(data):
+        raise ValueError("cbor truncated")
+    initial = data[offset]
+    offset += 1
+    major, info = initial >> 5, initial & 0x1F
+    if info < 24:
+        arg = info
+    elif info == 24:
+        if offset >= len(data):
+            raise ValueError("cbor truncated")
+        arg = data[offset]
+        offset += 1
+        if arg < 24:
+            raise ValueError("cbor non-canonical integer")
+    elif info in (25, 26, 27):
+        width = {25: 2, 26: 4, 27: 8}[info]
+        if major == 7:
+            raise ValueError("cbor floats not accepted")
+        if offset + width > len(data):
+            raise ValueError("cbor truncated")
+        arg = int.from_bytes(data[offset:offset + width], "big")
+        offset += width
+        if arg < {2: 256, 4: 65536, 8: 2 ** 32}[width]:
+            raise ValueError("cbor non-canonical integer")
+    else:
+        raise ValueError("cbor indefinite/reserved length refused")
+    if major == 0:
+        return arg, offset
+    if major == 1:
+        return -1 - arg, offset
+    if major in (2, 3):
+        if arg > _CBOR_MAX_BYTES or offset + arg > len(data):
+            raise ValueError("cbor string truncated")
+        raw = data[offset:offset + arg]
+        offset += arg
+        if major == 2:
+            return raw, offset
+        try:
+            return raw.decode("utf-8"), offset
+        except UnicodeDecodeError:
+            raise ValueError("cbor text not utf-8")
+    if major == 4:
+        if arg > _CBOR_MAX_ITEMS:
+            raise ValueError("cbor array too large")
+        items = []
+        for _ in range(arg):
+            value, offset = _cbor_decode(data, offset, _depth + 1)
+            items.append(value)
+        return items, offset
+    if major == 5:
+        if arg > _CBOR_MAX_ITEMS:
+            raise ValueError("cbor map too large")
+        out = {}
+        for _ in range(arg):
+            key, offset = _cbor_decode(data, offset, _depth + 1)
+            if not isinstance(key, (int, str)):
+                raise ValueError("cbor map key type refused")
+            if key in out:
+                raise ValueError("cbor duplicate map key")
+            value, offset = _cbor_decode(data, offset, _depth + 1)
+            out[key] = value
+        return out, offset
+    if major == 7:
+        if info == 20:
+            return False, offset
+        if info == 21:
+            return True, offset
+        if info == 22:
+            return None, offset
+        raise ValueError("cbor simple value refused")
+    raise ValueError("cbor tag refused")
+
+
+def _cbor_decode_exact(data: bytes):
+    value, offset = _cbor_decode(data)
+    if offset != len(data):
+        raise ValueError("cbor trailing bytes")
+    return value
+
+
+@dataclass(frozen=True)
+class _AuthenticatorData:
+    rp_id_hash: bytes
+    flags: int
+    sign_count: int
+    aaguid: Optional[bytes] = None
+    credential_id: Optional[bytes] = None
+    cose_key: Optional[dict] = None
+
+    @property
+    def user_present(self) -> bool:
+        return bool(self.flags & 0x01)
+
+    @property
+    def user_verified(self) -> bool:
+        return bool(self.flags & 0x04)
+
+    @property
+    def backup_eligible(self) -> bool:
+        return bool(self.flags & 0x08)
+
+    @property
+    def backup_state(self) -> bool:
+        return bool(self.flags & 0x10)
+
+
+def _parse_authenticator_data(raw: bytes) -> _AuthenticatorData:
+    """Strict authenticator-data parser (enrollment + assertion)."""
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) < 37:
+        raise ValueError("authenticator data truncated")
+    raw = bytes(raw)
+    flags = raw[32]
+    if flags & 0x22:  # reserved bits must be zero
+        raise ValueError("authenticator data reserved flag set")
+    sign_count = int.from_bytes(raw[33:37], "big")
+    offset = 37
+    aaguid = credential_id = cose_key = None
+    if flags & 0x40:  # AT: attested credential data
+        if len(raw) < offset + 18:
+            raise ValueError("attested credential data truncated")
+        aaguid = raw[offset:offset + 16]
+        cred_len = int.from_bytes(raw[offset + 16:offset + 18], "big")
+        offset += 18
+        if cred_len == 0 or cred_len > 1023 \
+                or len(raw) < offset + cred_len:
+            raise ValueError("credential id length invalid")
+        credential_id = raw[offset:offset + cred_len]
+        offset += cred_len
+        cose_key, offset = _cbor_decode(raw, offset)
+        if not isinstance(cose_key, dict):
+            raise ValueError("cose key not a map")
+    if flags & 0x80:  # ED: extensions, must parse and consume the rest
+        _extensions, offset = _cbor_decode(raw, offset)
+    if offset != len(raw):
+        raise ValueError("authenticator data trailing bytes")
+    parsed = _AuthenticatorData(
+        rp_id_hash=raw[:32], flags=flags, sign_count=sign_count,
+        aaguid=aaguid, credential_id=credential_id, cose_key=cose_key)
+    if parsed.backup_state and not parsed.backup_eligible:
+        raise ValueError("backup state without backup eligibility")
+    return parsed
+
+
+def _der_length(length: int) -> bytes:
+    if length < 0x80:
+        return bytes([length])
+    raw = length.to_bytes((length.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(raw)]) + raw
+
+
+def _der_tlv(tag: int, body: bytes) -> bytes:
+    return bytes([tag]) + _der_length(len(body)) + body
+
+
+def _der_integer(value: int) -> bytes:
+    raw = value.to_bytes(max(1, (value.bit_length() + 7) // 8), "big")
+    if raw[0] & 0x80:
+        raw = b"\x00" + raw
+    return _der_tlv(0x02, raw)
+
+
+def _cose_key_to_pinned(cose: dict):
+    """COSE public key -> (algorithm, pinned public key bytes).
+
+    ES256/RS256 produce DER SubjectPublicKeyInfo; EdDSA keeps the raw
+    32-byte form the existing adapter expects. RSA < 2048 refuses.
+    """
+    if not isinstance(cose, dict):
+        raise ValueError("cose key not a map")
+    kty, alg = cose.get(1), cose.get(3)
+    if alg not in _WEBAUTHN_ALG_BY_COSE:
+        raise ValueError(f"webauthn cose algorithm unsupported: {alg}")
+    algorithm = _WEBAUTHN_ALG_BY_COSE[alg]
+    if algorithm == "es256":
+        if kty != 2 or cose.get(-1) != 1:
+            raise ValueError("es256 cose key must be EC2 P-256")
+        x, y = cose.get(-2), cose.get(-3)
+        if not (isinstance(x, bytes) and len(x) == 32
+                and isinstance(y, bytes) and len(y) == 32):
+            raise ValueError("es256 cose coordinates invalid")
+        # SPKI: id-ecPublicKey + prime256v1, uncompressed point.
+        prefix = bytes.fromhex(
+            "3059301306072a8648ce3d020106082a8648ce3d030107034200")
+        return algorithm, prefix + b"\x04" + x + y
+    if algorithm == "eddsa":
+        if kty != 1 or cose.get(-1) != 6:
+            raise ValueError("eddsa cose key must be OKP Ed25519")
+        x = cose.get(-2)
+        if not (isinstance(x, bytes) and len(x) == 32):
+            raise ValueError("eddsa cose key invalid")
+        return algorithm, x
+    # rs256
+    if kty != 3:
+        raise ValueError("rs256 cose key must be RSA")
+    n_raw, e_raw = cose.get(-1), cose.get(-2)
+    if not (isinstance(n_raw, bytes) and isinstance(e_raw, bytes)
+            and n_raw and e_raw):
+        raise ValueError("rs256 cose key invalid")
+    modulus = int.from_bytes(n_raw, "big")
+    exponent = int.from_bytes(e_raw, "big")
+    if modulus.bit_length() < 2048:
+        raise ValueError("rs256 modulus below 2048 bits refused")
+    if exponent < 3 or exponent % 2 == 0:
+        raise ValueError("rs256 exponent invalid")
+    rsa_public = _der_tlv(0x30, _der_integer(modulus)
+                          + _der_integer(exponent))
+    alg_id = _der_tlv(0x30, bytes.fromhex("06092a864886f70d010101")
+                      + b"\x05\x00")
+    spki = _der_tlv(0x30, alg_id + _der_tlv(0x03, b"\x00" + rsa_public))
+    return algorithm, spki
+
+
+def _webauthn_crypto_verify(algorithm: str, public_key: bytes,
+                            signed: bytes, signature: bytes):
+    """True/False, or None when the cryptography extra is absent."""
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec, padding
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PublicKey)
+        from cryptography.hazmat.primitives.serialization import (
+            load_der_public_key)
+    except ImportError:
+        return None
+    try:
+        if algorithm == "eddsa":
+            Ed25519PublicKey.from_public_bytes(
+                public_key).verify(signature, signed)
+        elif algorithm == "es256":
+            load_der_public_key(public_key).verify(
+                signature, signed, ec.ECDSA(hashes.SHA256()))
+        elif algorithm == "rs256":
+            load_der_public_key(public_key).verify(
+                signature, signed, padding.PKCS1v15(), hashes.SHA256())
+        else:
+            return False
+    except InvalidSignature:
+        return False
+    except Exception:
+        return None
+    return True
+
+
+@dataclass(frozen=True)
+class WebAuthnPolicy:
+    """Enrollment + assertion policy for a WebAuthn credential.
+
+    require_user_verified: UV flag required (biometric-or-PIN unlock
+    on the device; method not identified). require_device_bound:
+    backup-eligible (synced) credentials refused. allow_synced_passkey:
+    synced credentials accepted explicitly, boundary stated in every
+    reading. Default refuses synced credentials -- adoption of a
+    synced passkey is an explicit operator choice, never silent.
+    """
+
+    require_user_verified: bool = True
+    require_device_bound: bool = False
+    allow_synced_passkey: bool = False
+    require_attestation: bool = False
+    aaguid_allowlist: tuple = ()
+    attestation_roots: tuple = ()  # PEM/DER bytes, pinned by operator
+
+    def __post_init__(self):
+        if self.require_device_bound and self.allow_synced_passkey:
+            raise ValueError(
+                "webauthn policy contradictory: device-bound and "
+                "synced-passkey both set")
+        normalized = []
+        for entry in self.aaguid_allowlist:
+            text = str(entry).replace("-", "").lower()
+            if len(text) != 32 or any(
+                    c not in "0123456789abcdef" for c in text):
+                raise ValueError(f"aaguid allowlist entry invalid: {entry}")
+            normalized.append(text)
+        object.__setattr__(self, "aaguid_allowlist", tuple(normalized))
+
+
+def _check_backup_policy(backup_eligible: bool, backup_state: bool,
+                         policy: WebAuthnPolicy) -> Optional[str]:
+    """None if inside policy, else refusal reason."""
+    if backup_state and not backup_eligible:
+        return "backup_state_without_eligibility"
+    if backup_eligible and policy.require_device_bound:
+        return "synced_credential_refused_device_bound_required"
+    if backup_eligible and not policy.allow_synced_passkey:
+        return "synced_credential_not_explicitly_allowed"
+    return None
+
+
+@dataclass(frozen=True)
+class EnrolledWebAuthnCredential:
+    """Pinned enrollment record. Public material only, never authority."""
+
+    credential_id: str          # base64url
+    public_key: bytes           # DER SPKI (ES256/RS256) or raw Ed25519
+    algorithm: str              # es256 | eddsa | rs256
+    aaguid: str                 # hex
+    sign_count: int
+    backup_eligible: bool
+    backup_state: bool
+    user_present: bool
+    user_verified: bool
+    attestation_format: str
+    attestation_verified: bool
+    attestation_boundary: Optional[str]
+    rp_id: str
+    origin: str
+
+    @property
+    def credential_fingerprint(self) -> str:
+        return hashlib.sha256(self.credential_id.encode()).hexdigest()
+
+    def reading(self) -> dict:
+        return {
+            "kind": "webauthn_passkey",
+            "credential_fingerprint": self.credential_fingerprint,
+            "algorithm": self.algorithm,
+            "aaguid": self.aaguid,
+            "sign_count_at_enrollment": self.sign_count,
+            "backup_eligible": self.backup_eligible,
+            "backup_state": self.backup_state,
+            "synced_passkey_boundary": (
+                "backup-eligible (synced) credential: private key may "
+                "sync across the user's devices; device-bound proof "
+                "does not hold" if self.backup_eligible else None),
+            "user_present_at_enrollment": self.user_present,
+            "user_verified_at_enrollment": self.user_verified,
+            "user_verification_method":
+                "not_identified_by_webauthn_uv_flag",
+            "biometric_claim": "none: UV proves biometric-or-PIN "
+                               "unlock on device, not which",
+            "attestation_format": self.attestation_format,
+            "attestation_verified": self.attestation_verified,
+            "attestation_boundary": self.attestation_boundary,
+            "gap_note": GAP_NOTE,
+        }
+
+    def adapter(self, *, key_id: str, policy: Optional[WebAuthnPolicy] = None,
+                counter_read=None, counter_record=None,
+                expected_user_handle: Optional[str] = None,
+                signature_verifier=None) -> "WebAuthnAdapter":
+        return WebAuthnAdapter(
+            key_id=key_id, credential_id=self.credential_id,
+            rp_id=self.rp_id, origin=self.origin,
+            public_key=self.public_key, algorithm=self.algorithm,
+            policy=policy, aaguid=self.aaguid,
+            initial_sign_count=self.sign_count,
+            enrolled_backup_eligible=self.backup_eligible,
+            enrolled_backup_state=self.backup_state,
+            attestation_format=self.attestation_format,
+            attestation_verified=self.attestation_verified,
+            counter_read=counter_read, counter_record=counter_record,
+            expected_user_handle=expected_user_handle,
+            signature_verifier=signature_verifier)
+
+
+def _webauthn_bytes(value, what: str) -> bytes:
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    if isinstance(value, str):
+        try:
+            return _b64url_decode(value)
+        except Exception:
+            raise ValueError(f"webauthn {what} not base64url")
+    raise ValueError(f"webauthn {what} type invalid")
+
+
+def _check_client_data(raw: bytes, *, expected_type: str,
+                       expected_challenge_b64: str, origin: str) -> dict:
+    try:
+        client_data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        raise ValueError("webauthn client data malformed")
+    if not isinstance(client_data, dict):
+        raise ValueError("webauthn client data malformed")
+    if client_data.get("type") != expected_type:
+        raise ValueError("webauthn client data type mismatch")
+    if client_data.get("challenge") != expected_challenge_b64:
+        raise ValueError("webauthn challenge mismatch")
+    if client_data.get("origin") != origin:
+        raise ValueError("webauthn origin mismatch")
+    if client_data.get("crossOrigin") is True:
+        raise ValueError("webauthn cross-origin ceremony refused")
+    if client_data.get("crossOrigin") not in (False, None):
+        raise ValueError("webauthn crossOrigin malformed")
+    return client_data
+
+
+def _verify_packed_x5c_chain(x5c: list, roots: tuple, clock) -> None:
+    """Verify packed-attestation x5c chain to a pinned root. No network.
+
+    Raises ValueError on any failure. FIDO MDS is never fetched; the
+    operator pins roots or the chain reads unverified.
+    """
+    try:
+        from cryptography import x509
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric import ec, padding
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PublicKey)
+        from cryptography.hazmat.primitives.asymmetric.rsa import (
+            RSAPublicKey)
+    except ImportError:
+        raise ValueError(
+            "cryptography extra required to verify attestation chain")
+    import datetime
+
+    def load(raw):
+        raw = bytes(raw)
+        try:
+            return x509.load_der_x509_certificate(raw)
+        except Exception:
+            return x509.load_pem_x509_certificate(raw)
+
+    try:
+        chain = [load(c) for c in x5c]
+        pinned = [load(r) for r in roots]
+    except Exception:
+        raise ValueError("attestation certificate malformed")
+    if not chain or not pinned:
+        raise ValueError("attestation chain empty")
+    now = clock() if clock is not None else datetime.datetime.now(
+        datetime.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=datetime.timezone.utc)
+    for cert in chain:
+        if not (cert.not_valid_before_utc <= now
+                < cert.not_valid_after_utc):
+            raise ValueError("attestation certificate outside validity")
+
+    def signed_by(cert, issuer) -> bool:
+        pub = issuer.public_key()
+        try:
+            if isinstance(pub, RSAPublicKey):
+                pub.verify(cert.signature, cert.tbs_certificate_bytes,
+                           padding.PKCS1v15(), cert.signature_hash_algorithm)
+            elif isinstance(pub, Ed25519PublicKey):
+                pub.verify(cert.signature, cert.tbs_certificate_bytes)
+            else:
+                pub.verify(cert.signature, cert.tbs_certificate_bytes,
+                           ec.ECDSA(cert.signature_hash_algorithm))
+        except InvalidSignature:
+            return False
+        except Exception:
+            return False
+        return True
+
+    def is_ca(cert) -> bool:
+        try:
+            return cert.extensions.get_extension_for_class(
+                x509.BasicConstraints).value.ca
+        except Exception:
+            return False
+
+    # Leaf attestation cert must not itself be a CA.
+    if is_ca(chain[0]):
+        raise ValueError("attestation leaf must not be a CA")
+    for child, issuer in zip(chain, chain[1:]):
+        if child.issuer != issuer.subject or not is_ca(issuer) \
+                or not signed_by(child, issuer):
+            raise ValueError("attestation chain broken")
+    top = chain[-1]
+    for root in pinned:
+        if top.fingerprint(root.signature_hash_algorithm) == \
+                root.fingerprint(root.signature_hash_algorithm) \
+                and top.issuer == top.subject and signed_by(top, top):
+            return
+        if top.issuer == root.subject and is_ca(root) \
+                and signed_by(top, root):
+            return
+    raise ValueError("attestation chain does not reach a pinned root")
+
+
+def enroll_webauthn_credential(*, attestation_object, client_data_json,
+                               expected_challenge, rp_id: str, origin: str,
+                               policy: Optional[WebAuthnPolicy] = None,
+                               clock=None) -> EnrolledWebAuthnCredential:
+    """Verify a registration ceremony and pin the credential.
+
+    attestation_object / client_data_json: raw bytes or base64url.
+    expected_challenge: raw bytes or base64url string, caller-supplied.
+    Formats: "none" (attestation_verified=False boundary) and "packed"
+    (self-attestation signature, or x5c with optional pinned-root
+    chain). Every other format refuses explicitly. No network, no
+    FIDO MDS fetch. Raises ValueError on any refusal -- enrollment
+    fails closed, nothing is pinned on failure.
+    """
+    policy = policy or WebAuthnPolicy()
+    att_raw = _webauthn_bytes(attestation_object, "attestation object")
+    client_raw = _webauthn_bytes(client_data_json, "client data")
+    if isinstance(expected_challenge, (bytes, bytearray)):
+        challenge_b64 = _b64url_encode(bytes(expected_challenge))
+    else:
+        challenge_b64 = str(expected_challenge)
+    _check_client_data(client_raw, expected_type="webauthn.create",
+                       expected_challenge_b64=challenge_b64, origin=origin)
+    attestation = _cbor_decode_exact(att_raw)
+    if not isinstance(attestation, dict):
+        raise ValueError("webauthn attestation object malformed")
+    fmt = attestation.get("fmt")
+    auth_raw = attestation.get("authData")
+    att_stmt = attestation.get("attStmt")
+    if not isinstance(fmt, str) or not isinstance(auth_raw, bytes) \
+            or not isinstance(att_stmt, dict):
+        raise ValueError("webauthn attestation object malformed")
+    auth = _parse_authenticator_data(auth_raw)
+    if auth.rp_id_hash != hashlib.sha256(rp_id.encode()).digest():
+        raise ValueError("webauthn rp id hash mismatch")
+    if not auth.user_present:
+        raise ValueError("webauthn user presence required at enrollment")
+    if policy.require_user_verified and not auth.user_verified:
+        raise ValueError(
+            "webauthn user verification required at enrollment "
+            "(biometric-or-PIN unlock; method not identified)")
+    if auth.credential_id is None or auth.cose_key is None \
+            or auth.aaguid is None:
+        raise ValueError("webauthn attested credential data missing")
+    aaguid_hex = auth.aaguid.hex()
+    if policy.aaguid_allowlist \
+            and aaguid_hex not in policy.aaguid_allowlist:
+        raise ValueError(f"webauthn aaguid not allowlisted: {aaguid_hex}")
+    backup_refusal = _check_backup_policy(
+        auth.backup_eligible, auth.backup_state, policy)
+    if backup_refusal:
+        raise ValueError(f"webauthn enrollment refused: {backup_refusal}")
+    algorithm, public_key = _cose_key_to_pinned(auth.cose_key)
+    signed = auth_raw + hashlib.sha256(client_raw).digest()
+
+    attestation_verified = False
+    attestation_boundary = None
+    if fmt == "none":
+        if att_stmt:
+            raise ValueError("webauthn fmt=none with non-empty attStmt")
+        if policy.require_attestation:
+            raise ValueError(
+                "webauthn attestation required by policy; fmt=none refused")
+        attestation_boundary = (
+            "fmt=none: no attestation; authenticator model and "
+            "device-bound claims are unverified")
+    elif fmt == "packed":
+        sig = att_stmt.get("sig")
+        alg = att_stmt.get("alg")
+        if not isinstance(sig, bytes) or alg not in _WEBAUTHN_ALG_BY_COSE:
+            raise ValueError("webauthn packed attStmt malformed")
+        if "ecdaaKeyId" in att_stmt:
+            raise ValueError("webauthn packed ECDAA unsupported")
+        x5c = att_stmt.get("x5c")
+        if x5c is None:
+            if alg != _WEBAUTHN_COSE_BY_ALG[algorithm]:
+                raise ValueError(
+                    "webauthn packed self-attestation alg mismatch")
+            result = _webauthn_crypto_verify(
+                algorithm, public_key, signed, sig)
+            if result is None:
+                raise ValueError(
+                    "cryptography extra required to verify attestation")
+            if not result:
+                raise ValueError(
+                    "webauthn packed self-attestation signature invalid")
+            attestation_verified = True
+            attestation_boundary = (
+                "packed self-attestation: key possession proven, "
+                "authenticator model not attested")
+        else:
+            if not isinstance(x5c, list) or not x5c or not all(
+                    isinstance(c, bytes) for c in x5c):
+                raise ValueError("webauthn packed x5c malformed")
+            try:
+                from cryptography import x509
+                from cryptography.hazmat.primitives.serialization import (
+                    Encoding, PublicFormat)
+                leaf = x509.load_der_x509_certificate(x5c[0])
+                leaf_spki = leaf.public_key().public_bytes(
+                    Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+            except ImportError:
+                raise ValueError(
+                    "cryptography extra required to verify attestation")
+            except Exception:
+                raise ValueError("webauthn packed x5c leaf malformed")
+            # Ed25519 SPKI wraps the raw key; strip to raw for the
+            # shared verifier when the attestation alg is EdDSA.
+            verify_key = leaf_spki[-32:] if alg == -8 else leaf_spki
+            result = _webauthn_crypto_verify(
+                _WEBAUTHN_ALG_BY_COSE[alg], verify_key, signed, sig)
+            if result is None:
+                raise ValueError(
+                    "cryptography extra required to verify attestation")
+            if not result:
+                raise ValueError(
+                    "webauthn packed x5c attestation signature invalid")
+            if policy.attestation_roots:
+                _verify_packed_x5c_chain(
+                    x5c, policy.attestation_roots, clock)
+                attestation_verified = True
+                attestation_boundary = (
+                    "packed x5c chain verified to operator-pinned "
+                    "root; no FIDO MDS lookup performed")
+            else:
+                if policy.require_attestation:
+                    raise ValueError(
+                        "webauthn attestation required by policy but no "
+                        "pinned attestation roots supplied; x5c chain "
+                        "cannot be verified")
+                attestation_boundary = (
+                    "packed x5c signature valid but chain unverified: "
+                    "no pinned attestation roots; no FIDO MDS lookup")
+    else:
+        raise ValueError(
+            f"webauthn attestation format unsupported: {fmt}")
+    return EnrolledWebAuthnCredential(
+        credential_id=_b64url_encode(auth.credential_id),
+        public_key=public_key, algorithm=algorithm, aaguid=aaguid_hex,
+        sign_count=auth.sign_count,
+        backup_eligible=auth.backup_eligible,
+        backup_state=auth.backup_state,
+        user_present=auth.user_present, user_verified=auth.user_verified,
+        attestation_format=fmt, attestation_verified=attestation_verified,
+        attestation_boundary=attestation_boundary,
+        rp_id=rp_id, origin=origin)
+
+
+def webauthn_act_challenge(payload: bytes) -> str:
+    """Challenge binding an assertion to the exact act payload."""
+    return _b64url_encode(hashlib.sha256(payload).digest())
+
+
+def webauthn_registration_options(*, rp_id: str, rp_name: str,
+                                  user_handle: bytes, user_name: str,
+                                  challenge: bytes,
+                                  user_display_name: Optional[str] = None,
+                                  attestation: str = "none",
+                                  policy: Optional[WebAuthnPolicy] = None,
+                                  timeout_ms: Optional[int] = None) -> dict:
+    """Pure registration-options dict builder. No network.
+
+    Caller supplies the enrollment challenge (>=16 bytes) and user
+    handle (1..64 bytes, opaque, never a username/email by itself).
+    userVerification is required whenever policy requires UV.
+    """
+    policy = policy or WebAuthnPolicy()
+    if not isinstance(challenge, (bytes, bytearray)) \
+            or len(challenge) < 16:
+        raise ValueError("webauthn enrollment challenge must be >=16 bytes")
+    if not isinstance(user_handle, (bytes, bytearray)) \
+            or not 1 <= len(user_handle) <= 64:
+        raise ValueError("webauthn user handle must be 1..64 bytes")
+    if attestation not in ("none", "indirect", "direct", "enterprise"):
+        raise ValueError(f"webauthn attestation conveyance invalid: "
+                         f"{attestation}")
+    options = {
+        "challenge": _b64url_encode(bytes(challenge)),
+        "rp": {"id": rp_id, "name": rp_name},
+        "user": {
+            "id": _b64url_encode(bytes(user_handle)),
+            "name": user_name,
+            "displayName": user_display_name or user_name,
+        },
+        "pubKeyCredParams": [
+            {"type": "public-key", "alg": -7},    # ES256
+            {"type": "public-key", "alg": -8},    # EdDSA
+            {"type": "public-key", "alg": -257},  # RS256 (Windows Hello)
+        ],
+        "authenticatorSelection": {
+            "userVerification":
+                "required" if policy.require_user_verified else "preferred",
+            "residentKey": "preferred",
+        },
+        "attestation": attestation,
+        "extensions": {"credProps": True},
+    }
+    if timeout_ms is not None:
+        options["timeout"] = int(timeout_ms)
+    return options
+
+
+def webauthn_authentication_options(*, rp_id: str, payload: bytes,
+                                    credential_id,
+                                    transports: Optional[tuple] = None,
+                                    policy: Optional[WebAuthnPolicy] = None,
+                                    timeout_ms: Optional[int] = None) -> dict:
+    """Pure authentication-options dict, challenge bound to exact act."""
+    policy = policy or WebAuthnPolicy()
+    if isinstance(credential_id, (bytes, bytearray)):
+        credential_id = _b64url_encode(bytes(credential_id))
+    allow = {"type": "public-key", "id": str(credential_id)}
+    if transports:
+        allow["transports"] = list(transports)
+    options = {
+        "challenge": webauthn_act_challenge(payload),
+        "rpId": rp_id,
+        "allowCredentials": [allow],
+        "userVerification":
+            "required" if policy.require_user_verified else "preferred",
+    }
+    if timeout_ms is not None:
+        options["timeout"] = int(timeout_ms)
+    return options
+
+
 class WebAuthnAdapter:
-    """Real WebAuthn assertion verification shape.
+    """WebAuthn assertion verification: UV unlock, never authority.
 
     Signature field carries hex of a JSON envelope:
-    {authenticator_data, client_data_json, signature} (base64url).
-    Checks: type=webauthn.get, challenge == b64url(sha256(payload)),
-    origin pinned, rpIdHash == sha256(rp_id), user-present flag,
-    user-verified flag when required, then signature over
-    authenticator_data || sha256(client_data_json) with the pinned
-    credential public key (ES256 DER or Ed25519 raw, via the optional
-    cryptography extra; absent extra reads UNKNOWN, never a guess).
+    {credential_id, authenticator_data, client_data_json, signature}
+    (base64url values; optional user_handle). Checks: credential_id
+    matches the pinned credential, type=webauthn.get, challenge ==
+    b64url(sha256(payload)), origin pinned, crossOrigin false,
+    rpIdHash == sha256(rp_id), user-present flag, user-verified flag
+    when policy requires it, backup-eligibility/state inside policy,
+    then signature over authenticator_data || sha256(client_data_json)
+    with the pinned credential public key (ES256/RS256 DER SPKI or
+    Ed25519 raw, via the optional cryptography extra; absent extra
+    reads UNKNOWN, never a guess). Sign-counter clone detection runs
+    when counter store callbacks are supplied; without them the gap
+    is stated in reading(), never silent.
+
+    The UV flag proves biometric-or-PIN user verification on the
+    device. It does not identify the method, and no reading from
+    this adapter claims a biometric was used.
     """
 
     kind = "webauthn_passkey"
@@ -460,46 +1215,113 @@ class WebAuthnAdapter:
     def __init__(self, *, key_id: str, credential_id: str, rp_id: str,
                  origin: str, public_key: bytes, algorithm: str = "es256",
                  require_user_verified: bool = True,
+                 policy: Optional[WebAuthnPolicy] = None,
+                 aaguid: Optional[str] = None,
+                 initial_sign_count: Optional[int] = None,
+                 enrolled_backup_eligible: Optional[bool] = None,
+                 enrolled_backup_state: Optional[bool] = None,
+                 attestation_format: Optional[str] = None,
+                 attestation_verified: Optional[bool] = None,
+                 counter_read=None, counter_record=None,
+                 expected_user_handle: Optional[str] = None,
                  signature_verifier=None):
-        if algorithm not in ("es256", "eddsa"):
+        if algorithm not in ("es256", "eddsa", "rs256"):
             raise ValueError(f"webauthn algorithm invalid: {algorithm}")
+        if (counter_read is None) != (counter_record is None):
+            raise ValueError(
+                "webauthn counter store half-configured: supply both "
+                "counter_read and counter_record or neither")
+        if policy is None:
+            policy = WebAuthnPolicy(
+                require_user_verified=require_user_verified)
         self.key_id = key_id
         self.credential_id = credential_id
         self.rp_id = rp_id
         self.origin = origin
         self.algorithm = algorithm
-        self.require_user_verified = require_user_verified
+        self.policy = policy
+        self.require_user_verified = policy.require_user_verified
+        self.aaguid = aaguid
+        self.initial_sign_count = initial_sign_count
+        self.enrolled_backup_eligible = enrolled_backup_eligible
+        self.enrolled_backup_state = enrolled_backup_state
+        self.attestation_format = attestation_format
+        self.attestation_verified = attestation_verified
+        self.expected_user_handle = expected_user_handle
         self.key_fingerprint = hashlib.sha256(
             credential_id.encode()).hexdigest()
         self._public_key = bytes(public_key)
+        if algorithm == "eddsa" and len(self._public_key) != 32:
+            raise ValueError("webauthn eddsa public key must be 32 bytes")
         self._signature_verifier = signature_verifier
+        self._counter_read = counter_read
+        self._counter_record = counter_record
+        self._last_assertion: Optional[dict] = None
+        if signature_verifier is None:
+            self._validate_pinned_key()
+
+    def _validate_pinned_key(self) -> None:
+        """Refuse weak/mismatched pinned keys when crypto is present."""
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ec import (
+                EllipticCurvePublicKey, SECP256R1)
+            from cryptography.hazmat.primitives.asymmetric.rsa import (
+                RSAPublicKey)
+            from cryptography.hazmat.primitives.serialization import (
+                load_der_public_key)
+        except ImportError:
+            return  # verify reads UNKNOWN without the extra
+        if self.algorithm == "eddsa":
+            return
+        try:
+            key = load_der_public_key(self._public_key)
+        except Exception:
+            raise ValueError("webauthn pinned public key malformed")
+        if self.algorithm == "es256":
+            if not isinstance(key, EllipticCurvePublicKey) \
+                    or not isinstance(key.curve, SECP256R1):
+                raise ValueError("webauthn es256 key must be P-256")
+        elif self.algorithm == "rs256":
+            if not isinstance(key, RSAPublicKey) \
+                    or key.key_size < 2048:
+                raise ValueError(
+                    "webauthn rs256 key must be RSA >= 2048 bits")
 
     def _crypto_verify(self, signed: bytes, signature: bytes):
         if self._signature_verifier is not None:
             return self._signature_verifier(
                 self._public_key, signed, signature)
-        try:
-            from cryptography.exceptions import InvalidSignature
-            from cryptography.hazmat.primitives import hashes
-            from cryptography.hazmat.primitives.asymmetric import ec
-            from cryptography.hazmat.primitives.asymmetric.ed25519 import (
-                Ed25519PublicKey)
-            from cryptography.hazmat.primitives.serialization import (
-                load_der_public_key)
-        except ImportError:
-            return None
-        try:
-            if self.algorithm == "eddsa":
-                Ed25519PublicKey.from_public_bytes(
-                    self._public_key).verify(signature, signed)
-            else:
-                load_der_public_key(self._public_key).verify(
-                    signature, signed, ec.ECDSA(hashes.SHA256()))
-        except InvalidSignature:
-            return False
-        except Exception:
-            return None
-        return True
+        return _webauthn_crypto_verify(
+            self.algorithm, self._public_key, signed, signature)
+
+    def reading(self) -> dict:
+        return {
+            "kind": self.kind,
+            "key_id": self.key_id,
+            "key_fingerprint": self.key_fingerprint,
+            "credential_fingerprint": self.key_fingerprint,
+            "algorithm": self.algorithm,
+            "aaguid": self.aaguid,
+            "rp_id": self.rp_id,
+            "origin": self.origin,
+            "require_user_verified": self.policy.require_user_verified,
+            "require_device_bound": self.policy.require_device_bound,
+            "allow_synced_passkey": self.policy.allow_synced_passkey,
+            "enrolled_backup_eligible": self.enrolled_backup_eligible,
+            "enrolled_backup_state": self.enrolled_backup_state,
+            "attestation_format": self.attestation_format,
+            "attestation_verified": self.attestation_verified,
+            "sign_counter_clone_detection": (
+                "configured" if self._counter_read is not None else
+                "NOT CONFIGURED: cloned-authenticator counter "
+                "regression cannot be detected"),
+            "user_verification_method":
+                "not_identified_by_webauthn_uv_flag",
+            "biometric_claim": "none: UV proves biometric-or-PIN "
+                               "unlock on device, not which",
+            "last_assertion": self._last_assertion,
+            "gap_note": GAP_NOTE,
+        }
 
     def verify(self, payload: bytes, signature: str) -> Optional[bool]:
         raw = _hex_sig(signature)
@@ -507,32 +1329,94 @@ class WebAuthnAdapter:
             return False
         try:
             envelope = json.loads(raw.decode())
+            if not isinstance(envelope, dict):
+                return False
+            if envelope.get("credential_id") != self.credential_id:
+                return False
+            if self.expected_user_handle is not None and \
+                    envelope.get("user_handle") != self.expected_user_handle:
+                return False
             auth_data = _b64url_decode(envelope["authenticator_data"])
             client_data_raw = _b64url_decode(envelope["client_data_json"])
             sig = _b64url_decode(envelope["signature"])
-            client_data = json.loads(client_data_raw.decode())
+            _check_client_data(
+                client_data_raw, expected_type="webauthn.get",
+                expected_challenge_b64=webauthn_act_challenge(payload),
+                origin=self.origin)
+            auth = _parse_authenticator_data(auth_data)
         except Exception:
             return False
-        if client_data.get("type") != "webauthn.get":
+        if auth.flags & 0x40:  # AT belongs to enrollment, not assertion
             return False
-        if client_data.get("origin") != self.origin:
+        if auth.rp_id_hash != hashlib.sha256(self.rp_id.encode()).digest():
             return False
-        import base64
-        expected_challenge = base64.urlsafe_b64encode(
-            hashlib.sha256(payload).digest()).rstrip(b"=").decode()
-        if client_data.get("challenge") != expected_challenge:
+        if not auth.user_present:
             return False
-        if len(auth_data) < 37:
+        if self.policy.require_user_verified and not auth.user_verified:
             return False
-        if auth_data[:32] != hashlib.sha256(self.rp_id.encode()).digest():
-            return False
-        flags = auth_data[32]
-        if not flags & 0x01:  # user present
-            return False
-        if self.require_user_verified and not flags & 0x04:
+        if _check_backup_policy(auth.backup_eligible, auth.backup_state,
+                                self.policy):
             return False
         signed = auth_data + hashlib.sha256(client_data_raw).digest()
-        return self._crypto_verify(signed, sig)
+        result = self._crypto_verify(signed, sig)
+        if result is not True:
+            return result
+        # Sign-counter clone detection, only on a valid signature.
+        if self._counter_read is not None:
+            counter_result = self._check_and_record_counter(auth)
+            if counter_result is not True:
+                return counter_result
+        boundary = None
+        if auth.backup_eligible:
+            boundary = ("backup-eligible (synced) credential accepted "
+                        "under explicit synced-passkey policy; "
+                        "device-bound proof does not hold")
+            if self.enrolled_backup_state is not None and \
+                    auth.backup_state != self.enrolled_backup_state:
+                boundary += ("; backup state changed since enrollment "
+                             f"({self.enrolled_backup_state} -> "
+                             f"{auth.backup_state})")
+        self._last_assertion = {
+            "user_present": auth.user_present,
+            "user_verified": auth.user_verified,
+            "user_verification_method":
+                "not_identified_by_webauthn_uv_flag",
+            "biometric_claim": "none",
+            "backup_eligible": auth.backup_eligible,
+            "backup_state": auth.backup_state,
+            "synced_passkey_boundary": boundary,
+            "sign_count": auth.sign_count,
+            "sign_counter_clone_detection": (
+                "configured" if self._counter_read is not None
+                else "not_configured"),
+            "aaguid": self.aaguid,
+            "algorithm": self.algorithm,
+            "credential_fingerprint": self.key_fingerprint,
+        }
+        return True
+
+    def _check_and_record_counter(self, auth: _AuthenticatorData):
+        try:
+            last = self._counter_read(self.credential_id)
+        except Exception:
+            return None  # store unavailable: UNKNOWN, never a grant
+        if last is None:
+            last = self.initial_sign_count
+        if auth.sign_count == 0:
+            # Synced passkeys commonly report 0. Accept only under the
+            # explicit synced policy with BE set; a device-bound
+            # credential reporting 0 under a configured counter store
+            # refuses -- clone detection cannot run on it.
+            if self.policy.allow_synced_passkey and auth.backup_eligible:
+                return True
+            return False
+        if last is not None and auth.sign_count <= int(last):
+            return False  # regression / equal-nonzero: possible clone
+        try:
+            self._counter_record(self.credential_id, auth.sign_count)
+        except Exception:
+            return None
+        return True
 
 
 class AwsKmsAdapter:
