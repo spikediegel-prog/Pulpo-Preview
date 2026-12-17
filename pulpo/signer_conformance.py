@@ -344,6 +344,12 @@ def class_specs() -> dict:
             "portal pop, deployment wires the network",
             False, _portal_cases),
         ClassSpec(
+            "ad_identity",
+            "synthetic mock directory; read-only identity source, "
+            "no live AD instance, live proof UNKNOWN; CRL cases "
+            "use ephemeral test CA",
+            True, _ad_cases),
+        ClassSpec(
             "deployment_callback_kms_pkcs11_workload",
             "MOCK-SHAPE ONLY: callback/KMS/PKCS#11/workload "
             "verifiers are deployment-constructed; live provider "
@@ -1848,4 +1854,200 @@ def _portal_cases() -> list:
              "unauthenticated surface shows box name, setup state, "
              "and verdict class only",
              PASS, public_status_minimal),
+    ]
+
+
+# ------------------------------------------------------- ad_identity
+
+def _ad_cases() -> list:
+    from . import ad_identity as ad
+    from .signer_adapters import Bounds as _Bounds
+
+    def case(case_id, description, expected, run, control=False):
+        return ConformanceCase(case_id, "ad_identity", description,
+                               expected, run, control=control)
+
+    def verdict_of(fn):
+        def run():
+            try:
+                result = fn()
+            except ad.AdIdentityError as exc:
+                return exc.verdict, exc.reason
+            verdict = result.get("verdict", PASS)
+            return (PASS if verdict.startswith("PASS") else
+                    REFUSED if verdict == FAIL else verdict), verdict
+        return run
+
+    def reader_with(mutator=None):
+        entries = ad.mock_directory_entries()
+        if mutator:
+            entries = mutator(entries)
+        return ad.AdIdentityReader(
+            ad.SnapshotTransport(entries, label="mock"),
+            base_dn="DC=example,DC=local",
+            bind_identity_class="mock (no bind)",
+            source_label="mock", live=False)
+
+    def duplicate_upn(entries):
+        clone = {"dn": "CN=Alice Clone,OU=People,DC=example,DC=local",
+                 "attributes": dict(entries[0]["attributes"])}
+        return entries + [clone]
+
+    def template_variant(**changes):
+        def mutate(entries):
+            out = []
+            for entry in entries:
+                entry = {"dn": entry["dn"],
+                         "attributes": dict(entry["attributes"])}
+                if "pKICertificateTemplate" in str(
+                        entry["attributes"].get("objectClass")):
+                    entry["attributes"].update(changes)
+                out.append(entry)
+            return out
+        return mutate
+
+    def outage():
+        def boom(request):
+            raise ConnectionError("directory unreachable (fixture)")
+        reader = ad.AdIdentityReader(boom, source_label="mock")
+        return reader.resolve_identity("alice@example.local")
+
+    def cycle():
+        entries = ad.mock_directory_entries()
+        for entry in entries:
+            if entry["attributes"].get("cn") == ["AI-All"]:
+                entry["attributes"]["memberOf"] = [
+                    "CN=AI-Operators,OU=Groups,DC=example,DC=local"]
+        reader = reader_with(lambda _e: entries)
+        groups, _truncated = reader.group_closure(
+            ["CN=AI-Operators,OU=Groups,DC=example,DC=local"])
+        return {"verdict": PASS if len(groups) == 2 else FAIL}
+
+    def bounds_never_widens():
+        reader = ad.mock_reader()
+        proposal = reader.propose_bounds(
+            "alice@example.local",
+            _Bounds(verbs=("append", "delete"),
+                    target_prefixes=("audit/", "etc/"),
+                    max_amount=10_000.0),
+            {"AI-Operators": _Bounds(
+                verbs=("append",), target_prefixes=("audit/",),
+                max_amount=50.0)})
+        proposed = proposal["proposed_bounds"]
+        ok = (proposed["verbs"] == ["append"]
+              and proposed["target_prefixes"] == ["audit/"]
+              and proposed["max_amount"] == 50.0)
+        return {"verdict": PASS if ok else FAIL}
+
+    def write_surface_absent():
+        names = [n for n in dir(ad.AdIdentityReader)
+                 + dir(ad.SnapshotTransport)
+                 if any(w in n.lower() for w in
+                        ("add", "modify", "delete", "write", "bind"))]
+        return {"verdict": PASS if not names else FAIL}
+
+    def crl_case(kind):
+        def run():
+            fixture = _TestCa()
+            other = _TestCa()
+            ca_pem = fixture.pem(fixture.ca)
+            if kind == "valid":
+                raw = fixture.pem(fixture.good_crl)
+            elif kind == "substituted":
+                raw = other.pem(other.good_crl)
+            else:  # fetch failure
+                def fetch():
+                    raise ConnectionError("CDP unreachable (fixture)")
+                result = ad.refresh_crl_pin(
+                    fetch, pinned_ca_pem=ca_pem, now=NOW_DT)
+                return result["verdict"], result["boundaries"][0]
+            result = ad.refresh_crl_pin(
+                lambda: raw, pinned_ca_pem=ca_pem, now=NOW_DT)
+            verdict = result["verdict"]
+            return (PASS if verdict == PASS else verdict), verdict
+        return run
+
+    return [
+        case("ad.resolve-user",
+             "enabled user UPN resolves with nested groups",
+             PASS, verdict_of(lambda: ad.mock_reader()
+                              .resolve_identity(
+                                  "alice@example.local")),
+             control=True),
+        case("ad.resolve-gmsa",
+             "gMSA service account resolves as gmsa kind",
+             PASS, verdict_of(lambda: ad.mock_reader()
+                              .resolve_identity(
+                                  "svc-orders@example.local"))),
+        case("ad.template-good",
+             "spec-conforming template checks PASS_WITH_BOUNDARIES "
+             "(template ACL unknown in phase 1)",
+             PASS, verdict_of(lambda: ad.check_template(
+                 ad.mock_reader().template("Pulpo-Service-Signer"))),
+             control=True),
+        case("ad.ambiguous-upn",
+             "two objects claiming one UPN refuse resolution",
+             REFUSED, verdict_of(lambda: reader_with(duplicate_upn)
+                                 .resolve_identity(
+                                     "alice@example.local"))),
+        case("ad.disabled-account",
+             "disabled account refuses new enrollment resolution",
+             REFUSED, verdict_of(lambda: ad.mock_reader()
+                                 .resolve_identity(
+                                     "bob@example.local"))),
+        case("ad.not-found",
+             "unknown identity reads UNKNOWN, never assumed",
+             UNKNOWN, verdict_of(lambda: ad.mock_reader()
+                                 .resolve_identity(
+                                     "mallory@example.local"))),
+        case("ad.directory-outage",
+             "directory outage reads UNKNOWN; enrolled signers keep "
+             "pinned material",
+             UNKNOWN, verdict_of(outage)),
+        case("ad.group-cycle",
+             "nested group cycle terminates, membership bounded",
+             PASS, verdict_of(cycle)),
+        case("ad.template-exportable-key",
+             "exportable private key template FAILs the spec check",
+             REFUSED, verdict_of(lambda: ad.check_template(
+                 reader_with(template_variant(
+                     **{"msPKI-Private-Key-Flag": ["1"]}))
+                 .template("Pulpo-Service-Signer")))),
+        case("ad.template-weak-key",
+             "RSA minimum below 2048 FAILs the spec check",
+             REFUSED, verdict_of(lambda: ad.check_template(
+                 reader_with(template_variant(
+                     **{"msPKI-Minimal-Key-Size": ["1024"]}))
+                 .template("Pulpo-Service-Signer")))),
+        case("ad.template-missing-eku",
+             "template without signer EKU FAILs the spec check",
+             REFUSED, verdict_of(lambda: ad.check_template(
+                 reader_with(template_variant(
+                     **{"pKIExtendedKeyUsage":
+                        ["1.3.6.1.5.5.7.3.1"]}))
+                 .template("Pulpo-Service-Signer")))),
+        case("ad.bounds-never-widens",
+             "group bounds proposal is an intersection, never wider "
+             "than requested or ceiling",
+             PASS, verdict_of(bounds_never_widens)),
+        case("ad.bounds-no-policy",
+             "no matching group ceiling proposes no bounds",
+             REFUSED, verdict_of(lambda: ad.mock_reader()
+                                 .propose_bounds(
+                                     "alice@example.local",
+                                     _Bounds(verbs=("append",)),
+                                     {}))),
+        case("ad.write-surface-absent",
+             "reader/transport expose no directory write operation",
+             PASS, verdict_of(write_surface_absent)),
+        case("ad.crl-refresh-valid",
+             "CRL verified against pinned CA pins cleanly",
+             PASS, crl_case("valid")),
+        case("ad.crl-substituted-issuer",
+             "CRL from a substituted issuer reads UNKNOWN, previous "
+             "pin retained",
+             UNKNOWN, crl_case("substituted")),
+        case("ad.crl-fetch-failure",
+             "CRL fetch failure reads UNKNOWN, never silent pass",
+             UNKNOWN, crl_case("fetch")),
     ]
