@@ -159,6 +159,7 @@ class TestWebAuthnShape(unittest.TestCase):
         auth = hashlib.sha256(rp.encode()).digest() + bytes([flags]) \
             + (1).to_bytes(4, "big")
         return json.dumps({
+            "credential_id": "cred",
             "authenticator_data": b64u(auth),
             "client_data_json": b64u(client),
             "signature": b64u(b"\x01" * 64)}).encode().hex()
