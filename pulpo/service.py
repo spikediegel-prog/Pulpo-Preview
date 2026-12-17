@@ -408,6 +408,7 @@ class KernelService:
             "verify_audit_report": self._verb_verify_audit_report,
             "state_source_id": self._verb_state_source_id,
             "policy_hash": self._verb_policy_hash,
+            "wiring_status": self._verb_wiring_status,
         }
 
     # -- protocol --
@@ -662,6 +663,10 @@ class KernelService:
 
     def _verb_policy_hash(self, args: dict[str, Any]) -> Any:
         return {"policy_hash": self._kernel.policy_hash}
+
+    def _verb_wiring_status(self, args: dict[str, Any]) -> Any:
+        # Read-only status; no wiring mutation verb exists.
+        return {"wiring": self._kernel.wiring_reading()}
 
 
 # --- The client ---------------------------------------------------------
@@ -939,6 +944,9 @@ class KernelServiceClient:
 
     def policy_hash(self) -> str:
         return self._call("policy_hash", {})["policy_hash"]
+
+    def wiring_status(self) -> dict[str, Any]:
+        return self._call("wiring_status", {})["wiring"]
 
 
 # --- Transports ---------------------------------------------------------
