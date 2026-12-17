@@ -646,6 +646,83 @@ def _signers_command(args) -> int:
     raise ValueError(f"unknown signers command: {args.signers_command}")
 
 
+def _ad_reader(args):
+    """AD reader from a labelled snapshot export (phase 1 CLI).
+
+    Live LDAPS transport is deployment-supplied via the library
+    callback seam; the CLI reads a JSON snapshot and says so.
+    No credential is accepted on argv or read here.
+    """
+    from .ad_identity import AdIdentityReader, SnapshotTransport
+    if args.snapshot:
+        data = json.loads(Path(args.snapshot).read_text())
+        if not isinstance(data, dict) or not isinstance(
+                data.get("entries"), list):
+            raise ValueError(
+                "snapshot must be JSON {base_dn, entries: [...]}")
+        return AdIdentityReader(
+            SnapshotTransport(data["entries"], label="snapshot"),
+            base_dn=data.get("base_dn", ""),
+            bind_identity_class="snapshot export (no bind)",
+            source_label="snapshot", live=False)
+    from .ad_identity import mock_reader
+    return mock_reader()
+
+
+def _ad_command(args) -> int:
+    """AD phase 1: read-only identity, grants nothing."""
+    from .ad_identity import AdIdentityError, check_template
+    reader = _ad_reader(args)
+    try:
+        if args.ad_command == "status":
+            reading = reader.reading()
+            if args.json:
+                print(json.dumps(reading, indent=2))
+            else:
+                print(f"{reading['verdict']}: AD identity source "
+                      f"({reading['source']}, "
+                      f"live={reading['live']})")
+                if reading.get("detail"):
+                    print(reading["detail"])
+                for key, count in (reading.get("counts")
+                                   or {}).items():
+                    print(f"- {key}: {count}")
+                for name, verdict in (reading.get(
+                        "template_verdicts") or {}).items():
+                    print(f"- template {name}: {verdict}")
+                for boundary in reading["boundaries"]:
+                    print(f"boundary: {boundary}")
+            return 0 if reading["verdict"].startswith("PASS") else 1
+        if args.ad_command == "template-check":
+            check = check_template(reader.template(args.template))
+            if args.json:
+                print(json.dumps(check, indent=2))
+            else:
+                print(f"{check['verdict']}: template "
+                      f"{check['template']}")
+                for finding in check["findings"]:
+                    print(f"- [{finding['verdict']}] "
+                          f"{finding['item']}: {finding['detail']}")
+                print(check["note"])
+            return 0 if check["verdict"].startswith("PASS") else 1
+        if args.ad_command == "resolve":
+            resolved = reader.resolve_identity(args.identity)
+            if args.json:
+                print(json.dumps(resolved, indent=2))
+            else:
+                print(f"{resolved['verdict']}: {args.identity} -> "
+                      f"{resolved['kind']} {resolved['dn']}")
+                print(f"groups: {', '.join(resolved['groups']) or 'none'}")
+                for boundary in resolved["boundaries"]:
+                    print(f"boundary: {boundary}")
+                print(resolved["note"])
+            return 0
+    except AdIdentityError as exc:
+        print(f"{exc.verdict}: {exc.reason}")
+        return 1
+    raise ValueError(f"unknown ad command: {args.ad_command}")
+
+
 def _stepup_command(args) -> int:
     """Authenticator step-up: necessary-not-sufficient, never a signer.
 
@@ -1015,6 +1092,28 @@ def build_parser() -> argparse.ArgumentParser:
     su_revoke.add_argument("--revoked-by", required=True)
     su_revoke.add_argument("--reason", required=True)
     su_revoke.set_defaults(func=_stepup_command)
+
+    ad = subparsers.add_parser(
+        "ad",
+        help="AD phase 1 read-only identity (snapshot export; live "
+        "LDAPS is deployment-supplied, membership never grants)")
+    ad_sub = ad.add_subparsers(dest="ad_command", required=True)
+    for name, help_text in (
+            ("status", "directory health, counts, template verdicts"),
+            ("template-check", "check a template against Pulpo spec"),
+            ("resolve", "resolve a UPN/DNS identity to directory object")):
+        cmd = ad_sub.add_parser(name, help=help_text)
+        cmd.add_argument(
+            "--snapshot",
+            help="JSON directory snapshot {base_dn, entries}; "
+            "omit for the labelled synthetic mock")
+        cmd.add_argument("--json", action="store_true",
+                         help="machine-readable output")
+        if name == "template-check":
+            cmd.add_argument("template")
+        if name == "resolve":
+            cmd.add_argument("identity")
+        cmd.set_defaults(func=_ad_command)
 
     serve = subparsers.add_parser(
         "serve",
