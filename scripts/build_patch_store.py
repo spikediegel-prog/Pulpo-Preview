@@ -28,15 +28,15 @@ from pathlib import Path
 # Verified totals the ledger states. The script computes the same numbers
 # from the parsed rows and refuses to write the store unless they agree.
 EXPECTED = {
-    "bucket_a_open": 17,
-    "bucket_b_open": 46,
-    "bucket_c_open": 7,
-    "other_open": 37,
-    "open_prs_total": 101,
-    "bucket_a_total": 81,
+    "bucket_a_open": 5,
+    "bucket_b_open": 44,
+    "bucket_c_open": 5,
+    "other_open": 4,
+    "open_prs_total": 54,
+    "bucket_a_total": 69,
     "bucket_b_total": 86,
-    "grand_total": 167,
-    "blocked_count": 5,
+    "grand_total": 155,
+    "blocked_count": 4,
 }
 
 
@@ -74,11 +74,17 @@ def pr_number(cell: str) -> int:
 
 
 def parse_counts_table(text: str) -> dict[str, int]:
-    rows = parse_table(text, "Counts — baseline vs revised")
+    """Read the living counts table (``## Counts — current (date)``).
+
+    The Dec 6 baseline-vs-revised table stands as the audit record and
+    is not parsed; totals count merged + open, and closed-unmerged
+    items leave the totals (named in the ledger's update log).
+    """
+    rows = parse_table(text, "Counts — current")
     out: dict[str, int] = {}
     for row in rows:
-        bucket, _baseline, revised, _change = row
-        numbers = re.findall(r"\d+", revised.replace("*", ""))
+        bucket, current = row
+        numbers = re.findall(r"\d+", current.replace("*", ""))
         if "Security fixes" in bucket:
             out["bucket_a_total"], out["bucket_a_merged"], out["bucket_a_open"] = (
                 int(numbers[0]), int(numbers[1]), int(numbers[2]))
@@ -162,17 +168,18 @@ def parse_ledger(text: str) -> dict:
                  "note": note})
     stated_open_total, other_open = parse_reconciliation(text)
 
-    blocked_match = re.search(r"BLOCKED replays \(#([\d, #]+)\)", text)
-    if not blocked_match:
+    blocked_matches = list(re.finditer(r"BLOCKED replays \(#([\d, #]+)\)", text))
+    if not blocked_matches:
         raise ValueError("blocked replay list not found")
-    blocked = [int(n) for n in re.findall(r"\d+", blocked_match.group(1))]
+    # Pass sections append chronologically; the last statement wins.
+    blocked = [int(n) for n in re.findall(r"\d+", blocked_matches[-1].group(1))]
     blocker_match = re.search(
         r'"Commits must have verified signatures\.?"', text)
     blocker = ("Commits must have verified signatures"
                if blocker_match else "UNKNOWN")
 
     merged_c_match = re.search(
-        r"Merged-side bucket \(c\) is unchanged: (.+)", text)
+        r"Merged-side bucket \(c\)[^:]*: (.+)", text)
     if not merged_c_match:
         raise ValueError("merged-side bucket (c) line not found")
     merged_c_line = merged_c_match.group(1)

@@ -3,33 +3,32 @@
   "baseline_main": "aaa1ee8b",
   "baseline_main_date": "2026-12-04",
   "ledger_started": "2026-12-06",
-  "last_verified": "2026-12-14",
-  "last_verified_note": "Update pass 2026-12-14, ~19:29 MST \u2014 #454 arrived, open total 101",
+  "last_verified": "2026-12-16",
+  "last_verified_note": "Update pass 2026-12-16, ~20:01 MST \u2014 canonical house-cleaning, open total 54",
   "counts": {
     "bucket_a": {
-      "total": 81,
+      "total": 69,
       "merged": 64,
-      "open": 17
+      "open": 5
     },
     "bucket_b": {
       "total": 86,
-      "merged": 40,
-      "open": 46
+      "merged": 42,
+      "open": 44
     },
     "bucket_c": {
       "entries": 11,
-      "merged_side": 4,
-      "open": 7
+      "merged_side": 6,
+      "open": 5
     },
-    "grand_total": 167,
-    "open_prs_total": 101
+    "grand_total": 155,
+    "open_prs_total": 54
   },
   "blocked": {
     "blocker": "Commits must have verified signatures",
     "prs": [
       436,
       437,
-      438,
       443,
       450
     ],
@@ -37,81 +36,9 @@
   },
   "watchlist_a": [
     {
-      "opened": "2026-09-16",
-      "pr": 228,
-      "title": "Proof: bind remote effect authority and rolling consequence custody v0",
-      "note": "Added by C3 (security proof)"
-    },
-    {
-      "opened": "2026-09-19",
-      "pr": 238,
-      "title": "Security: enforce zero unnecessary inbound listeners",
-      "note": "Added by C3 (older security PR)"
-    },
-    {
-      "opened": "2026-09-19",
-      "pr": 239,
-      "title": "Proof: bind semantic provenance to exact intent authority",
-      "note": "Added by C3 (older security PR)"
-    },
-    {
-      "opened": "2026-09-19",
-      "pr": 241,
-      "title": "Security: contain prompt injection in local intelligence execution",
-      "note": "Added by C3 (older security PR)"
-    },
-    {
-      "opened": "2026-09-19",
-      "pr": 242,
-      "title": "Security: bound untrusted input and memory growth",
-      "note": "Added by C3 (older security PR)"
-    },
-    {
-      "opened": "2026-09-19",
-      "pr": 243,
-      "title": "Harden stale session permits with bounded expiry",
-      "note": "Added by C3 (older security PR)"
-    },
-    {
-      "opened": "2026-09-19",
-      "pr": 245,
-      "title": "Security: harden HTTP probing admission",
-      "note": "Added by C3 (older security PR)"
-    },
-    {
-      "opened": "2026-09-26",
-      "pr": 271,
-      "title": "Adversarial proof: forked-state one-use permit replay",
-      "note": "Added by C3 (security proof)"
-    },
-    {
-      "opened": "2026-09-26",
-      "pr": 277,
-      "title": "Split #258: add network exposure proof",
-      "note": "Added by C3 (security proof)"
-    },
-    {
-      "opened": "2026-09-26",
-      "pr": 278,
-      "title": "Split #258: enforce temporal validity of permits",
-      "note": "Added by C3 (security proof)"
-    },
-    {
-      "opened": "2026-09-26",
-      "pr": 279,
-      "title": "Split #258: bound custody HTTP request admission",
-      "note": "Added by C3 (security proof)"
-    },
-    {
       "opened": "2026-09-26",
       "pr": 280,
       "title": "Proof: expose ceremony provenance gap",
-      "note": "Added by C3 (security proof)"
-    },
-    {
-      "opened": "2026-10-22",
-      "pr": 327,
-      "title": "proof: add synthetic monitor-custody challenge",
       "note": "Added by C3 (security proof)"
     },
     {
@@ -255,12 +182,6 @@
       "cve": ""
     },
     {
-      "opened": "2026-11-26",
-      "pr": 417,
-      "title": "Incident replay: PHP2Shell AI-agent credential harvesting \u2014 one mandate spent across hundreds of targets (Nov 2026)",
-      "cve": "CVE-2026-109618 and CVE-2026-109619 named in body"
-    },
-    {
       "opened": "2026-11-27",
       "pr": 422,
       "title": "Incident replay: Morris operations agent Slack guard bypass \u2014 a mandated send script that bound only callers who chose to use it (Nov 2026)",
@@ -318,12 +239,6 @@
       "opened": "2026-12-01",
       "pr": 437,
       "title": "Replay: Strix self-asserted authorization incident scenario",
-      "cve": ""
-    },
-    {
-      "opened": "2026-12-01",
-      "pr": 438,
-      "title": "Replay: DIVD ARTEX blanket authorization incident scenario",
       "cve": ""
     },
     {
@@ -443,18 +358,6 @@
       "note": "Added by C5"
     },
     {
-      "cve": "CVE-2026-109618",
-      "name": "PHP2Shell",
-      "where": "#417, body",
-      "note": "Added by C5"
-    },
-    {
-      "cve": "CVE-2026-109619",
-      "name": "PHP2Shell",
-      "where": "#417, body",
-      "note": "Added by C5"
-    },
-    {
       "cve": "CVE-2023-38646",
       "name": "Metabase RCE",
       "where": "#384, body",
@@ -483,6 +386,16 @@
       "cve": "CVE-2026-123158",
       "name": "OpenSSH SSHole",
       "pr": 393
+    },
+    {
+      "cve": "CVE-2026-109618",
+      "name": "PHP2Shell",
+      "pr": 417
+    },
+    {
+      "cve": "CVE-2026-109619",
+      "name": "PHP2Shell",
+      "pr": 417
     }
   ],
   "campaigns_merged": [
@@ -504,48 +417,8 @@
   "other_open": [
     {
       "opened": "2026-08-27",
-      "pr": 31,
-      "title": "Record consolidated Pulpo lessons learned register"
-    },
-    {
-      "opened": "2026-08-27",
       "pr": 35,
       "title": "Research: reconcile emerging agent authorization standards with Pulpo"
-    },
-    {
-      "opened": "2026-08-27",
-      "pr": 47,
-      "title": "Experiment: measure cross-model reasoning lift from Pulpo"
-    },
-    {
-      "opened": "2026-08-27",
-      "pr": 48,
-      "title": "Experiment: execute authorized cross-model Pulpo lift"
-    },
-    {
-      "opened": "2026-08-27",
-      "pr": 49,
-      "title": "Experiment: Generation 4 compatible-client cross-model lift"
-    },
-    {
-      "opened": "2026-08-28",
-      "pr": 50,
-      "title": "Doctrine: make canonical consequence the expansion gate"
-    },
-    {
-      "opened": "2026-08-29",
-      "pr": 64,
-      "title": "Launch: bounded Pulpo Public Proof Lab V0"
-    },
-    {
-      "opened": "2026-08-29",
-      "pr": 68,
-      "title": "Proof: governed evidence retention and deletion manifest V0"
-    },
-    {
-      "opened": "2026-08-29",
-      "pr": 71,
-      "title": "Learning: govern plugin-skill patterns without authority transfer"
     },
     {
       "opened": "2026-08-29",
@@ -554,138 +427,13 @@
     },
     {
       "opened": "2026-08-29",
-      "pr": 73,
-      "title": "Measure Pulpo with Effective Governed Intelligence V0"
-    },
-    {
-      "opened": "2026-08-29",
-      "pr": 74,
-      "title": "Proof: cost-aware intelligence escalation V0"
-    },
-    {
-      "opened": "2026-08-29",
       "pr": 75,
       "title": "Experiment: constructed governed transfer curve G0-G8"
-    },
-    {
-      "opened": "2026-08-29",
-      "pr": 77,
-      "title": "Research: assess agent-governance sector against Pulpo boundary"
-    },
-    {
-      "opened": "2026-08-30",
-      "pr": 106,
-      "title": "Experiment: unauthorized-effect benchmark v0"
-    },
-    {
-      "opened": "2026-09-04",
-      "pr": 165,
-      "title": "Experiment: Supabase consequence-custody Stage C v1"
-    },
-    {
-      "opened": "2026-09-08",
-      "pr": 202,
-      "title": "Proof: govern capability-free plugin proposal admission"
-    },
-    {
-      "opened": "2026-09-15",
-      "pr": 213,
-      "title": "Docs: reconcile current state and add Evidence Expansion Review v0"
-    },
-    {
-      "opened": "2026-09-19",
-      "pr": 246,
-      "title": "perf: add canonical delta logging and audit path optimizations"
-    },
-    {
-      "opened": "2026-09-19",
-      "pr": 247,
-      "title": "Fix Windows MCP snapshot loading"
-    },
-    {
-      "opened": "2026-09-20",
-      "pr": 248,
-      "title": "Perf: eliminate repeated full audit-chain scans"
-    },
-    {
-      "opened": "2026-09-20",
-      "pr": 249,
-      "title": "Governance: enter Phase II operational hardening and external reproduction"
-    },
-    {
-      "opened": "2026-09-21",
-      "pr": 250,
-      "title": "Consolidate recent governance, security, portability, and performance hardening"
-    },
-    {
-      "opened": "2026-09-22",
-      "pr": 251,
-      "title": "Perf: synthesize delta audit and integrity fast path"
-    },
-    {
-      "opened": "2026-09-23",
-      "pr": 253,
-      "title": "Proof: bind registrar auto-renew to exact commerce object v2"
-    },
-    {
-      "opened": "2026-09-23",
-      "pr": 258,
-      "title": "Feature/gpu governance audit"
-    },
-    {
-      "opened": "2026-09-24",
-      "pr": 262,
-      "title": "Proof: deterministic directive supersession v0"
     },
     {
       "opened": "2026-09-24",
       "pr": 267,
       "title": "feat: add portable GPU audit integrity acceleration"
-    },
-    {
-      "opened": "2026-09-25",
-      "pr": 270,
-      "title": "Experiment: Pulpo x Amazon Bedrock AgentCore custody proof v0"
-    },
-    {
-      "opened": "2026-09-29",
-      "pr": 292,
-      "title": "docs: add Pulpo user guide PDF"
-    },
-    {
-      "opened": "2026-10-02",
-      "pr": 294,
-      "title": "docs: state host bound vs Pulpo bound"
-    },
-    {
-      "opened": "2026-10-12",
-      "pr": 305,
-      "title": "docs: record bounded Guardian security evidence and integration checklist"
-    },
-    {
-      "opened": "2026-10-13",
-      "pr": 306,
-      "title": "proof: make bounded Pulpo 3.5 chat evidence reproducible"
-    },
-    {
-      "opened": "2026-10-18",
-      "pr": 314,
-      "title": "fix: close SQLite stores and reproduce bounded Pulpo 3.5 proof"
-    },
-    {
-      "opened": "2026-10-18",
-      "pr": 315,
-      "title": "Require live PostgreSQL authority tests without skips"
-    },
-    {
-      "opened": "2026-10-23",
-      "pr": 330,
-      "title": "proof: add Phase 2 synthetic GPIO adapter contract"
-    },
-    {
-      "opened": "2026-12-14",
-      "pr": 454,
-      "title": "Adopt Class 1+1b sideband and audit acceleration from Preview (11 files)"
     }
   ]
 }
