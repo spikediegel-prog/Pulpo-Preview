@@ -257,17 +257,46 @@ class _ValidityAdapter:
 
 
 class SignerEnrollmentStore:
-    """Append-only hash-chained enrollment ledger in one directory."""
+    """Append-only hash-chained enrollment ledger in one directory.
 
-    def __init__(self, directory, clock=None):
+    Enrollment consults the signer conformance harness by default:
+    a kind whose conformance class reads FAIL or UNKNOWN cannot
+    enroll (narrow-only; the gate can refuse, never widen).
+    Disabling is explicit: conformance_gate=False here, or
+    PULPO_SIGNER_CONFORMANCE_GATE=off in the deployment environment.
+    `conformance_verdict_provider` is injectable for tests and the
+    harness's own gate cases.
+    """
+
+    def __init__(self, directory, clock=None, *,
+                 conformance_gate: bool = True,
+                 conformance_verdict_provider=None):
         self.directory = Path(directory)
         self.ledger_path = self.directory / LEDGER_NAME
         self.pin_path = self.directory / PIN_NAME
         self._clock = clock or time.time_ns
+        self._conformance_gate = conformance_gate
+        self._conformance_verdict_provider = \
+            conformance_verdict_provider
         self._lock = threading.RLock()
         self._entries: list = []
         self._records: dict = {}
         self._loaded = False
+
+    def _check_conformance_gate(self, kind: str) -> None:
+        if not self._conformance_gate:
+            return
+        if os.environ.get("PULPO_SIGNER_CONFORMANCE_GATE") == "off":
+            return
+        # Lazy import: the harness imports this store for its
+        # durable-store battery; the gate must not create a cycle.
+        from .signer_conformance import check_enrollment_gate
+        result = check_enrollment_gate(
+            kind,
+            verdict_provider=self._conformance_verdict_provider)
+        if not result["allowed"]:
+            raise EnrollmentStoreError(
+                result["reason"], verdict=result["verdict"])
 
     # -- time ---------------------------------------------------------
     def _now_ns(self) -> int:
@@ -420,7 +449,8 @@ class SignerEnrollmentStore:
                 raise _unknown(
                     f"rotate of unknown/inactive signer: {old_id}")
             record = self._validate_record(payload.get("record"))
-            self._check_new_record(records, record)
+            self._check_new_record(records, record,
+                                   exempt_signer_id=old_id)
             widening = self._rotation_widening(old, record)
             if widening:
                 raise _unknown(
@@ -447,7 +477,8 @@ class SignerEnrollmentStore:
                     "or tampered ledger")
             record["config"]["sign_count"] = count
 
-    def _check_new_record(self, records: dict, record: dict) -> None:
+    def _check_new_record(self, records: dict, record: dict,
+                          exempt_signer_id=None) -> None:
         if record["signer_id"] in records:
             raise _unknown(
                 f"duplicate signer enrollment refused: "
@@ -465,6 +496,24 @@ class SignerEnrollmentStore:
                     record["config"].get("credential_id"):
                 raise _unknown(
                     "duplicate WebAuthn credential refused")
+            # Ambiguous identity: two active certificates claiming
+            # the same pinned identity would make presenter binding
+            # ambiguous. Refuse; rotation exempts the signer being
+            # rotated away from, revoked records do not block.
+            if record["kind"] == "x509_certificate" \
+                    and existing["kind"] == "x509_certificate" \
+                    and existing.get("status") == "active" \
+                    and existing["signer_id"] != exempt_signer_id:
+                claimed = set(record["config"].get(
+                    "expected_identities") or [])
+                held = set(existing["config"].get(
+                    "expected_identities") or [])
+                overlap = claimed & held
+                if overlap:
+                    raise _unknown(
+                        "ambiguous identity refused: "
+                        f"{sorted(overlap)[0]} already enrolled as "
+                        f"{existing['signer_id']}")
 
     @staticmethod
     def _rotation_widening(old: dict, new: dict) -> Optional[str]:
@@ -698,6 +747,7 @@ class SignerEnrollmentStore:
     # -- public enrollment API ------------------------------------------
     def enroll_config(self, *, signer_id, kind, config, bounds,
                       validity, generation=0, enrolled_by) -> dict:
+        self._check_conformance_gate(kind)
         record = self._new_record(
             signer_id=signer_id, kind=kind, config=config,
             bounds=bounds, validity=validity, generation=generation,
@@ -810,6 +860,7 @@ class SignerEnrollmentStore:
     def rotate(self, old_signer_id: str, *, signer_id, kind, config,
                bounds, validity, generation=0, rotated_by) -> dict:
         rotated_by = _require_text(rotated_by, "rotated_by")
+        self._check_conformance_gate(kind)
         record = self._new_record(
             signer_id=signer_id, kind=kind, config=config,
             bounds=bounds, validity=validity, generation=generation,
