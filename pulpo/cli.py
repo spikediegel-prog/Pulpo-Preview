@@ -797,6 +797,54 @@ def _stepup_command(args) -> int:
     raise ValueError(f"unknown stepup command: {args.stepup_command}")
 
 
+def _deploy_command(args) -> int:
+    """Deployment wiring: check config, show health, print example.
+
+    Read-only: check/status construct stores for health readings and
+    grant nothing. Enabling lanes is the config file's named choice.
+    """
+    from .deployment import (Deployment, DeploymentError, check_config,
+                             default_config_path, example_config,
+                             load_config)
+    if args.deploy_command == "example":
+        print(example_config(), end="")
+        return 0
+    path = args.config or default_config_path()
+    try:
+        config = load_config(path)
+    except DeploymentError as exc:
+        print(f"{exc.verdict}: {exc.reason}")
+        return 1
+    if args.deploy_command == "check":
+        report = check_config(config)
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            print(f"{report['verdict']}: deployment config "
+                  f"({report['source']})")
+            for name, section in report["sections"].items():
+                print(f"- {name}: {section['verdict']} -- "
+                      f"{section['detail']}")
+            print(f"boundary: {report['boundary']}")
+        return 0 if report["verdict"].startswith("PASS") else 1
+    if args.deploy_command == "status":
+        health = Deployment.build(config).health()
+        if args.json:
+            print(json.dumps(health, indent=2))
+        else:
+            print(f"{health['verdict']}: deployment "
+                  f"{health['deployment']} "
+                  f"(generation {health['generation']})")
+            for lane, state in health["lanes"].items():
+                print(f"- lane {lane}: {state['state']} -- "
+                      f"{state['detail']}")
+            for store, state in health["stores"].items():
+                print(f"- store {store}: {state['verdict']}")
+            print(f"boundary: {health['boundary']}")
+        return 0 if health["verdict"].startswith("PASS") else 1
+    raise ValueError(f"unknown deploy command: {args.deploy_command}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pulpo")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -1114,6 +1162,27 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "resolve":
             cmd.add_argument("identity")
         cmd.set_defaults(func=_ad_command)
+
+    deploy = subparsers.add_parser(
+        "deploy",
+        help="deployment wiring: check the one config file, show "
+        "assembled health, print the example config")
+    deploy_sub = deploy.add_subparsers(dest="deploy_command",
+                                       required=True)
+    for name, help_text in (
+            ("check", "validate deployment config, per-section "
+                      "verdicts, read-only"),
+            ("status", "assembled deployment health: lanes, "
+                       "stores, portal, generation"),
+            ("example", "print the example deployment config")):
+        cmd = deploy_sub.add_parser(name, help=help_text)
+        cmd.add_argument("--config",
+                         help="deployment config TOML path "
+                         "(default /etc/pulpo/deployment.toml or "
+                         "$PULPO_DEPLOYMENT_CONFIG)")
+        cmd.add_argument("--json", action="store_true",
+                         help="machine-readable output")
+        cmd.set_defaults(func=_deploy_command)
 
     serve = subparsers.add_parser(
         "serve",

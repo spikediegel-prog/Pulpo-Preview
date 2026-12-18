@@ -1,0 +1,26 @@
+# Pulpo Control Center (deployment wiring, 2026-12-17).
+# Loopback operator surface; token-authenticated. Grants nothing by
+# itself: enrollment/step-up go through the durable stores and the
+# permit gate decides every act.
+[Unit]
+Description=Pulpo Control Center agent (loopback)
+After=network.target pulpo-kernel.service
+Wants=pulpo-kernel.service
+
+[Service]
+Type=simple
+User=pulpo
+Group=pulpo
+UMask=0077
+StateDirectory=pulpo
+Environment=PULPO_DEPLOYMENT_CONFIG=/etc/pulpo/deployment.toml
+ExecStart=/usr/bin/python3 /usr/lib/pulpo-control-center-html/agent.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pulpo
+
+[Install]
+WantedBy=multi-user.target

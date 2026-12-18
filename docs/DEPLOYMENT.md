@@ -1,0 +1,109 @@
+# Pulpo deployment — configure now or later
+
+One config file, read once by the sysadmin who owns the box:
+`/etc/pulpo/deployment.toml` (example:
+`installer/deployment.toml.example`, or `pulpo deploy example`).
+Every lane defaults **off**. Turning a lane on is a deliberate,
+named choice. Unknown keys refuse with the field named — a typo
+must not silently change what the box enforces.
+
+Doctrine in one line: authentication establishes identity; it never
+independently authorizes. Step-up is necessary-not-sufficient. The
+permit remains the authority boundary.
+
+## Check before you start
+
+```
+pulpo deploy check        # per-section PASS / PASS_WITH_BOUNDARIES / FAIL / UNKNOWN
+pulpo deploy status       # assembled health: lanes, stores, portal, generation
+pulpo signers conformance # refusal battery, re-runnable evidence
+```
+
+`UNKNOWN` means the box cannot prove that piece — a missing store,
+an unwired lane component, an unsupported config version. UNKNOWN
+denies. It never silently passes.
+
+## First boot
+
+1. Install units + example config:
+   `installer/systemd/install-deployment.sh` (operator-run on the
+   target; never overwrites an existing config).
+2. Edit `/etc/pulpo/deployment.toml`: name the box, turn on the
+   lanes you mean to run (`revocation`, `signer`, `stepup` are the
+   usual first three), leave `portal` off until the setup network
+   exists.
+3. `pulpo deploy check` until no FAIL/UNKNOWN you don't understand.
+4. Start kernel + Control Center:
+   `systemctl enable --now pulpo-kernel pulpo-control-center`
+5. Enroll the first operator authenticator in Control Center
+   (Signers page). That is first-operator bootstrap: installation
+   token + physical access are the boundary, stated in the result.
+   After that, consequential acts require step-up from an enrolled
+   operator — nobody can name an arbitrary human and skip MFA.
+6. Enroll signers (certificate from your CA, passkey, or service
+   identity) with bounds narrower than or equal to what your
+   template/policy allows. Enrollment grants nothing by itself;
+   the conformance gate blocks enrollment for any class reading
+   FAIL/UNKNOWN.
+7. Captive portal, when the dedicated setup network exists: set
+   `[lanes] portal = true` and `[portal] bind` to the setup
+   interface address (wildcard refuses), write
+   `/etc/pulpo/portal.env` (`PORTAL_BIND=…`, `PORTAL_PORT=8080`),
+   touch `/etc/pulpo/portal-enabled`, enable `pulpo-portal`.
+   Issue a one-time code in Control Center; the person enrolling
+   connects like hotel WiFi, enters the code, finishes on the
+   trusted Control Center origin. Portal turns itself off after
+   handoff or TTL. Never put the portal on a production LAN.
+
+## Configure later
+
+Lanes are independent choices. AD identity, IdP MFA, workspace,
+GROM/bank, and bytecode lanes can stay off until their components
+are supplied; enabling one without its component reads UNKNOWN in
+`pulpo deploy status` and denies at the gate — it does not crash
+the separable lanes and never silently allows. Service accounts
+sign inside human-signed bounds unattended; renewal is rotate
+(same-or-narrower), so automation does not hiccup for routine
+renewal and widening still needs a human.
+
+## Upgrade and rollback
+
+State lives under `state_dir` (enrollment + step-up ledgers,
+revocation counter) outside the config file and survives config
+changes and package upgrades. `config_version` is explicit: an
+unsupported version reads UNKNOWN and refuses, state untouched.
+Rollback is: restore the previous package and the config version
+it understands, keep the state directory. There is no silent
+downgrade of ledger formats; if a future format migration exists
+it will be named in its change record with its own rollback
+boundary.
+
+## Recovery and break-glass pointers
+
+- Lost authenticator: another enrolled operator revokes it with
+  step-up, or use a single-use recovery code (subject-bound,
+  hashed at rest). Revoking every operator to re-bootstrap is
+  refused by design.
+- Signer compromise: revoke in Control Center (step-up bound),
+  bump revocation generation; live portal sessions and old acts
+  die at the bump.
+- Store reads UNKNOWN: do not edit ledgers by hand. Restore state
+  from backup or re-enroll; tamper/truncation is refused, never
+  repaired silently.
+
+## UNKNOWN at 2 a.m.
+
+Read `pulpo deploy status` top to bottom. Each lane names its
+state: `off` (your choice), `wired` (enabled, narrows only), or
+`UNKNOWN` with the reason in plain words — missing component,
+unreadable store, unsupported version. Fix the named thing or
+turn the lane off deliberately in config. Never widen a bound,
+disable the conformance gate, or delete state to make a verdict
+turn green; that trades the evidence for the colour.
+
+## Boundaries
+
+This deployment shape assembles tested library surfaces. It is not
+an ISO rebuild, not live enterprise proof (no live CA/AD/IdP/phone
+ceremony is claimed by config or health), and not canonical
+adoption. Beta evidence is not production evidence.

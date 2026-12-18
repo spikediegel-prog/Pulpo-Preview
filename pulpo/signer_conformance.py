@@ -359,6 +359,11 @@ def class_specs() -> dict:
             "Beta evidence is not production evidence",
             True, _identity_lifecycle_cases),
         ClassSpec(
+            "deployment_config",
+            "config shape only; assembled deployment is not live "
+            "enterprise proof, ISO, or canonical adoption",
+            False, _deployment_cases),
+        ClassSpec(
             "deployment_callback_kms_pkcs11_workload",
             "MOCK-SHAPE ONLY: callback/KMS/PKCS#11/workload "
             "verifiers are deployment-constructed; live provider "
@@ -2211,4 +2216,81 @@ def _ad_cases() -> list:
         case("ad.crl-fetch-failure",
              "CRL fetch failure reads UNKNOWN, never silent pass",
              UNKNOWN, crl_case("fetch")),
+    ]
+
+
+# ------------------------------------------------------- deployment_config
+
+def _deployment_cases() -> list:
+    from . import deployment as dep
+
+    def case(case_id, description, expected, run, control=False):
+        return ConformanceCase(case_id, "deployment_config",
+                               description, expected, run,
+                               control=control)
+
+    def parse(data):
+        return lambda: _from_call(
+            lambda: dep.check_config(dep.parse_config(data)))
+
+    def lane_without_provider():
+        with tempfile.TemporaryDirectory() as tmp:
+            config = dep.parse_config({
+                "deployment": {"state_dir": tmp},
+                "lanes": {"workspace": True}})
+            health = dep.Deployment.build(config).health()
+            state = health["lanes"]["workspace"]["state"]
+            return (UNKNOWN if state == UNKNOWN else FAIL), \
+                health["lanes"]["workspace"]["detail"]
+
+    def defaults_safe():
+        config = dep.parse_config({})
+        on = [lane for lane in dep.LANES if config.lane(lane)]
+        if on:
+            return FAIL, f"empty config enabled lanes {on}"
+        return PASS, "empty config: every lane off, portal off"
+
+    return [
+        case("deployment.positive-control",
+             "valid config checks clean with boundaries stated",
+             PASS, parse({"lanes": {"signer": True,
+                                    "stepup": True}}),
+             control=True),
+        case("deployment.defaults-safe",
+             "empty config enables nothing; widening is never a "
+             "default",
+             PASS, defaults_safe),
+        case("deployment.unknown-key",
+             "unknown config key refuses, field named",
+             REFUSED, parse({"lanes": {"signer": True,
+                                       "signerr": True}})),
+        case("deployment.unknown-section",
+             "unknown config section refuses",
+             REFUSED, parse({"surprise": {"enabled": True}})),
+        case("deployment.wildcard-portal",
+             "portal lane with wildcard bind refuses",
+             REFUSED, parse({"lanes": {"portal": True},
+                             "portal": {"bind": "0.0.0.0"}})),
+        case("deployment.portal-no-bind",
+             "portal lane without a setup bind refuses",
+             REFUSED, parse({"lanes": {"portal": True}})),
+        case("deployment.wildcard-cc",
+             "Control Center wildcard bind refuses",
+             REFUSED, parse({"control_center":
+                             {"bind": "0.0.0.0"}})),
+        case("deployment.version-mismatch",
+             "unsupported config_version reads UNKNOWN, state "
+             "untouched",
+             UNKNOWN, parse({"deployment":
+                             {"config_version": 99}})),
+        case("deployment.malformed-type",
+             "lane flag that is not true/false refuses",
+             REFUSED, parse({"lanes": {"signer": "yes"}})),
+        case("deployment.out-of-range",
+             "out-of-range port refuses with the range named",
+             REFUSED, parse({"portal": {"port": 70000}})),
+        case("deployment.lane-without-provider",
+             "enabled lane without its component reads UNKNOWN "
+             "and denies, never silent allow",
+             UNKNOWN, lane_without_provider),
     ]

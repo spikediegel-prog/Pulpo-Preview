@@ -545,6 +545,13 @@ nav button.active{background:linear-gradient(145deg,#7c3aed,#6d28d9);color:#fff;
       </section>
     </div>
 
+
+    <section class="card wide" style="margin-top:18px">
+      <h2>Deployment <span class="pill bound" id="deployment-pill">checking</span></h2>
+      <p class="note" style="margin-top:0">Assembled from the one deployment config file. Lanes narrow only; a lane that cannot build reads UNKNOWN and denies. Authentication establishes identity — the permit remains the authority boundary.</p>
+      <div id="deployment-status" class="note">Checking deployment…</div>
+    </section>
+
     <section class="card wide" style="margin-top:18px">
       <h2>Authenticator step-up <span class="pill bound">Microsoft / Google Authenticator · step-up only</span></h2>
       <p class="note" style="margin-top:0">A code from your authenticator app confirms it's you before sensitive actions — enrolling or revoking a signer, widening bounds, break-glass. It never signs an act and never grants authority by itself: signature, four checks, and the permit gate still decide. Honest limit: a code proves you held the phone in that 30-second window; it does not bind to one exact action. Enterprise route is your IdP's MFA (Entra push with number matching, Okta, Google) verified at the seam — Pulpo then holds no secret.</p>
@@ -735,7 +742,28 @@ function signerVerdict(el,data,okText){
     el.style.color=data.verdict==="UNKNOWN"?"var(--amber)":"var(--red)";
   }
 }
+
+async function loadDeployment(){
+  try{
+    const {data}=await apiSigner("/api/deployment");
+    const pill=$("deployment-pill");
+    pill.textContent=(data.verdict||"UNKNOWN").toLowerCase().replaceAll("_"," ");
+    pill.className="pill "+(data.verdict==="PASS"?"pass":
+      data.verdict==="PASS_WITH_BOUNDARIES"?"bound":"fail");
+    const lanes=Object.entries(data.lanes||{}).map(([name,lane])=>{
+      const color=lane.state==="wired"?"#39ff14":
+        lane.state==="off"?"var(--muted)":"var(--amber)";
+      return `<div><span style="color:${color}">●</span> ${esc(name)}: ${esc(lane.state)} <span class="hash">${esc(lane.detail||"")}</span></div>`;
+    }).join("");
+    $("deployment-status").innerHTML=
+      `<div>${esc(data.verdict||"UNKNOWN")}${data.deployment?" · "+esc(data.deployment):""}${data.generation!=null?" · generation "+esc(data.generation):""}</div>`+
+      (data.detail?`<div class="hash">${esc(data.detail)}</div>`:"")+lanes+
+      (data.boundary?`<div class="hash">boundary: ${esc(data.boundary)}</div>`:"");
+  }catch(e){ $("deployment-status").textContent="UNKNOWN — deployment status unavailable"; }
+}
+
 async function loadSigners(){
+  loadDeployment();
   const health=$("signer-health"),pill=$("signer-health-pill");
   try{
     const {data}=await apiSigner("/api/signers");
