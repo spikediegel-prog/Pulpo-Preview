@@ -5,8 +5,14 @@ gcc-14-base the frozen base did not carry. Covers the
 satisfiability gate (exact-version unmet, satisfiable passes,
 alternatives/provides) and _fetch_deb cache validation (stale
 cached .deb pruned and re-downloaded, matching cache reused).
+
+Build46 first run: gate then stopped the build on
+control.tar.zst (current Ubuntu compression, unreadable by
+stdlib tarfile). Covers zstd control via unzstd pipe and via
+dpkg-deb -f fallback, and loud failure with neither tool.
 """
 import io
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -19,29 +25,38 @@ sys.path.insert(0, str(ROOT / "installer"))
 import dev_bundle_gate as gate  # noqa: E402
 
 
-def make_deb(path, package, version, depends="", provides=""):
+def make_deb(path, package, version, depends="", provides="",
+             compression="gz"):
     control = f"Package: {package}\nVersion: {version}\nArchitecture: amd64\n"
     if depends:
         control += f"Depends: {depends}\n"
     if provides:
         control += f"Provides: {provides}\n"
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+    mode = "w:" if compression == "zst" else f"w:{compression}"
+    with tarfile.open(fileobj=buf, mode=mode) as tf:
         data = control.encode()
         info = tarfile.TarInfo("./control")
         info.size = len(data)
         tf.addfile(info, io.BytesIO(data))
     body = buf.getvalue()
-    name = b"control.tar.gz/ "
-    header = (name.ljust(16) + b"0".ljust(12) + b"0".ljust(6) + b"0".ljust(6)
-              + b"100644".ljust(8) + str(len(body)).encode().ljust(10) + b"`\n")
-    assert len(header) == 60
+    if compression == "zst":
+        zstd = shutil.which("zstd")
+        if not zstd:
+            raise unittest.SkipTest("zstd binary required for zst fixture")
+        body = subprocess.run([zstd, "-c", "-q"], input=body,
+                              capture_output=True, check=True).stdout
     def member(name, payload):
+        assert len(name) <= 16, name
         h = (name.ljust(16) + b"0".ljust(12) + b"0".ljust(6) + b"0".ljust(6)
              + b"100644".ljust(8) + str(len(payload)).encode().ljust(10) + b"`\n")
+        assert len(h) == 60
         return h + payload + (b"\n" if len(payload) % 2 else b"")
+    # ar member names cap at 16 chars: control.tar.zst is exactly
+    # 15, so the trailing slash real .debs carry still fits.
+    name = f"control.tar.{compression}/".encode()
     Path(path).write_bytes(b"!<arch>\n" + member(b"debian-binary", b"2.0\n")
-                           + header + body + (b"\n" if len(body) % 2 else b""))
+                           + member(name, body))
 
 
 class GateTests(unittest.TestCase):
@@ -78,6 +93,49 @@ class GateTests(unittest.TestCase):
     def test_absent_dependency_fails(self):
         make_deb(self.bundle / "x_1_amd64.deb", "x", "1", depends="nope (>= 1)")
         self.assertEqual(len(gate.check_bundle(self.manifest, self.bundle)), 1)
+
+    def test_zstd_control_bundle_read_and_checked(self):
+        # Build46 shape: cdebconf-style control.tar.zst in bundle.
+        make_deb(self.bundle / "cdebconf_0.271ubuntu3_amd64.deb",
+                 "cdebconf", "0.271ubuntu3",
+                 depends="libc6 (>= 2.34)", compression="zst")
+        make_deb(self.bundle / "libgfortran5_14.3_amd64.deb",
+                 "libgfortran5", "14.3.0-1",
+                 depends="gcc-14-base (= 14.3.0-1)", compression="zst")
+        failures = gate.check_bundle(self.manifest, self.bundle)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("gcc-14-base (= 14.3.0-1)", failures[0])
+
+    def test_zstd_control_dpkg_deb_fallback(self):
+        if not shutil.which("dpkg-deb"):
+            self.skipTest("dpkg-deb required for fallback test")
+        deb = self.bundle / "cdebconf_0.271ubuntu3_amd64.deb"
+        make_deb(deb, "cdebconf", "0.271ubuntu3",
+                 depends="libc6 (>= 2.34)", compression="zst")
+        real_which = gate.shutil.which
+        gate.shutil.which = (
+            lambda name: None if name in ("unzstd", "zstd")
+            else real_which(name))
+        try:
+            fields = gate.read_control(deb)
+        finally:
+            gate.shutil.which = real_which
+        self.assertEqual(fields["Package"], "cdebconf")
+        self.assertEqual(fields["Version"], "0.271ubuntu3")
+        self.assertIn("libc6", fields["Depends"])
+
+    def test_zstd_control_no_tool_fails_loudly(self):
+        deb = self.bundle / "cdebconf_0.271ubuntu3_amd64.deb"
+        make_deb(deb, "cdebconf", "0.271ubuntu3", compression="zst")
+        real_which = gate.shutil.which
+        gate.shutil.which = lambda name: None
+        try:
+            with self.assertRaises(ValueError) as ctx:
+                gate.read_control(deb)
+        finally:
+            gate.shutil.which = real_which
+        self.assertIn("cannot read zstd control", str(ctx.exception))
+        self.assertIn("cdebconf", str(ctx.exception))
 
     def test_version_compare(self):
         self.assertLess(gate.compare_versions("1.0~rc1", "1.0"), 0)

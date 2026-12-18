@@ -8,13 +8,22 @@ assembled from the live archive while the base is frozen, so
 before an ISO ships, every bundled .deb's Depends/Pre-Depends
 must be satisfiable by base-manifest union bundle versions.
 This gate parses the .deb control files directly (stdlib only,
-no dpkg-deb dependency) and fails loudly naming each unmet
-pair. Alternatives (|) pass when any branch is met; Provides
-satisfies unversioned (and versioned, when declared) deps.
+no python-zstandard dependency) and fails loudly naming each
+unmet pair. Alternatives (|) pass when any branch is met;
+Provides satisfies unversioned (and versioned, when declared)
+deps.
+
+Current Ubuntu .debs compress control.tar with zstd, which
+stdlib tarfile cannot read. For control.tar.zst the gate pipes
+the member through unzstd (or zstd -d) when present and falls
+back to `dpkg-deb -f`; with neither tool it fails loudly
+naming the package rather than passing blind.
 """
 import argparse
 import io
 import re
+import shutil
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -93,6 +102,67 @@ def _satisfies(have, relation, want):
             "<": c <= 0, ">": c >= 0}[relation]
 
 
+def _parse_control_text(text):
+    fields, key = {}, None
+    for line in text.splitlines():
+        if line[:1] in (" ", "\t") and key:
+            fields[key] += " " + line.strip()
+        elif ":" in line:
+            key, _, val = line.partition(":")
+            fields[key.strip()] = val.strip()
+    return fields
+
+
+def _control_from_tar(body, mode, deb_path):
+    with tarfile.open(fileobj=io.BytesIO(body), mode=mode) as tf:
+        for member in tf.getmembers():
+            if member.name.lstrip("./") == "control":
+                text = tf.extractfile(member).read().decode("utf-8", "replace")
+                return _parse_control_text(text)
+    raise ValueError(f"no control file in {deb_path}")
+
+
+def _read_control_zstd(body, deb_path):
+    """control.tar.zst: unzstd pipe first, dpkg-deb -f fallback.
+
+    Neither tool (or a tool failure) is a loud ValueError: the
+    gate must never pass a bundle it could not read.
+    """
+    errors = []
+    for argv in (["unzstd", "-c"], ["zstd", "-d", "-c"]):
+        exe = shutil.which(argv[0])
+        if not exe:
+            continue
+        try:
+            proc = subprocess.run([exe] + argv[1:], input=body,
+                                  capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            errors.append(f"{argv[0]}: {exc}")
+            continue
+        if proc.returncode == 0 and proc.stdout:
+            return _control_from_tar(proc.stdout, "r:", deb_path)
+        errors.append(
+            f"{argv[0]} exited {proc.returncode}: "
+            + proc.stderr.decode("utf-8", "replace").strip()[:200])
+    exe = shutil.which("dpkg-deb")
+    if exe:
+        try:
+            proc = subprocess.run([exe, "-f", str(deb_path)],
+                                  capture_output=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            errors.append(f"dpkg-deb: {exc}")
+        else:
+            if proc.returncode == 0 and proc.stdout:
+                return _parse_control_text(
+                    proc.stdout.decode("utf-8", "replace"))
+            errors.append(
+                f"dpkg-deb exited {proc.returncode}: "
+                + proc.stderr.decode("utf-8", "replace").strip()[:200])
+    detail = "; ".join(errors) if errors else "no unzstd/zstd/dpkg-deb on PATH"
+    raise ValueError(
+        f"cannot read zstd control in {deb_path}: {detail}")
+
+
 def read_control(deb_path):
     data = Path(deb_path).read_bytes()
     if not data.startswith(b"!<arch>\n"):
@@ -104,24 +174,15 @@ def read_control(deb_path):
         size = int(header[48:58].decode("ascii", "replace").strip() or 0)
         body = data[off + 60:off + 60 + size]
         if name.startswith("control.tar"):
+            member = name.rstrip("/")
+            if member == "control.tar.zst":
+                return _read_control_zstd(body, deb_path)
             mode = {"control.tar": "r:", "control.tar.gz": "r:gz",
-                    "control.tar.xz": "r:xz", "control.tar.bz2": "r:bz2",
-                    "control.tar.zst": None}.get(name.rstrip("/"))
+                    "control.tar.xz": "r:xz",
+                    "control.tar.bz2": "r:bz2"}.get(member)
             if mode is None:
                 raise ValueError(f"unsupported control compression in {deb_path}: {name}")
-            with tarfile.open(fileobj=io.BytesIO(body), mode=mode) as tf:
-                for member in tf.getmembers():
-                    if member.name.lstrip("./") == "control":
-                        text = tf.extractfile(member).read().decode("utf-8", "replace")
-                        fields, key = {}, None
-                        for line in text.splitlines():
-                            if line[:1] in (" ", "\t") and key:
-                                fields[key] += " " + line.strip()
-                            elif ":" in line:
-                                key, _, val = line.partition(":")
-                                fields[key.strip()] = val.strip()
-                        return fields
-            raise ValueError(f"no control file in {deb_path}")
+            return _control_from_tar(body, mode, deb_path)
         off += 60 + size + (size % 2)
     raise ValueError(f"no control.tar in {deb_path}")
 
