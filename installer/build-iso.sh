@@ -1095,7 +1095,7 @@ grep -q "^Environment=PULPO_SIGNER_STORE=/var/lib/pulpo/signer-enrollment" \
 mkdir -p "$ROOTFS/usr/share/pulpo-installer"
 {
   printf 'main=%s\n' "$(git -C "$REPO_ROOT" rev-parse HEAD)"
-  printf 'conformance=%s\n' "$(cat "$WORK/conformance-receipt.txt")" 
+  printf 'conformance=%s\n' "$(cat "$WORK/conformance-receipt.txt")"
   printf 'cryptography=50.0.2\n'
 } > "$ROOTFS/usr/share/pulpo-installer/BUILD-PROVENANCE"
 echo "  [4i] deployment units + config + provenance in place (portal disabled, no baked secrets)"
