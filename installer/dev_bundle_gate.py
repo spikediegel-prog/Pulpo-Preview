@@ -206,12 +206,33 @@ def parse_depends(value):
     return groups
 
 
-def check_bundle(manifest_path, bundle_dir):
+def _add_provides(available, fields):
+    for prov in parse_depends(fields.get("Provides", "")):
+        for pkg, rel, ver in prov:
+            if rel == "=" and ver:
+                available.setdefault(pkg, ver)
+            else:
+                available.setdefault(pkg, "0")
+
+
+def check_bundle(manifest_path, bundle_dir, dpkg_status_path=None):
     available = {}
     for line in Path(manifest_path).read_text(encoding="utf-8", errors="replace").splitlines():
         parts = line.split("\t")
         if len(parts) >= 2:
             available[parts[0].split(":")[0].strip()] = parts[1].strip()
+    if dpkg_status_path:
+        # The manifest names packages but carries no Provides, so
+        # t64 renames read as absent (base libreadline8t64
+        # Provides libreadline8, which cdebconf Depends on; dpkg
+        # on the target satisfies it, the manifest alone cannot
+        # show that). Rootfs dpkg status is the base's own record.
+        text = Path(dpkg_status_path).read_text(
+            encoding="utf-8", errors="replace")
+        for paragraph in text.split("\n\n"):
+            fields = _parse_control_text(paragraph)
+            if fields.get("Status") == "install ok installed":
+                _add_provides(available, fields)
     debs = sorted(Path(bundle_dir).glob("*.deb"))
     if not debs:
         return [f"dev bundle holds no .debs: {bundle_dir}"]
@@ -221,12 +242,7 @@ def check_bundle(manifest_path, bundle_dir):
         controls.append((deb.name, fields))
         available[fields["Package"]] = fields["Version"]
     for _name, fields in controls:
-        for prov in parse_depends(fields.get("Provides", "")):
-            for pkg, rel, ver in prov:
-                if rel == "=" and ver:
-                    available.setdefault(pkg, ver)
-                else:
-                    available.setdefault(pkg, "0")
+        _add_provides(available, fields)
     failures = []
     for name, fields in controls:
         for field in ("Pre-Depends", "Depends"):
@@ -249,9 +265,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--manifest", required=True)
     ap.add_argument("--bundle-dir", required=True)
+    ap.add_argument("--dpkg-status", default=None,
+                    help="rootfs var/lib/dpkg/status: base Provides "
+                         "(t64 renames) the manifest cannot show")
     args = ap.parse_args(argv)
     try:
-        failures = check_bundle(args.manifest, args.bundle_dir)
+        failures = check_bundle(args.manifest, args.bundle_dir,
+                                dpkg_status_path=args.dpkg_status)
     except (OSError, ValueError, KeyError) as exc:
         print(f"dev-bundle gate: FAIL: {exc}", file=sys.stderr)
         return 1

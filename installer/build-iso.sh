@@ -1215,8 +1215,11 @@ echo "  [4h] dev bundle: $DEV_BUNDLE_COUNT .debs (xrdp + openssh-server + tailsc
 # Satisfiability gate (build45 fresh-install failure): every
 # bundled Depends must be met by base manifest union bundle, or
 # the offline target install cascades at dpkg --configure -a.
+# --dpkg-status supplies base Provides (t64 renames, e.g.
+# libreadline8t64 Provides libreadline8) the manifest cannot show.
 python3 "$REPO_ROOT/installer/dev_bundle_gate.py" \
   --manifest "$DEV_MANIFEST" --bundle-dir "$DEV_BUNDLE" \
+  --dpkg-status "$ROOTFS/var/lib/dpkg/status" \
   || { echo "dev bundle is not satisfiable against the base manifest" >&2; exit 1; }
 # Ollama runtime, stashed not unpacked: fetch the current
 # .tar.zst into the dev bundle, verify it, and record the

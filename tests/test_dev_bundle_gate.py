@@ -137,6 +137,39 @@ class GateTests(unittest.TestCase):
         self.assertIn("cannot read zstd control", str(ctx.exception))
         self.assertIn("cdebconf", str(ctx.exception))
 
+    def test_base_provides_from_dpkg_status(self):
+        # Build46 bundle shape: manifest carries libreadline8t64,
+        # cdebconf Depends libreadline8, satisfied on target via
+        # Provides the manifest cannot show.
+        self.manifest.write_text(
+            "libreadline8t64:amd64\t8.2-4build1\nlibc6\t2.39-0ubuntu8\n",
+            encoding="utf-8")
+        make_deb(self.bundle / "cdebconf_0.271ubuntu3_amd64.deb",
+                 "cdebconf", "0.271ubuntu3",
+                 depends="libreadline8 (>= 6.0)", compression="zst")
+        failures = gate.check_bundle(self.manifest, self.bundle)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("libreadline8=absent", failures[0])
+        status = self.root / "status"
+        status.write_text(
+            "Package: libreadline8t64\n"
+            "Status: install ok installed\n"
+            "Version: 8.2-4build1\n"
+            "Provides: libreadline8 (= 8.2-4build1)\n\n"
+            "Package: removed-pkg\n"
+            "Status: deinstall ok config-files\n"
+            "Provides: libreadline8 (= 1.0)\n",
+            encoding="utf-8")
+        self.assertEqual(
+            gate.check_bundle(self.manifest, self.bundle,
+                              dpkg_status_path=status), [])
+
+    def test_missing_dpkg_status_fails_loudly(self):
+        make_deb(self.bundle / "x_1_amd64.deb", "x", "1")
+        with self.assertRaises(OSError):
+            gate.check_bundle(self.manifest, self.bundle,
+                              dpkg_status_path=self.root / "nope")
+
     def test_version_compare(self):
         self.assertLess(gate.compare_versions("1.0~rc1", "1.0"), 0)
         self.assertGreater(gate.compare_versions("1:1.0", "2.0"), 0)
