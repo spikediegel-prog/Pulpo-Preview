@@ -208,6 +208,47 @@ _dev_bundle_skip() {
 }
 # _dev_bundle_skip END
 
+# _fetch_deb BEGIN (extracted by tests/test_disk_installer.py)
+# Fetch the .deb for $1 into $EXTRA_DEBS and print its path.
+# Cache validation (build45 fresh-install failure, 2026-12-18):
+# a cached .deb is reused ONLY when its version equals apt's
+# current candidate. The old bare `ls ... | head -1` reused any
+# previously cached version, so a stale libgfortran5 demanding an
+# exact gcc-14-base the frozen base image did not carry shipped
+# silently and dpkg --configure -a cascaded in the target.
+# Superseded cached versions are pruned; a fresh download is
+# verified against the candidate before it is trusted. When apt
+# knows no candidate, any single cached .deb is accepted (the
+# archive cannot contradict it) and absence fails loudly.
+# Reads $EXTRA_DEBS, $APT_CACHE, $APT_GET.
+_fetch_deb() {
+  local pkg="$1" candidate deb ver
+  candidate=$($APT_CACHE policy "$pkg" 2>/dev/null | awk '/^[[:space:]]*Candidate:/ {print $2; exit}')
+  for deb in "$EXTRA_DEBS/${pkg}_"*.deb /tmp/apt-cache/archives/${pkg}_*.deb; do
+    [ -e "$deb" ] || continue
+    ver=$(dpkg-deb -f "$deb" Version 2>/dev/null || true)
+    if [ -z "$candidate" ] || [ "$candidate" = "(none)" ] || [ "$ver" = "$candidate" ]; then
+      printf '%s\n' "$deb"
+      return 0
+    fi
+    echo "  [fetch] pruning stale cached $pkg $ver (candidate $candidate): $deb" >&2
+    rm -f "$deb" 2>/dev/null || true
+  done
+  (cd "$EXTRA_DEBS" && $APT_GET download "$pkg" > /dev/null 2>&1) || return 1
+  for deb in "$EXTRA_DEBS/${pkg}_"*.deb; do
+    [ -e "$deb" ] || continue
+    ver=$(dpkg-deb -f "$deb" Version 2>/dev/null || true)
+    if [ -z "$candidate" ] || [ "$candidate" = "(none)" ] || [ "$ver" = "$candidate" ]; then
+      printf '%s\n' "$deb"
+      return 0
+    fi
+    echo "  [fetch] downloaded $pkg $ver != candidate $candidate" >&2
+    return 1
+  done
+  return 1
+}
+# _fetch_deb END
+
 # The 21 casper squashfs layers of the Ubuntu 24.04.5.1 base ISO,
 # in alphabetical order (verified with xorriso -find /casper on
 # the base ISO). This list is ONLY the presence check in step 2:
@@ -790,12 +831,8 @@ if [ -n "$MISSING" ]; then
     if grep -q "^${pkg}:\?\(amd64\)\?$(printf '\t')" "$ISO_ROOT/casper/filesystem.manifest"; then
       continue  # already in the base image
     fi
-    deb=$(ls "$EXTRA_DEBS/${pkg}_"*.deb /tmp/apt-cache/archives/${pkg}_*.deb 2>/dev/null | head -1 || true)
-    if [ -z "$deb" ]; then
-      (cd "$EXTRA_DEBS" && $APT_GET download "$pkg" > /dev/null 2>&1) \
-        || { echo "could not fetch $pkg .deb (needs network + apt lists)" >&2; exit 1; }
-      deb=$(ls "$EXTRA_DEBS/${pkg}_"*.deb 2>/dev/null | head -1 || true)
-    fi
+    deb=$(_fetch_deb "$pkg") \
+      || { echo "could not fetch $pkg .deb (needs network + apt lists)" >&2; exit 1; }
     [ -n "$deb" ] || { echo "missing .deb for $pkg" >&2; exit 1; }
     echo "  [4e] unpacking $pkg"
     dpkg-deb -x "$deb" "$ROOTFS"
@@ -845,12 +882,8 @@ for pkg in $CAL_CLOSURE; do
   if grep -q "^${pkg}:\?\(amd64\)\?$(printf '\t')" "$ISO_ROOT/casper/filesystem.manifest"; then
     continue  # already in the base image
   fi
-  deb=$(ls "$EXTRA_DEBS/${pkg}_"*.deb /tmp/apt-cache/archives/${pkg}_*.deb 2>/dev/null | head -1 || true)
-  if [ -z "$deb" ]; then
-    (cd "$EXTRA_DEBS" && $APT_GET download "$pkg" > /dev/null 2>&1) \
-      || { echo "could not fetch $pkg .deb (needs network + apt lists)" >&2; exit 1; }
-    deb=$(ls "$EXTRA_DEBS/${pkg}_"*.deb 2>/dev/null | head -1 || true)
-  fi
+  deb=$(_fetch_deb "$pkg") \
+    || { echo "could not fetch $pkg .deb (needs network + apt lists)" >&2; exit 1; }
   [ -n "$deb" ] || { echo "missing .deb for $pkg" >&2; exit 1; }
   dpkg-deb -x "$deb" "$ROOTFS"
   CAL_UNPACKED="$CAL_UNPACKED $deb"
@@ -1154,12 +1187,8 @@ for pkg in $DEV_CLOSURE; do
   if _dev_bundle_skip "$pkg"; then
     continue  # base image already carries the version apt would install
   fi
-  deb=$(ls "$EXTRA_DEBS/${pkg}_"*.deb /tmp/apt-cache/archives/${pkg}_*.deb 2>/dev/null | head -1 || true)
-  if [ -z "$deb" ]; then
-    (cd "$EXTRA_DEBS" && $APT_GET download "$pkg" > /dev/null 2>&1) \
-      || { echo "could not fetch $pkg .deb (needs network + apt lists)" >&2; exit 1; }
-    deb=$(ls "$EXTRA_DEBS/${pkg}_"*.deb 2>/dev/null | head -1 || true)
-  fi
+  deb=$(_fetch_deb "$pkg") \
+    || { echo "could not fetch $pkg .deb (needs network + apt lists)" >&2; exit 1; }
   [ -n "$deb" ] || { echo "missing .deb for $pkg" >&2; exit 1; }
   dpkg-deb -f "$deb" Package >/dev/null 2>&1 \
     || { echo "not a valid .deb: $deb" >&2; exit 1; }
@@ -1183,6 +1212,12 @@ DEV_EXPECTED_COUNT=$(echo $DEV_BUNDLE_DEBS | wc -w)
 [ "$DEV_BUNDLE_COUNT" -eq "$DEV_EXPECTED_COUNT" ] \
   || { echo "dev bundle holds $DEV_BUNDLE_COUNT .debs, expected $DEV_EXPECTED_COUNT" >&2; exit 1; }
 echo "  [4h] dev bundle: $DEV_BUNDLE_COUNT .debs (xrdp + openssh-server + tailscale + git + vim + htop + tmux + nmap + net-tools closures)"
+# Satisfiability gate (build45 fresh-install failure): every
+# bundled Depends must be met by base manifest union bundle, or
+# the offline target install cascades at dpkg --configure -a.
+python3 "$REPO_ROOT/installer/dev_bundle_gate.py" \
+  --manifest "$DEV_MANIFEST" --bundle-dir "$DEV_BUNDLE" \
+  || { echo "dev bundle is not satisfiable against the base manifest" >&2; exit 1; }
 # Ollama runtime, stashed not unpacked: fetch the current
 # .tar.zst into the dev bundle, verify it, and record the
 # manifest. The .deb count gate above counts *.deb only, so
@@ -1507,6 +1542,8 @@ if [ "$DEV" -eq 1 ]; then
   "$REPO_ROOT/installer/verify-clean-iso.sh" --dev \
     --squashfs "$NEW_SQUASHFS" \
     --ownership-map "$PLAN/ownership.txt" --rootfs "$ROOTFS" \
+    --manifest "$ISO_ROOT/casper/filesystem.manifest" \
+    --dev-bundle-dir "$ROOTFS/usr/share/pulpo-installer/dev-bundle" \
     --repo "$REPO_ROOT" \
     || { echo "dev ISO verification failed" >&2; exit 1; }
 else
