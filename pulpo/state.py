@@ -953,6 +953,8 @@ class InMemoryKernelState:
         self._leases: dict[str, _LeaseEntry] = {}
         self._audit: list[dict[str, Any]] = []
         self._audit_lock = RLock()
+        self._event_index: dict[str, list[Any]] = {}
+        self._indexed_len = 0
 
     def _require_audit_signing_available(self) -> None:
         # Finding 7 (Codex P1 on PR #420): every mutating transition
@@ -1446,6 +1448,7 @@ class InMemoryKernelState:
             previous = self._audit[-1]["hash"] if self._audit else "0" * 64
             record = _audit_record(previous, event, payload, timestamp_ns, signer=self.audit_signer)
             self._audit.append(record)
+            self._index_record(record)
 
     def append_unique(
         self,
@@ -1483,6 +1486,7 @@ class InMemoryKernelState:
             previous = self._audit[-1]["hash"] if self._audit else "0" * 64
             record = _audit_record(previous, event, payload, timestamp_ns, signer=self.audit_signer)
             self._audit.append(record)
+            self._index_record(record)
             return None
 
     def find_audit_payload(
@@ -1563,20 +1567,20 @@ class InMemoryKernelState:
                 and _payload_matches_filters(record["payload"], filters)
             ]
 
+    def _index_record(self, record: dict[str, Any]) -> None:
+        self._event_index.setdefault(record.get("event"), []).append(
+            record.get("payload"))
+        self._indexed_len = len(self._audit)
+
     def audit_event_payloads(self, event: str) -> list[dict[str, Any]]:
-        """Payloads of every audit record with the given event, in chain order.
-
-        Reads only the matching records' payloads: callers that need one
-        event type (for example the recorded policy head) no longer pay
-        for materializing the whole chain.
-        """
-
         with self._audit_lock:
-            return [
-                record.get("payload")
-                for record in self._audit
-                if record.get("event") == event
-            ]
+            if self._indexed_len != len(self._audit):
+                self._event_index = {}
+                for record in self._audit:
+                    self._event_index.setdefault(
+                        record.get("event"), []).append(record.get("payload"))
+                self._indexed_len = len(self._audit)
+            return list(self._event_index.get(event, []))
 
     def audit_tip(self) -> dict[str, Any] | None:
         """The last audit record, or None on an empty chain.

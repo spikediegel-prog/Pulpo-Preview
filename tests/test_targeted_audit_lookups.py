@@ -379,3 +379,33 @@ class OutcomeMemoryLookupTests(unittest.TestCase):
 
         with self.assertRaisesRegex(CustodyViolation, "outcome_memory_custody_evidence_ambiguous"):
             self.projection._require_canonical_custody_evidence(_Receipt())
+
+
+class EventIndexRegressionTests(unittest.TestCase):
+    """evaluate() was quadratic: audit_event_payloads scanned the whole
+    chain on every transition (2026-12-18 A/B finding). The index must
+    return identical payloads, in order, including after direct
+    mutation of the live audit list (rebuild path)."""
+
+    def test_index_matches_scan_and_rebuilds(self):
+        from pulpo.state import InMemoryKernelState
+        state = InMemoryKernelState()
+        for i in range(50):
+            state.append("decision", {"i": i}, 1000 + i)
+            if i % 10 == 0:
+                state.append("policy_head_accepted",
+                             {"policy_version": i, "policy_hash": "a" * 64},
+                             2000 + i)
+        heads = state.audit_event_payloads("policy_head_accepted")
+        self.assertEqual([h["policy_version"] for h in heads],
+                         [0, 10, 20, 30, 40])
+        self.assertEqual(len(state.audit_event_payloads("decision")), 50)
+        self.assertEqual(state.audit_event_payloads("absent"), [])
+        # Direct mutation of live list: length guard rebuilds.
+        state.audit.append({"event": "policy_head_accepted",
+                            "payload": {"policy_version": 99,
+                                        "policy_hash": "b" * 64},
+                            "hash": "c" * 64, "previous_hash": "d" * 64,
+                            "timestamp_ns": 3000})
+        heads = state.audit_event_payloads("policy_head_accepted")
+        self.assertEqual(heads[-1]["policy_version"], 99)
