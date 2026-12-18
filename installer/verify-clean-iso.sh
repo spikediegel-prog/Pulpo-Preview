@@ -95,6 +95,8 @@ XORRISO="xorriso"
 XORRISO_LD_LIBRARY_PATH=""
 OWNERSHIP_MAP=""
 ROOTFS=""
+MANIFEST=""
+DEV_BUNDLE_DIR=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -106,6 +108,8 @@ while [ $# -gt 0 ]; do
     --xorriso) XORRISO="$2"; shift 2;;
     --ownership-map) OWNERSHIP_MAP="$2"; shift 2;;
     --rootfs) ROOTFS="$2"; shift 2;;
+    --manifest) MANIFEST="$2"; shift 2;;
+    --dev-bundle-dir) DEV_BUNDLE_DIR="$2"; shift 2;;
     --repo) REPO_ROOT="$2"; shift 2;;
     *) echo "unknown option: $1" >&2; exit 2;;
   esac
@@ -359,6 +363,24 @@ else
             fail "cannot extract the DEV-BUILD marker from the squashfs"
         fi
         rm -rf "$MARKER_TMP"
+    fi
+fi
+
+# --- dev-bundle satisfiability gate (build45 failure) ---------------------
+# When manifest + bundle dir are supplied (build step 8b passes
+# both on dev builds), every bundled Depends must be satisfiable
+# by manifest union bundle. Listing-only runs cannot check this
+# and say so rather than passing silently.
+if [ "$MODE" = "dev" ]; then
+    if [ -n "$MANIFEST" ] && [ -n "$DEV_BUNDLE_DIR" ]; then
+        GATE_PY="$REPO_ROOT/installer/dev_bundle_gate.py"
+        if [ ! -f "$GATE_PY" ]; then
+            fail "dev_bundle_gate.py missing: $GATE_PY"
+        elif ! python3 "$GATE_PY" --manifest "$MANIFEST" --bundle-dir "$DEV_BUNDLE_DIR"; then
+            fail "dev bundle is not satisfiable against the base manifest"
+        fi
+    else
+        echo "verify-clean-iso: NOTE dev-bundle satisfiability not checked (no --manifest/--dev-bundle-dir)"
     fi
 fi
 
