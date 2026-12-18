@@ -1,0 +1,35 @@
+# Pulpo first-boot provisioner (build45 installer assembly).
+#
+# Runs once on the installed system, before kernel and Control
+# Center: generates the service/kernel secrets on this box only
+# (0600, distinct, never printed), writes the stated default
+# policy (read/plan, max_cost 1 — no write action until the
+# operator edits policy.json), and prepares state directories.
+# Nothing secret is baked into the image; every install gets its
+# own. Idempotent: a complete set is verified and untouched; a
+# partial set refuses UNKNOWN and writes nothing.
+#
+# The portal is never enabled here. Portal enablement is a
+# deliberate operator act on a dedicated setup network.
+#
+# Inert in the live session (boot=casper): provisioning belongs
+# to the installed system, not the live overlay.
+[Unit]
+Description=Pulpo first-boot provisioning (secrets, default policy)
+After=local-fs.target systemd-sysusers.service systemd-tmpfiles-setup.service
+Before=pulpo-kernel.service pulpo-control-center.service
+ConditionPathExists=!/etc/pulpo/policy.json
+ConditionKernelCommandLine=!boot=casper
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+ExecStart=/usr/local/bin/pulpo deploy firstboot
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/etc/pulpo /var/lib/pulpo
+
+[Install]
+WantedBy=multi-user.target

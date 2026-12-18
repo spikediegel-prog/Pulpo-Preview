@@ -11,8 +11,8 @@ fi
 id pulpo >/dev/null 2>&1 || useradd --system --home /var/lib/pulpo \
   --shell /usr/sbin/nologin pulpo
 install -d -o pulpo -g pulpo -m 0700 /var/lib/pulpo /etc/pulpo
-for unit in pulpo-kernel.service pulpo-control-center.service \
-            pulpo-portal.service; do
+for unit in pulpo-firstboot.service pulpo-kernel.service \
+            pulpo-control-center.service pulpo-portal.service; do
   install -m 0644 "installer/systemd/$unit" "/etc/systemd/system/$unit"
 done
 if [ ! -f /etc/pulpo/deployment.toml ]; then
@@ -23,5 +23,5 @@ else
   echo "existing /etc/pulpo/deployment.toml kept untouched"
 fi
 systemctl daemon-reload
-echo "next: pulpo deploy check && systemctl enable --now pulpo-kernel pulpo-control-center"
+echo "next: pulpo deploy firstboot && pulpo deploy check && systemctl enable --now pulpo-firstboot pulpo-kernel pulpo-control-center"
 echo "portal: set [lanes] portal=true + [portal] bind, touch /etc/pulpo/portal-enabled, enable pulpo-portal"

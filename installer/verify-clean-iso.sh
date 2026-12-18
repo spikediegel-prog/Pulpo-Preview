@@ -55,6 +55,12 @@
 #     static page, launcher, tray, user service, autostart; and
 #     the old Qt Control Center bundle is absent.
 #   - settings.conf exists and runs the pulpo-config step.
+#   - the deployment assembly survived (build45): firstboot/
+#     kernel/system-CC/portal units, /etc/pulpo/deployment.toml,
+#     sysusers/tmpfiles, BUILD-PROVENANCE, and the pinned
+#     cryptography package in dist-packages; and nothing secret
+#     or portal-enabling is baked (no policy/secrets, no portal
+#     marker/env, portal unit not enabled).
 #
 # Clean mode additionally asserts:
 #   - no DEV-BUILD marker, no dev-setup.sh, no dev-bundle/,
@@ -232,6 +238,58 @@ done
 if _has_prefix "usr/share/pulpo-installer/control-center/"; then
     fail "old Qt Control Center bundle present in the image"
 fi
+# Deployment assembly (build45) must have survived into the
+# image, and the image must carry no baked secrets and no
+# enabled portal: firstboot generates secrets on the installed
+# box, portal enablement is an operator act.
+for f in usr/lib/systemd/system/pulpo-firstboot.service \
+         usr/lib/systemd/system/pulpo-kernel.service \
+         usr/lib/systemd/system/pulpo-control-center.service \
+         usr/lib/systemd/system/pulpo-portal.service \
+         etc/systemd/system/multi-user.target.wants/pulpo-firstboot.service \
+         etc/systemd/system/multi-user.target.wants/pulpo-kernel.service \
+         etc/systemd/system/multi-user.target.wants/pulpo-control-center.service \
+         etc/pulpo/deployment.toml \
+         usr/lib/sysusers.d/pulpo.conf \
+         usr/lib/tmpfiles.d/pulpo.conf \
+         usr/share/pulpo-installer/BUILD-PROVENANCE \
+         usr/local/lib/python3.12/dist-packages/pulpo/deployment.py \
+         usr/local/lib/python3.12/dist-packages/pulpo/signed_act_provider.py \
+         usr/local/lib/python3.12/dist-packages/pulpo/firstboot.py; do
+    _has "$f" || fail "deployment assembly file missing from the image: $f"
+done
+_has_prefix "usr/local/lib/python3.12/dist-packages/cryptography/" \
+    || fail "cryptography (authority extra) missing from the image"
+for f in etc/pulpo/policy.json etc/pulpo/service-secret \
+         etc/pulpo/kernel-secret etc/pulpo/portal-enabled \
+         etc/pulpo/portal.env \
+         etc/systemd/system/multi-user.target.wants/pulpo-portal.service; do
+    _has "$f" && fail "baked secret/portal state present in the image: $f"
+done
+if [ -n "$SQUASHFS" ] && [ -f "$SQUASHFS" ]; then
+    DEPLOY_TMP="$(mktemp -d)"
+    if unsquashfs -ignore-errors -d "$DEPLOY_TMP" "$SQUASHFS" \
+            usr/lib/systemd/system/pulpo-kernel.service \
+            usr/share/pulpo-installer/BUILD-PROVENANCE \
+            etc/pulpo/deployment.toml > /dev/null 2>&1; then
+        grep -q "^ExecStart=/usr/local/bin/pulpo serve" \
+            "$DEPLOY_TMP/usr/lib/systemd/system/pulpo-kernel.service" \
+            || fail "kernel unit ExecStart is not /usr/local/bin/pulpo"
+        grep -q "^main=[0-9a-f]\{40\}$" \
+            "$DEPLOY_TMP/usr/share/pulpo-installer/BUILD-PROVENANCE" \
+            || fail "BUILD-PROVENANCE does not stamp a main commit"
+        grep -q "^conformance=" \
+            "$DEPLOY_TMP/usr/share/pulpo-installer/BUILD-PROVENANCE" \
+            || fail "BUILD-PROVENANCE does not stamp a conformance receipt"
+        grep -q "^portal = false" \
+            "$DEPLOY_TMP/etc/pulpo/deployment.toml" \
+            || fail "deployment.toml does not ship with portal lane off"
+    else
+        fail "cannot extract deployment assembly files from the squashfs"
+    fi
+    rm -rf "$DEPLOY_TMP"
+fi
+
 # settings.conf must exist and run the config carry-through.
 if _has "etc/calamares/settings.conf"; then
     if [ -n "$SQUASHFS" ] && [ -f "$SQUASHFS" ]; then

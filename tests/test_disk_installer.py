@@ -2727,6 +2727,21 @@ class VerifyCleanIsoTests(unittest.TestCase):
             "squashfs-root/etc/xdg/autostart/pulpo-control-center-tray.desktop",
             "squashfs-root/etc/calamares/settings.conf",
             "squashfs-root/usr/lib/systemd/system/sshd-keygen@.service.d/disable-sshd-keygen-if-cloud-init-active.conf",
+            "squashfs-root/usr/lib/systemd/system/pulpo-firstboot.service",
+            "squashfs-root/usr/lib/systemd/system/pulpo-kernel.service",
+            "squashfs-root/usr/lib/systemd/system/pulpo-control-center.service",
+            "squashfs-root/usr/lib/systemd/system/pulpo-portal.service",
+            "squashfs-root/etc/systemd/system/multi-user.target.wants/pulpo-firstboot.service",
+            "squashfs-root/etc/systemd/system/multi-user.target.wants/pulpo-kernel.service",
+            "squashfs-root/etc/systemd/system/multi-user.target.wants/pulpo-control-center.service",
+            "squashfs-root/etc/pulpo/deployment.toml",
+            "squashfs-root/usr/lib/sysusers.d/pulpo.conf",
+            "squashfs-root/usr/lib/tmpfiles.d/pulpo.conf",
+            "squashfs-root/usr/share/pulpo-installer/BUILD-PROVENANCE",
+            "squashfs-root/usr/local/lib/python3.12/dist-packages/pulpo/deployment.py",
+            "squashfs-root/usr/local/lib/python3.12/dist-packages/pulpo/signed_act_provider.py",
+            "squashfs-root/usr/local/lib/python3.12/dist-packages/pulpo/firstboot.py",
+            "squashfs-root/usr/local/lib/python3.12/dist-packages/cryptography/__init__.py",
         ]
         if name == "dev":
             lines += [
@@ -2869,12 +2884,7 @@ class VerifyCleanIsoTests(unittest.TestCase):
         if xorriso is None:
             self.skipTest("xorriso not available")
         rootfs = self.root / f"{name}-rootfs"
-        (rootfs / "usr/share/pulpo-installer/control-center").mkdir(parents=True)
         (rootfs / "etc/calamares").mkdir(parents=True)
-        for f in ("release.json", "publisher.gpg", "ubuntu_release.py",
-                  "check_ubuntu_deb.py",
-                  "pulpo-control-center_0.1.0~ubuntu.preview.58+e3.dd7e502_amd64.deb"):
-            (rootfs / "usr/share/pulpo-installer/control-center" / f).write_bytes(b"")
         settings = "shellprocess@pulpo-config\n"
         if dev:
             settings += "shellprocess@dev-setup\n"
@@ -2894,6 +2904,46 @@ class VerifyCleanIsoTests(unittest.TestCase):
                 (bundle / deb).write_bytes(b"")
             (bundle / "ollama-linux-amd64.tar.zst").write_bytes(b"")
             (bundle / "ollama-manifest.txt").write_bytes(b"")
+        for unit in ("pulpo-firstboot", "pulpo-kernel",
+                     "pulpo-control-center", "pulpo-portal"):
+            path = rootfs / f"usr/lib/systemd/system/{unit}.service"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                "ExecStart=/usr/local/bin/pulpo serve\n"
+                if unit == "pulpo-kernel" else "[Unit]\n",
+                encoding="utf-8")
+        wants = rootfs / "etc/systemd/system/multi-user.target.wants"
+        wants.mkdir(parents=True, exist_ok=True)
+        for unit in ("pulpo-firstboot", "pulpo-kernel",
+                     "pulpo-control-center"):
+            (wants / f"{unit}.service").write_bytes(b"")
+        (rootfs / "etc/pulpo").mkdir(parents=True, exist_ok=True)
+        (rootfs / "etc/pulpo/deployment.toml").write_text(
+            "[lanes]\nportal = false\n", encoding="utf-8")
+        for rel in ("usr/lib/sysusers.d/pulpo.conf",
+                    "usr/lib/tmpfiles.d/pulpo.conf",
+                    "usr/local/lib/python3.12/dist-packages/pulpo/deployment.py",
+                    "usr/local/lib/python3.12/dist-packages/pulpo/signed_act_provider.py",
+                    "usr/local/lib/python3.12/dist-packages/pulpo/firstboot.py",
+                    "usr/local/lib/python3.12/dist-packages/cryptography/__init__.py"):
+            path = rootfs / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"")
+        prov = rootfs / "usr/share/pulpo-installer/BUILD-PROVENANCE"
+        prov.parent.mkdir(parents=True, exist_ok=True)
+        prov.write_text("main=" + "a" * 40 + "\nconformance=142/142 abc\n",
+                        encoding="utf-8")
+        # The verify script also requires the HTML CC bundle.
+        for rel in ("usr/lib/pulpo-control-center-html/agent.py",
+                    "usr/lib/pulpo-control-center-html/static/index.html",
+                    "usr/bin/pulpo-control-center",
+                    "usr/bin/pulpo-control-center-tray",
+                    "usr/lib/systemd/user/pulpo-control-center.service",
+                    "usr/share/applications/pulpo-control-center.desktop",
+                    "etc/xdg/autostart/pulpo-control-center-tray.desktop"):
+            path = rootfs / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"")
         (rootfs / "etc/calamares/settings.conf").write_text(settings, encoding="utf-8")
         squashfs = self.root / f"{name}.squashfs"
         result = subprocess.run(

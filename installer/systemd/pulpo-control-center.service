@@ -4,8 +4,12 @@
 # permit gate decides every act.
 [Unit]
 Description=Pulpo Control Center agent (loopback)
-After=network.target pulpo-kernel.service
-Wants=pulpo-kernel.service
+After=network.target pulpo-firstboot.service pulpo-kernel.service
+Wants=pulpo-firstboot.service pulpo-kernel.service
+# System Control Center, installed system only. The live session
+# runs the per-user unit instead; both binding 8765 would fight
+# over the port and split token/store state.
+ConditionKernelCommandLine=!boot=casper
 
 [Service]
 Type=simple
@@ -14,6 +18,10 @@ Group=pulpo
 UMask=0077
 StateDirectory=pulpo
 Environment=PULPO_DEPLOYMENT_CONFIG=/etc/pulpo/deployment.toml
+# One state home with the deployment builder: token, settings and
+# signer/step-up stores live under /var/lib/pulpo, not per-user.
+Environment=PULPO_CC_HOME=/var/lib/pulpo/control-center
+Environment=PULPO_SIGNER_STORE=/var/lib/pulpo/signer-enrollment
 ExecStart=/usr/bin/python3 /usr/lib/pulpo-control-center-html/agent.py
 Restart=on-failure
 RestartSec=3

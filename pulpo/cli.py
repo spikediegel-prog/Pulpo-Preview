@@ -806,6 +806,24 @@ def _deploy_command(args) -> int:
     from .deployment import (Deployment, DeploymentError, check_config,
                              default_config_path, example_config,
                              load_config)
+    if args.deploy_command == "firstboot":
+        from .firstboot import FirstbootError, provision_firstboot
+        try:
+            result = provision_firstboot(
+                etc_dir=args.etc_dir, state_dir=args.state_dir,
+                owner=args.owner)
+        except FirstbootError as exc:
+            print(f"{exc.verdict}: {exc.reason}")
+            return 1
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            print(f"{result['verdict']}: first-boot provisioning "
+                  f"({result['etc_dir']})")
+            for action in result["actions"]:
+                print(f"- {action}")
+            print(f"boundary: {result['boundary']}")
+        return 0
     if args.deploy_command == "example":
         print(example_config(), end="")
         return 0
@@ -1183,6 +1201,23 @@ def build_parser() -> argparse.ArgumentParser:
         cmd.add_argument("--json", action="store_true",
                          help="machine-readable output")
         cmd.set_defaults(func=_deploy_command)
+    firstboot = deploy_sub.add_parser(
+        "firstboot",
+        help="provision first-boot secrets + stated default "
+        "policy on the installed box (idempotent; partial state "
+        "refuses UNKNOWN; portal stays disabled)")
+    firstboot.add_argument("--etc-dir", default="/etc/pulpo",
+                           help="provisioning directory "
+                           "(default /etc/pulpo)")
+    firstboot.add_argument("--state-dir", default="/var/lib/pulpo",
+                           help="deployment state directory "
+                           "(default /var/lib/pulpo)")
+    firstboot.add_argument("--owner", default="pulpo",
+                           help="system user to own provisioned "
+                           "files when run as root (default pulpo)")
+    firstboot.add_argument("--json", action="store_true",
+                           help="machine-readable output")
+    firstboot.set_defaults(func=_deploy_command)
 
     serve = subparsers.add_parser(
         "serve",

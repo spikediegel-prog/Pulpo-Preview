@@ -23,7 +23,25 @@ pulpo signers conformance # refusal battery, re-runnable evidence
 an unwired lane component, an unsupported config version. UNKNOWN
 denies. It never silently passes.
 
-## First boot
+## First boot (ISO install)
+
+The ISO ships the deployment assembled: units, example config at
+`/etc/pulpo/deployment.toml`, state shape under `/var/lib/pulpo`,
+pinned cryptography, and a provenance stamp — and no secrets.
+On the installed system's first boot, `pulpo-firstboot.service`
+runs `pulpo deploy firstboot` before kernel and Control Center:
+it generates the service/kernel secrets on that box only (0600,
+distinct, never printed), writes the stated default policy
+(`allowed_actions = ["read", "plan"]`, `max_cost = 1` — no write
+action until the operator edits `/etc/pulpo/policy.json`, which
+is their authority act), and prepares state directories. It is
+idempotent; a partial provisioned set refuses UNKNOWN and writes
+nothing. The portal is never enabled by firstboot. System units
+are inert in the live session (`!boot=casper`); the installed
+system runs the system Control Center only, state under
+`/var/lib/pulpo`.
+
+## First boot (manual install)
 
 1. Install units + example config:
    `installer/systemd/install-deployment.sh` (operator-run on the
