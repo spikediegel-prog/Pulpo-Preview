@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dev-bundle satisfiability gate (build46 fix, 2026-12-18).
+"""Dev-bundle install-consistency gate (build45/46 fixes, 2026-12-18).
 
 Build45's dev ISO failed fresh install: bundled libgfortran5
 demanded an exact gcc-14-base version the frozen base image did
@@ -13,6 +13,25 @@ unmet pair. Alternatives (|) pass when any branch is met;
 Provides satisfies unversioned (and versioned, when declared)
 deps.
 
+Build46 then failed fresh install a second way: the bundle was
+Depends-satisfiable but not install-consistent. The closure
+excluded Breaks/Conflicts and bundled every package whose apt
+candidate had moved past the frozen base (46 of 78 were base
+upgrades), so bundled vim-runtime broke installed vim-tiny and
+12 installed packages held exact-version Depends on upgraded
+libraries (systemd on libsystemd0, ...). With --dpkg-status
+the gate therefore also checks the FINAL state (base installed
+overridden by bundle): bundled Breaks/Conflicts against it,
+and reverse Depends of installed packages the bundle changes.
+With --dpkg-simulate it additionally runs dpkg --no-act
+--auto-deconfigure against a copy of the base status and
+fails naming dpkg's own error. Auto-deconfigure in the
+simulation only proves no hard conflict beyond ordering:
+dev-setup.sh re-runs dpkg -i + --configure -a until every
+bundle package is installed, which is what lets a Breaks
+resolved by a same-bundle upgrade (vim-tiny) land; the
+final-state checks above prove nothing is left broken.
+
 Current Ubuntu .debs compress control.tar with zstd, which
 stdlib tarfile cannot read. For control.tar.zst the gate pipes
 the member through unzstd (or zstd -d) when present and falls
@@ -23,6 +42,7 @@ import argparse
 import io
 import re
 import shutil
+import tempfile
 import subprocess
 import sys
 import tarfile
@@ -94,6 +114,12 @@ def compare_versions(a, b):
 
 
 def _satisfies(have, relation, want):
+    if have is None:
+        # Unversioned Provides: satisfies an unversioned dep,
+        # never a versioned Depends/Breaks (perl-base Breaks
+        # perl-modules (<< 5.38.2~) vs a virtual perl-modules
+        # provided without a version is not a break).
+        return relation is None
     if relation is None:
         return True
     c = compare_versions(have, want)
@@ -212,27 +238,83 @@ def _add_provides(available, fields):
             if rel == "=" and ver:
                 available.setdefault(pkg, ver)
             else:
-                available.setdefault(pkg, "0")
+                available.setdefault(pkg, None)
 
 
-def check_bundle(manifest_path, bundle_dir, dpkg_status_path=None):
+def _installed_from_status(text):
+    installed = {}
+    for paragraph in text.split("\n\n"):
+        fields = _parse_control_text(paragraph)
+        if fields.get("Status") == "install ok installed" and "Package" in fields:
+            installed[fields["Package"].split(":")[0]] = fields
+    return installed
+
+
+def _own_provides(fields):
+    return {pkg for prov in parse_depends(fields.get("Provides", ""))
+            for pkg, _rel, _ver in prov}
+
+
+def _dpkg_simulate(debs, dpkg_status_path):
+    """dpkg --no-act against a copy of the base status.
+
+    --auto-deconfigure: unpack ordering inside one dpkg -i batch
+    can hit a Breaks that a same-bundle upgrade resolves
+    (vim-runtime unpacks before vim-tiny); dev-setup's retry
+    loop lands that in the target. The simulation proves there
+    is no harder conflict; final-state checks prove the result
+    is consistent. Missing dpkg is a loud failure, never a
+    silent pass.
+    """
+    exe = shutil.which("dpkg")
+    if not exe:
+        return ["dpkg simulation not run: dpkg not on PATH"]
+    with tempfile.TemporaryDirectory() as tmp:
+        admindir = Path(tmp) / "var" / "lib" / "dpkg"
+        (admindir / "info").mkdir(parents=True)
+        shutil.copyfile(dpkg_status_path, admindir / "status")
+        env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+               "DEBIAN_FRONTEND": "noninteractive"}
+        try:
+            proc = subprocess.run(
+                [exe, f"--root={tmp}", f"--admindir={admindir}",
+                 "--no-act", "--auto-deconfigure", "-i"]
+                + [str(d) for d in debs],
+                capture_output=True, timeout=300, env=env)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return [f"dpkg simulation could not run: {exc}"]
+    if proc.returncode == 0:
+        return []
+    lines = [ln.strip() for ln in
+             (proc.stdout + proc.stderr).decode("utf-8", "replace").splitlines()
+             if "files list file" not in ln
+             and ("dpkg: error" in ln or "breaks" in ln
+                  or "depends on" in ln or "conflicts" in ln
+                  or "Errors were encountered" in ln)]
+    detail = "; ".join(lines[:6]) or f"dpkg exited {proc.returncode}"
+    return [f"dpkg --no-act simulation failed: {detail}"]
+
+
+def check_bundle(manifest_path, bundle_dir, dpkg_status_path=None,
+                 simulate=False):
     available = {}
     for line in Path(manifest_path).read_text(encoding="utf-8", errors="replace").splitlines():
         parts = line.split("\t")
         if len(parts) >= 2:
             available[parts[0].split(":")[0].strip()] = parts[1].strip()
+    installed = {}
     if dpkg_status_path:
         # The manifest names packages but carries no Provides, so
         # t64 renames read as absent (base libreadline8t64
         # Provides libreadline8, which cdebconf Depends on; dpkg
         # on the target satisfies it, the manifest alone cannot
-        # show that). Rootfs dpkg status is the base's own record.
+        # show that). Rootfs dpkg status is the base's own record,
+        # and the installed set the final-state checks need.
         text = Path(dpkg_status_path).read_text(
             encoding="utf-8", errors="replace")
-        for paragraph in text.split("\n\n"):
-            fields = _parse_control_text(paragraph)
-            if fields.get("Status") == "install ok installed":
-                _add_provides(available, fields)
+        installed = _installed_from_status(text)
+        for fields in installed.values():
+            _add_provides(available, fields)
     debs = sorted(Path(bundle_dir).glob("*.deb"))
     if not debs:
         return [f"dev bundle holds no .debs: {bundle_dir}"]
@@ -241,12 +323,20 @@ def check_bundle(manifest_path, bundle_dir, dpkg_status_path=None):
         fields = read_control(deb)
         controls.append((deb.name, fields))
         available[fields["Package"]] = fields["Version"]
+    bundle_pkgs = {fields["Package"] for _name, fields in controls}
+    bundle_provides = set()
     for _name, fields in controls:
         _add_provides(available, fields)
+        bundle_provides |= _own_provides(fields)
+    changed = bundle_pkgs | bundle_provides
     failures = []
-    for name, fields in controls:
+
+    def dep_failures(owner, fields, only_changed=False):
+        out = []
         for field in ("Pre-Depends", "Depends"):
             for alts in parse_depends(fields.get(field, "")):
+                if only_changed and not any(p in changed for p, _r, _v in alts):
+                    continue
                 def met(alt):
                     pkg, rel, ver = alt
                     return pkg in available and _satisfies(available[pkg], rel, ver)
@@ -254,10 +344,51 @@ def check_bundle(manifest_path, bundle_dir, dpkg_status_path=None):
                     want = " | ".join(
                         p + (f" ({r} {v})" if r else "") for p, r, v in alts)
                     have = ", ".join(
-                        f"{p}={available.get(p, 'absent')}" for p, _r, _v in alts)
-                    failures.append(
-                        f"{fields['Package']} {fields['Version']} ({name}) "
-                        f"{field}: {want} -- available: {have}")
+                        f"{p}={available.get(p) or 'absent'}"
+                        for p, _r, _v in alts)
+                    out.append(
+                        f"{owner} {field}: {want} -- final state: {have}")
+        return out
+
+    def break_failures(owner, fields, only_changed=False):
+        out = []
+        own = _own_provides(fields)
+        for field in ("Breaks", "Conflicts"):
+            for alts in parse_depends(fields.get(field, "")):
+                for pkg, rel, ver in alts:
+                    if pkg == fields.get("Package") or pkg in own:
+                        continue  # t64 self-Provides shape, not a break
+                    if only_changed and pkg not in changed:
+                        continue
+                    if pkg in available and _satisfies(available[pkg], rel, ver):
+                        want = f"{pkg} ({rel} {ver})" if rel else pkg
+                        out.append(
+                            f"{owner} {field}: {want} -- final state: "
+                            f"{pkg}={available[pkg]}")
+        return out
+
+    for name, fields in controls:
+        owner = f"{fields['Package']} {fields['Version']} ({name})"
+        failures += dep_failures(owner, fields)
+        if installed:
+            failures += break_failures(owner, fields)
+    if installed:
+        # Reverse consistency: installed packages the bundle does
+        # not replace must still configure against the final
+        # state (build46: systemd Depends libsystemd0 (= old)
+        # while the bundle upgraded libsystemd0 alone).
+        for pkg, fields in sorted(installed.items()):
+            if pkg in bundle_pkgs:
+                continue
+            owner = f"installed {pkg} {fields.get('Version', '?')}"
+            failures += dep_failures(owner, fields, only_changed=True)
+            failures += break_failures(owner, fields, only_changed=True)
+    if simulate:
+        if not dpkg_status_path:
+            failures.append(
+                "dpkg simulation requested without --dpkg-status")
+        else:
+            failures += _dpkg_simulate(debs, dpkg_status_path)
     return failures
 
 
@@ -267,11 +398,16 @@ def main(argv=None):
     ap.add_argument("--bundle-dir", required=True)
     ap.add_argument("--dpkg-status", default=None,
                     help="rootfs var/lib/dpkg/status: base Provides "
-                         "(t64 renames) the manifest cannot show")
+                         "(t64 renames) and the installed set for "
+                         "final-state Breaks/reverse-dep checks")
+    ap.add_argument("--dpkg-simulate", action="store_true",
+                    help="also run dpkg --no-act against a copy of "
+                         "the base status (requires --dpkg-status)")
     args = ap.parse_args(argv)
     try:
         failures = check_bundle(args.manifest, args.bundle_dir,
-                                dpkg_status_path=args.dpkg_status)
+                                dpkg_status_path=args.dpkg_status,
+                                simulate=args.dpkg_simulate)
     except (OSError, ValueError, KeyError) as exc:
         print(f"dev-bundle gate: FAIL: {exc}", file=sys.stderr)
         return 1
@@ -280,7 +416,7 @@ def main(argv=None):
             print(f"dev-bundle gate: UNMET: {f}", file=sys.stderr)
         print(f"dev-bundle gate: FAIL ({len(failures)} unmet)", file=sys.stderr)
         return 1
-    print("dev-bundle gate: PASS (all bundled Depends satisfiable by manifest+bundle)")
+    print("dev-bundle gate: PASS (bundle install-consistent against base)")
     return 0
 
 

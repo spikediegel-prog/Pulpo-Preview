@@ -366,11 +366,13 @@ else
     fi
 fi
 
-# --- dev-bundle satisfiability gate (build45 failure) ---------------------
+# --- dev-bundle install-consistency gate (build45+46 failures) ------------
 # When manifest + bundle dir are supplied (build step 8b passes
-# both on dev builds), every bundled Depends must be satisfiable
-# by manifest union bundle. Listing-only runs cannot check this
-# and say so rather than passing silently.
+# both on dev builds), the bundle must be install-consistent
+# against the base: Depends, Breaks/Conflicts and reverse exact
+# deps on the final state, plus a dpkg --no-act simulation when
+# the rootfs status is available. Listing-only runs cannot
+# check this and say so rather than passing silently.
 if [ "$MODE" = "dev" ]; then
     if [ -n "$MANIFEST" ] && [ -n "$DEV_BUNDLE_DIR" ]; then
         GATE_PY="$REPO_ROOT/installer/dev_bundle_gate.py"
@@ -378,15 +380,15 @@ if [ "$MODE" = "dev" ]; then
         # not the manifest; pass it when a rootfs is supplied.
         GATE_STATUS_ARGS=""
         if [ -n "$ROOTFS" ] && [ -f "$ROOTFS/var/lib/dpkg/status" ]; then
-            GATE_STATUS_ARGS="--dpkg-status $ROOTFS/var/lib/dpkg/status"
+            GATE_STATUS_ARGS="--dpkg-status $ROOTFS/var/lib/dpkg/status --dpkg-simulate"
         fi
         if [ ! -f "$GATE_PY" ]; then
             fail "dev_bundle_gate.py missing: $GATE_PY"
         elif ! python3 "$GATE_PY" --manifest "$MANIFEST" --bundle-dir "$DEV_BUNDLE_DIR" $GATE_STATUS_ARGS; then
-            fail "dev bundle is not satisfiable against the base manifest"
+            fail "dev bundle is not install-consistent against the base image"
         fi
     else
-        echo "verify-clean-iso: NOTE dev-bundle satisfiability not checked (no --manifest/--dev-bundle-dir)"
+        echo "verify-clean-iso: NOTE dev-bundle install-consistency not checked (no --manifest/--dev-bundle-dir)"
     fi
 fi
 
