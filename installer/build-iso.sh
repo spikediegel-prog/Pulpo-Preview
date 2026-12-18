@@ -180,36 +180,53 @@ fi
 # xorriso so the system python/pip are unaffected.
 xorriso() { env LD_LIBRARY_PATH="$TOOLS/usr/lib/x86_64-linux-gnu" "$TOOLS/usr/bin/xorriso" "$@"; }
 
-# _dev_bundle_skip BEGIN (extracted by tests/test_disk_installer.py)
-# Decide whether a dev-closure package can be skipped because the
-# base image already carries exactly the version apt would install.
-# Returns 0 (skip) or 1 (bundle it). Reads $DEV_MANIFEST
-# (filesystem.manifest) and $APT_CACHE.
-# Skew rule (run 29-dev, 2026-11-17): a package already in the base
-# image must still be bundled when apt's candidate version differs
-# from the manifest version — freshly fetched openssh-server 13.20
-# demands openssh-client (= 13.20) while the base image carries
-# 13.19, so dpkg --configure -a failed in the target. This is
-# general: it applies to ANY strict-version (=) dependency, not
-# just openssh-client, so whenever the archive moves a strict dep
-# past the base image the version-matched .deb is bundled.
-# A missing candidate (or "(none)") means apt knows no newer
-# version — the base version is the only one, so skip.
-_dev_bundle_skip() {
-  local pkg="$1" manifest_ver candidate_ver
-  manifest_ver=$(grep -m1 "^${pkg}:\?\(amd64\)\?$(printf '\t')" "$DEV_MANIFEST" 2>/dev/null | cut -f2)
-  [ -n "$manifest_ver" ] || return 1
-  # NOTE: `apt-cache policy` indents the Candidate: line two spaces,
-  # so the match must allow leading whitespace (a ^ anchor alone
-  # never matches and candidate_ver comes back empty).
-  candidate_ver=$($APT_CACHE policy "$pkg" 2>/dev/null | awk '/^[[:space:]]*Candidate:/ {print $2; exit}')
-  [ -n "$candidate_ver" ] && [ "$candidate_ver" != "(none)" ] || return 0
-  [ "$manifest_ver" = "$candidate_ver" ]
+# _dev_bundle_resolve BEGIN (extracted by tests/test_disk_installer.py)
+# Resolve the dev bundle with apt's own resolver against the
+# frozen base image's dpkg status, printing "package version"
+# lines for exactly what apt would install/upgrade in the
+# target. Build46 fresh-install failure: the old closure
+# (apt-cache depends --recurse --no-breaks --no-conflicts, plus
+# bundling every package whose candidate had moved past the
+# base) shipped 46 base upgrades out of 78 .debs; bundled
+# vim-runtime broke installed vim-tiny and 12 installed
+# packages held exact-version Depends on upgraded libraries,
+# so dpkg --configure -a cascaded. The resolver only upgrades
+# what the nine dev packages actually need (vim-tiny, xxd and
+# libevent-2.1-7t64 included, because Breaks/reverse deps
+# demand them) and leaves the rest of the base alone.
+# Removals are refused loudly: a bundle of .debs cannot remove
+# a base package in the offline target. Reads $APT_GET.
+_dev_bundle_resolve() {
+  local status="$1"; shift
+  local sim rc
+  sim=$($APT_GET -s --no-install-recommends \
+    -o Dir::State::status="$status" install "$@" 2>&1)
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "apt resolver simulation failed against base status $status:" >&2
+    printf '%s\n' "$sim" >&2
+    return 1
+  fi
+  if printf '%s\n' "$sim" | grep -q '^Remv '; then
+    echo "apt resolver wants removals the offline bundle cannot do:" >&2
+    printf '%s\n' "$sim" | grep '^Remv ' >&2
+    return 1
+  fi
+  printf '%s\n' "$sim" | awk '
+    /^Inst / {
+      ver = ""
+      for (i = 3; i <= NF; i++)
+        if ($i ~ /^\(/) { ver = substr($i, 2); break }
+      print $2, ver
+    }'
 }
-# _dev_bundle_skip END
+# _dev_bundle_resolve END
 
 # _fetch_deb BEGIN (extracted by tests/test_disk_installer.py)
 # Fetch the .deb for $1 into $EXTRA_DEBS and print its path.
+# Optional $2 pins the exact version the resolver chose (which
+# may differ from apt's candidate); cache validation and the
+# download then use that version, not the candidate.
 # Cache validation (build45 fresh-install failure, 2026-12-18):
 # a cached .deb is reused ONLY when its version equals apt's
 # current candidate. The old bare `ls ... | head -1` reused any
@@ -222,8 +239,12 @@ _dev_bundle_skip() {
 # archive cannot contradict it) and absence fails loudly.
 # Reads $EXTRA_DEBS, $APT_CACHE, $APT_GET.
 _fetch_deb() {
-  local pkg="$1" candidate deb ver
-  candidate=$($APT_CACHE policy "$pkg" 2>/dev/null | awk '/^[[:space:]]*Candidate:/ {print $2; exit}')
+  local pkg="$1" want="${2:-}" candidate deb ver
+  if [ -n "$want" ]; then
+    candidate="$want"
+  else
+    candidate=$($APT_CACHE policy "$pkg" 2>/dev/null | awk '/^[[:space:]]*Candidate:/ {print $2; exit}')
+  fi
   for deb in "$EXTRA_DEBS/${pkg}_"*.deb /tmp/apt-cache/archives/${pkg}_*.deb; do
     [ -e "$deb" ] || continue
     ver=$(dpkg-deb -f "$deb" Version 2>/dev/null || true)
@@ -234,7 +255,11 @@ _fetch_deb() {
     echo "  [fetch] pruning stale cached $pkg $ver (candidate $candidate): $deb" >&2
     rm -f "$deb" 2>/dev/null || true
   done
-  (cd "$EXTRA_DEBS" && $APT_GET download "$pkg" > /dev/null 2>&1) || return 1
+  if [ -n "$want" ]; then
+    (cd "$EXTRA_DEBS" && $APT_GET download "$pkg=$want" > /dev/null 2>&1) || return 1
+  else
+    (cd "$EXTRA_DEBS" && $APT_GET download "$pkg" > /dev/null 2>&1) || return 1
+  fi
   for deb in "$EXTRA_DEBS/${pkg}_"*.deb; do
     [ -e "$deb" ] || continue
     ver=$(dpkg-deb -f "$deb" Version 2>/dev/null || true)
@@ -1144,14 +1169,16 @@ echo "  [4i] deployment units + config + provenance in place (portal disabled, n
 #     the live session. Unpacking them here would put remote-access
 #     binaries in the live image; verify-clean-iso.sh step 8b fails
 #     the build if any are found there.
-#     The closure is computed the same way as 4e/4f (apt-cache
-#     depends --recurse, no recommends); a package already in the
-#     base image is skipped only when the base carries exactly the
-#     version apt would install (_dev_bundle_skip) — when the
-#     archive has moved past the base image, the version-matched
-#     .deb is bundled instead, so a strict-version (=) dependency
-#     of a bundled package can never go unmet (run 29-dev:
-#     openssh-server 13.20 vs base openssh-client 13.19). The
+#     The bundle set is resolved by apt itself against the base
+#     image's dpkg status (_dev_bundle_resolve): exactly the
+#     installs/upgrades apt would do in the target, no more.
+#     The old apt-cache-depends closure bundled every package
+#     whose candidate had moved past the frozen base — 46 base
+#     upgrades in build46 — and broke installed packages the
+#     bundle never touched (vim-runtime vs vim-tiny, systemd's
+#     exact libsystemd0). The resolver upgrades only what the
+#     nine dev packages need, Breaks and reverse exact deps
+#     included, and removals fail the build loudly. The
 #     Tailscale repo
 #     is one of the build VM's /etc/apt/sources.list.d entries, so
 #     the same apt-get download pattern fetches it (proven
@@ -1177,24 +1204,25 @@ echo "  [4i] deployment units + config + provenance in place (portal disabled, n
 if [ "$DEV" -eq 1 ]; then
 echo "  [4h] dev variant (--dev): dev bundle + dev Calamares step"
 DEV_PKGS="xrdp openssh-server tailscale git vim htop tmux nmap net-tools"
-DEV_CLOSURE=$($APT_CACHE depends --recurse --no-recommends --no-suggests --no-conflicts --no-breaks --no-replaces --no-enhances $DEV_PKGS 2>/dev/null | grep "^[a-z0-9]" | sort -u || true)
-[ -n "$DEV_CLOSURE" ] || { echo "apt closure for $DEV_PKGS is empty -- package lists missing?" >&2; exit 1; }
+DEV_MANIFEST="$ISO_ROOT/casper/filesystem.manifest"
+DEV_RESOLVED=$(_dev_bundle_resolve "$ROOTFS/var/lib/dpkg/status" $DEV_PKGS) \
+  || { echo "dev bundle resolution failed against base dpkg status" >&2; exit 1; }
+[ -n "$DEV_RESOLVED" ] || { echo "apt resolver returned an empty dev bundle -- package lists missing?" >&2; exit 1; }
 DEV_BUNDLE="$ROOTFS/usr/share/pulpo-installer/dev-bundle"
 mkdir -p "$DEV_BUNDLE"
 DEV_BUNDLE_DEBS=""
-DEV_MANIFEST="$ISO_ROOT/casper/filesystem.manifest"
-for pkg in $DEV_CLOSURE; do
-  if _dev_bundle_skip "$pkg"; then
-    continue  # base image already carries the version apt would install
-  fi
-  deb=$(_fetch_deb "$pkg") \
-    || { echo "could not fetch $pkg .deb (needs network + apt lists)" >&2; exit 1; }
+while read -r pkg ver; do
+  [ -n "$pkg" ] || continue
+  deb=$(_fetch_deb "$pkg" "$ver") \
+    || { echo "could not fetch $pkg $ver .deb (needs network + apt lists)" >&2; exit 1; }
   [ -n "$deb" ] || { echo "missing .deb for $pkg" >&2; exit 1; }
   dpkg-deb -f "$deb" Package >/dev/null 2>&1 \
     || { echo "not a valid .deb: $deb" >&2; exit 1; }
   cp "$deb" "$DEV_BUNDLE/"
   DEV_BUNDLE_DEBS="$DEV_BUNDLE_DEBS $deb"
-done
+done <<EOF
+$DEV_RESOLVED
+EOF
 for deb in "$DEV_BUNDLE"/*.deb; do
   [ -e "$deb" ] && chmod 0644 "$deb"
 done
@@ -1205,22 +1233,25 @@ done
 # build never fetched.
 for pkg in $DEV_PKGS; do
   ls "$DEV_BUNDLE/${pkg}_"*.deb >/dev/null 2>&1 \
-    || { echo "dev bundle is missing the $pkg .deb" >&2; exit 1; }
+    || grep -q "^${pkg}:\?\(amd64\)\?$(printf '\t')" "$DEV_MANIFEST" \
+    || { echo "dev bundle is missing the $pkg .deb and the base does not carry it" >&2; exit 1; }
 done
 DEV_BUNDLE_COUNT=$(ls "$DEV_BUNDLE"/*.deb 2>/dev/null | wc -l)
 DEV_EXPECTED_COUNT=$(echo $DEV_BUNDLE_DEBS | wc -w)
 [ "$DEV_BUNDLE_COUNT" -eq "$DEV_EXPECTED_COUNT" ] \
   || { echo "dev bundle holds $DEV_BUNDLE_COUNT .debs, expected $DEV_EXPECTED_COUNT" >&2; exit 1; }
 echo "  [4h] dev bundle: $DEV_BUNDLE_COUNT .debs (xrdp + openssh-server + tailscale + git + vim + htop + tmux + nmap + net-tools closures)"
-# Satisfiability gate (build45 fresh-install failure): every
-# bundled Depends must be met by base manifest union bundle, or
-# the offline target install cascades at dpkg --configure -a.
-# --dpkg-status supplies base Provides (t64 renames, e.g.
-# libreadline8t64 Provides libreadline8) the manifest cannot show.
+# Install-consistency gate (build45+46 fresh-install failures):
+# bundled Depends met by base union bundle, no bundled
+# Breaks/Conflicts against the final state, no installed
+# package left with an unmet exact dep on a bundle upgrade,
+# and a dpkg --no-act simulation against the base status.
+# --dpkg-status supplies base Provides (t64 renames) and the
+# installed set the manifest cannot show.
 python3 "$REPO_ROOT/installer/dev_bundle_gate.py" \
   --manifest "$DEV_MANIFEST" --bundle-dir "$DEV_BUNDLE" \
-  --dpkg-status "$ROOTFS/var/lib/dpkg/status" \
-  || { echo "dev bundle is not satisfiable against the base manifest" >&2; exit 1; }
+  --dpkg-status "$ROOTFS/var/lib/dpkg/status" --dpkg-simulate \
+  || { echo "dev bundle is not install-consistent against the base image" >&2; exit 1; }
 # Ollama runtime, stashed not unpacked: fetch the current
 # .tar.zst into the dev bundle, verify it, and record the
 # manifest. The .deb count gate above counts *.deb only, so

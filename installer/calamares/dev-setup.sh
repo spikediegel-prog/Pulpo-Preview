@@ -290,21 +290,48 @@ EOF
     _mount_if_missing "$target" /proc proc || { rm -rf "$staging"; return 1; }
     _mount_if_missing "$target" /sys sys || { _unmount_ours "$target"; rm -rf "$staging"; return 1; }
     _mount_if_missing "$target" /dev dev || { _unmount_ours "$target"; rm -rf "$staging"; return 1; }
-    local rc=0
+    local rc=0 pass configure_rc all_installed pkg_check
     log "installing dev bundle .debs into the target"
-    # The glob must expand inside the chroot, not on the host:
-    # the host has no $TARGET_STAGING, so the host shell passes
-    # the literal pattern to dpkg (the install-cc-deb.sh run-15
-    # lesson). The glob stays literal inside double quotes and
-    # the chroot's sh expands it.
-    chroot "$target" sh -c "dpkg -i $TARGET_STAGING/*.deb" 2>&1 | _tee
-    if [ "${PIPESTATUS[0]}" -ne 0 ]; then
-        log "dpkg -i exited non-zero (may be install order; configuring next)"
-        rc=1
-    fi
-    chroot "$target" dpkg --configure -a 2>&1 | _tee
-    if [ "${PIPESTATUS[0]}" -ne 0 ]; then
-        log "ERROR: dpkg --configure -a failed in the target" >&2
+    # DEBIAN_FRONTEND=noninteractive: bundle upgrades can carry
+    # debconf prompts (tzdata shape); the target install must
+    # never block on a question nobody can answer.
+    # Retry loop (build46 fresh-install failure): one dpkg -i
+    # batch unpacks in dpkg's own order, so a bundled package
+    # can hit a Breaks that a same-bundle upgrade resolves only
+    # later in the batch (vim-runtime unpacks before the
+    # vim-tiny upgrade that satisfies it). Re-running dpkg -i +
+    # --configure -a lands the remainder once the upgrade is
+    # in; three passes bound it, and the verify below is the
+    # gate either way.
+    for pass in 1 2 3; do
+        # The glob must expand inside the chroot, not on the host:
+        # the host has no $TARGET_STAGING, so the host shell passes
+        # the literal pattern to dpkg (the install-cc-deb.sh run-15
+        # lesson). The glob stays literal inside double quotes and
+        # the chroot's sh expands it.
+        chroot "$target" env DEBIAN_FRONTEND=noninteractive \
+            sh -c "dpkg -i $TARGET_STAGING/*.deb" 2>&1 | _tee
+        if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+            log "dpkg -i pass $pass exited non-zero (may be install order; configuring next)"
+            rc=1
+        fi
+        chroot "$target" env DEBIAN_FRONTEND=noninteractive \
+            dpkg --configure -a 2>&1 | _tee
+        configure_rc="${PIPESTATUS[0]}"
+        all_installed=1
+        while IFS= read -r pkg_check; do
+            [ -n "$pkg_check" ] || continue
+            _package_installed "$target" "$pkg_check" || all_installed=0
+        done <<EOF
+$(bundle_packages "$bundle")
+EOF
+        if [ "$all_installed" -eq 1 ] && [ "$configure_rc" -eq 0 ]; then
+            break
+        fi
+        log "dev bundle not fully installed after pass $pass (configure rc=$configure_rc)"
+    done
+    if [ "$all_installed" -ne 1 ] || [ "$configure_rc" -ne 0 ]; then
+        log "ERROR: dpkg --configure -a failed in the target after $pass passes" >&2
         _unmount_ours "$target"
         rm -rf "$staging"
         return 1
@@ -324,7 +351,7 @@ EOF
     _unmount_ours "$target"
     rm -rf "$staging"
     if [ "$rc" -ne 0 ]; then
-        log "dpkg -i reported ordering issues but every bundle package is installed after configure"
+        log "dpkg -i reported ordering issues but every bundle package is installed after $pass pass(es)"
     fi
     log "installed dev bundle packages into the target"
     return 0
