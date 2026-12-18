@@ -49,6 +49,14 @@ crl_refresh_seconds = 3600
 # ad_snapshot_path = "/etc/pulpo/ad-snapshot.json"
 ad_base_dn = ""
 
+[signed_act]
+# The provider is verify-only intake: signing happens outside
+# Pulpo, the finished act is presented and consumed once.
+# require_stepup = true also consumes an authenticator token
+# bound to the exact act hash at presentation.
+require_stepup = false
+max_ttl_seconds = 300
+
 [retention]
 evidence_days = 365
 portal_session_minutes = 15

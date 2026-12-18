@@ -364,6 +364,12 @@ def class_specs() -> dict:
             "enterprise proof, ISO, or canonical adoption",
             False, _deployment_cases),
         ClassSpec(
+            "signed_act_provider",
+            "verify-only intake; ephemeral fixture signer presents "
+            "acts signed outside the provider; no live CA/HSM/KMS "
+            "ceremony, provider never signs or holds private keys",
+            True, _signed_act_cases),
+        ClassSpec(
             "deployment_callback_kms_pkcs11_workload",
             "MOCK-SHAPE ONLY: callback/KMS/PKCS#11/workload "
             "verifiers are deployment-constructed; live provider "
@@ -2216,6 +2222,172 @@ def _ad_cases() -> list:
         case("ad.crl-fetch-failure",
              "CRL fetch failure reads UNKNOWN, never silent pass",
              UNKNOWN, crl_case("fetch")),
+    ]
+
+
+# ------------------------------------------------------- signed_act_provider
+
+def _signed_act_cases() -> list:
+    """Deployment intake battery: exact binding, one use, fail closed."""
+    from . import deployment as dep
+    from .signed_act_provider import signed_act_to_wire
+
+    def case(case_id, description, expected, run, control=False):
+        return ConformanceCase(case_id, "signed_act_provider",
+                               description, expected, run,
+                               control=control)
+
+    def fixture(*, require_stepup=False):
+        tmp = tempfile.TemporaryDirectory()
+        seed, public = _ed25519_keypair()
+        config = dep.parse_config({
+            "deployment": {"state_dir": tmp.name},
+            "lanes": {"revocation": True, "signer": True,
+                      "stepup": True},
+            "signed_act": {"require_stepup": require_stepup}})
+        deployment = dep.Deployment.build(config)
+        deployment.enrollment_store.enroll_ed25519(
+            signer_id="svc-1", public_key=public, bounds=BOUNDS,
+            validity={"not_before_ns": NOW_NS - 10 ** 9,
+                      "not_after_ns": NOW_NS + 10 ** 15},
+            generation=deployment.authority.current(),
+            enrolled_by="operator-1", )
+        provider = deployment.signed_act_provider
+        # Fixture clock: deterministic expiry, no wall-clock flake.
+        provider._clock = lambda: NOW_NS
+        return tmp, seed, deployment, provider
+
+    def act(seed, deployment, **over):
+        fields = {
+            "act": {"verb": "append", "target": "audit/chain",
+                    "amount": 5, "subject": "operator-1",
+                    "purpose": "append-audit", "nonce": "n1"},
+            "signer_id": "svc-1", "adapter_kind": "local_ed25519",
+            "key_id": "svc-1", "bounds": BOUNDS,
+            "issued_at_ns": NOW_NS - 10,
+            "expires_at_ns": NOW_NS + 60 * 10 ** 9,
+            "generation": deployment.authority.current(),
+            "signature": "00"}
+        fields.update(over)
+        unsigned = SignedAct(**fields)
+        return dataclasses.replace(
+            unsigned,
+            signature=_ed25519_sign(seed, unsigned.payload()))
+
+    def positive():
+        tmp, seed, deployment, provider = fixture()
+        with tmp:
+            receipt = provider.submit_wire(
+                signed_act_to_wire(act(seed, deployment)),
+                subject="operator-1", purpose="append-audit")
+            health = deployment.health()
+            if health["lanes"]["signer"]["state"] != "wired":
+                return FAIL, "signer lane not wired in health"
+            return PASS, receipt["detail"]
+
+    def wrong_subject():
+        tmp, seed, deployment, provider = fixture()
+        with tmp:
+            return _from_call(lambda: provider.submit(
+                act(seed, deployment), subject="operator-2",
+                purpose="append-audit"))
+
+    def purpose_mismatch():
+        tmp, seed, deployment, provider = fixture()
+        with tmp:
+            return _from_call(lambda: provider.submit(
+                act(seed, deployment), subject="operator-1",
+                purpose="delete-everything"))
+
+    def action_mismatch():
+        tmp, seed, deployment, provider = fixture()
+        with tmp:
+            provider.submit(act(seed, deployment),
+                            subject="operator-1",
+                            purpose="append-audit")
+            from . import Intent
+            return _from_call(lambda: provider(
+                Intent("operator-1", "append", "audit/chain", 6,
+                       "s1")))
+
+    def replay():
+        tmp, seed, deployment, provider = fixture()
+        with tmp:
+            signed = act(seed, deployment)
+            provider.submit(signed, subject="operator-1",
+                            purpose="append-audit")
+            return _from_call(lambda: provider.submit(
+                signed, subject="operator-1",
+                purpose="append-audit"))
+
+    def expired():
+        tmp, seed, deployment, provider = fixture()
+        with tmp:
+            return _from_call(lambda: provider.submit(
+                act(seed, deployment,
+                    issued_at_ns=NOW_NS - 120 * 10 ** 9,
+                    expires_at_ns=NOW_NS - 60 * 10 ** 9),
+                subject="operator-1", purpose="append-audit"))
+
+    def revoked():
+        tmp, seed, deployment, provider = fixture()
+        with tmp:
+            signed = act(seed, deployment)
+            deployment.enrollment_store.revoke(
+                "svc-1", revoked_by="operator-1", reason="battery")
+            return _from_call(lambda: provider.submit(
+                signed, subject="operator-1",
+                purpose="append-audit"))
+
+    def absent():
+        tmp, seed, deployment, provider = fixture()
+        with tmp:
+            from . import Intent
+            return _from_call(lambda: provider(
+                Intent("operator-1", "append", "audit/chain", 5,
+                       "s1")))
+
+    def stepup_missing():
+        tmp, seed, deployment, provider = fixture(
+            require_stepup=True)
+        with tmp:
+            return _from_call(lambda: provider.submit(
+                act(seed, deployment), subject="operator-1",
+                purpose="append-audit"))
+
+    return [
+        case("signed-act.positive-control",
+             "presented act verifies, queues, signer lane reads "
+             "wired in deployment health",
+             PASS, positive, control=True),
+        case("signed-act.wrong-subject",
+             "caller naming a different subject than the signed "
+             "subject refuses",
+             REFUSED, wrong_subject),
+        case("signed-act.purpose-mismatch",
+             "purpose outside the signed purpose refuses",
+             REFUSED, purpose_mismatch),
+        case("signed-act.action-mismatch",
+             "intent amount differing from the signed amount "
+             "finds no act and denies UNKNOWN",
+             UNKNOWN, action_mismatch),
+        case("signed-act.replay",
+             "same signed act presented twice refuses",
+             REFUSED, replay),
+        case("signed-act.expired",
+             "expired signed act refuses",
+             REFUSED, expired),
+        case("signed-act.revoked-signer",
+             "revoked signer presents no acts",
+             REFUSED, revoked),
+        case("signed-act.absent",
+             "no presented act for the intent denies UNKNOWN, "
+             "never silent allow",
+             UNKNOWN, absent),
+        case("signed-act.stepup-missing",
+             "deployment requiring step-up with no enrolled "
+             "operator reads UNKNOWN, never a silent skip",
+             UNKNOWN, stepup_missing),
     ]
 
 
