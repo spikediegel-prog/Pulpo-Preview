@@ -2520,6 +2520,11 @@ class DevIsoTests(unittest.TestCase):
         self.assertIn("[8b/8] verifying clean/dev separation", text)
         self.assertIn('"$REPO_ROOT/installer/verify-clean-iso.sh" --dev', text)
         self.assertIn('--ownership-map "$PLAN/ownership.txt"', text)
+        # Build46 regression: step 8b must read the manifest copy
+        # saved before rm -rf "$ISO_ROOT", not the deleted tree.
+        self.assertIn('--manifest "$WORK/filesystem.manifest.new"', text)
+        self.assertNotIn('--manifest "$ISO_ROOT', text)
+        self.assertIn("casper/filesystem.manifest md5sum.txt", text)
         # The clean defaults are unchanged.
         self.assertIn('VOLID="PULPO-PREVIEW-0.1.0"', text)
         self.assertIn('OUT="$WORK/pulpo-preview-$VERSION-live-amd64.iso"', text)

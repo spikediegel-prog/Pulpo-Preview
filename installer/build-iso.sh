@@ -1475,9 +1475,11 @@ PYEOF
 # md5sum.txt could hash them. Nothing more to do here.
 
 # The patched record files live in the tree; copy them out, then the
-# whole extracted tree can go — the rebuild reads everything else
+# whole extracted tree can go. filesystem.manifest rides along: step
+# 8b dev verification reads it after the tree is gone (build46
+# in-build verify FAIL when it pointed into the deleted tree). — the rebuild reads everything else
 # straight from the base ISO.
-for f in casper/SHA256SUMS casper/filesystem.size md5sum.txt; do
+for f in casper/SHA256SUMS casper/filesystem.size casper/filesystem.manifest md5sum.txt; do
   cp "$ISO_ROOT/$f" "$WORK/$(basename "$f").new"
 done
 rm -rf "$ISO_ROOT"
@@ -1545,7 +1547,7 @@ if [ "$DEV" -eq 1 ]; then
   "$REPO_ROOT/installer/verify-clean-iso.sh" --dev \
     --squashfs "$NEW_SQUASHFS" \
     --ownership-map "$PLAN/ownership.txt" --rootfs "$ROOTFS" \
-    --manifest "$ISO_ROOT/casper/filesystem.manifest" \
+    --manifest "$WORK/filesystem.manifest.new" \
     --dev-bundle-dir "$ROOTFS/usr/share/pulpo-installer/dev-bundle" \
     --repo "$REPO_ROOT" \
     || { echo "dev ISO verification failed" >&2; exit 1; }
