@@ -1255,6 +1255,42 @@ SIGNERS: SignerService
 PORTAL = None
 
 
+
+def deployment_health() -> dict:
+    """Read-only assembled deployment health (deployment wiring).
+
+    Reads the one config file named by $PULPO_DEPLOYMENT_CONFIG
+    (default /etc/pulpo/deployment.toml). No config reads UNKNOWN
+    with the path named -- never invented lanes. Grants nothing.
+    """
+    root = str(APP_DIR.parent.parent)
+    if (Path(root) / "pulpo" / "deployment.py").is_file() \
+            and root not in sys.path:
+        sys.path.insert(0, root)
+    try:
+        from pulpo.deployment import (Deployment, check_config,
+                                      default_config_path, load_config)
+    except Exception as exc:
+        return {"verdict": "UNKNOWN",
+                "detail": f"deployment module unavailable: {exc}",
+                "lanes": {}}
+    path = default_config_path()
+    if not path.exists():
+        return {"verdict": "UNKNOWN",
+                "detail": f"no deployment config at {path}; lanes "
+                          "are not assembled until deployment "
+                          "writes one (pulpo deploy example)",
+                "lanes": {}}
+    try:
+        config = load_config(path)
+        health = Deployment.build(config).health()
+        health["config_check"] = check_config(config)["verdict"]
+        return health
+    except Exception as exc:
+        return {"verdict": getattr(exc, "verdict", "UNKNOWN"),
+                "detail": str(exc), "lanes": {}}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "PulpoControlCenter"
     sys_version = ""
@@ -1394,6 +1430,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/signers": lambda: SIGNERS.reading() if SIGNERS else {"verdict": "UNKNOWN", "detail": "signer service unavailable", "signers": {}},
             "/api/portal/status": lambda: PORTAL.operator_status() if PORTAL else {"enabled": False, "detail": "portal unavailable"},
             "/api/stepup/status": lambda: SIGNERS.stepup_status() if SIGNERS and SIGNERS.available else {"verdict": "UNKNOWN", "credentials": {}},
+            "/api/deployment": deployment_health,
         }
         if parsed.path == "/api/gate":
             q = parse_qs(parsed.query)

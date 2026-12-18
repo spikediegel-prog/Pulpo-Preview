@@ -44,7 +44,7 @@ class TestHarnessIntegrity(unittest.TestCase):
             "local_ed25519", "x509_certificate", "webauthn_passkey",
             "totp_stepup", "idp_mfa_stepup",
             "durable_enrollment_store", "captive_portal_session",
-            "ad_identity", "identity_lifecycle",
+            "ad_identity", "identity_lifecycle", "deployment_config",
             "deployment_callback_kms_pkcs11_workload"})
         for name, spec in specs.items():
             self.assertTrue(spec.boundary, name)

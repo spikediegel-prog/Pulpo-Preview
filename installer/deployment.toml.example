@@ -1,0 +1,54 @@
+# Pulpo deployment config -- pulpo.deployment.v1
+# One file a sysadmin reads once. Every lane defaults OFF; turning
+# a lane on is a deliberate choice. Unknown keys refuse. State
+# (enrollment + step-up ledgers) lives under state_dir and survives
+# config changes. See docs/DEPLOYMENT.md.
+
+[deployment]
+name = "Pulpo"
+config_version = 1
+state_dir = "/var/lib/pulpo"
+
+[lanes]
+revocation = true
+workspace = false
+signer = true
+grom_bank = false
+bytecode = false
+stepup = true
+portal = false
+ad = false
+
+[stores]
+# Defaults under state_dir when omitted:
+# signer_enrollment = "/var/lib/pulpo/signer-enrollment"
+# stepup = "/var/lib/pulpo/authenticator-stepup"
+# revocation_db = "/var/lib/pulpo/revocation.db"
+
+[portal]
+# Dedicated setup network only. bind must name the setup interface
+# address; wildcard refuses. Portal turns itself off after
+# enrollment handoff or TTL.
+# bind = "192.168.50.1"
+port = 8080
+trusted_origin = "http://localhost:8765"
+code_ttl_seconds = 600
+session_ttl_seconds = 900
+
+[control_center]
+enabled = true
+bind = "127.0.0.1"
+port = 8765
+# token_file = "/etc/pulpo/control-center-token"
+
+[identity]
+# idp_issuer = "https://login.microsoftonline.com/<tenant>/v2.0"
+# idp_audience = "api://pulpo"
+# jwks_path = "/etc/pulpo/idp-jwks.json"
+crl_refresh_seconds = 3600
+# ad_snapshot_path = "/etc/pulpo/ad-snapshot.json"
+ad_base_dn = ""
+
+[retention]
+evidence_days = 365
+portal_session_minutes = 15

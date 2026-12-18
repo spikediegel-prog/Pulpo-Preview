@@ -1,0 +1,30 @@
+# Pulpo captive-portal front door (deployment wiring, 2026-12-17).
+# Only runs when the operator has explicitly enabled portal mode:
+# the marker file is created by the deployment when [lanes] portal
+# is true with a named setup-interface bind. The portal is a front
+# door, not the vault: one-time physical-presence code, enroll-only
+# session, automatic shutdown. It never reconfigures host
+# networking and never DNS-hijacks a production LAN.
+[Unit]
+Description=Pulpo captive-portal enrollment front door
+After=network.target pulpo-control-center.service
+ConditionPathExists=/etc/pulpo/portal-enabled
+
+[Service]
+Type=simple
+User=pulpo
+Group=pulpo
+UMask=0077
+StateDirectory=pulpo
+Environment=PULPO_DEPLOYMENT_CONFIG=/etc/pulpo/deployment.toml
+EnvironmentFile=/etc/pulpo/portal.env
+ExecStart=/usr/bin/python3 /usr/lib/pulpo-control-center-html/agent.py --portal-enabled --portal-bind ${PORTAL_BIND} --portal-port ${PORTAL_PORT}
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pulpo
+
+[Install]
+WantedBy=multi-user.target
