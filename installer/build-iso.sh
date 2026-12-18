@@ -118,7 +118,12 @@
 #   - pulpo package: installed from this worktree with
 #     pip install --target=<rootfs>/usr/local/lib/python3.12/dist-packages
 #     --no-deps --no-build-isolation .  plus the entry-point scripts
-#     moved to /usr/local/bin/. No new packaging system.
+#     moved to /usr/local/bin/, and the pinned [authority] extra
+#     (cryptography==50.0.2, step 4b) the signer stack verifies
+#     with. Step 4i assembles the deployment (systemd units,
+#     /etc/pulpo config, state dirs, provenance) so the installed
+#     system runs the governed deployment, not just the package.
+#     No new packaging system.
 #   - installer/ skeleton from this repo (PR #121): GRUB menu (via
 #     make_live_grub_cfg.py), BMP boot splash, manifest,
 #     validate_config.py, example config.
@@ -691,6 +696,39 @@ mkdir -p "$ROOTFS/usr/local/bin"
 mv "$ROOTFS/usr/local/lib/python3.12/dist-packages/bin/"* "$ROOTFS/usr/local/bin/"
 rmdir "$ROOTFS/usr/local/lib/python3.12/dist-packages/bin"
 [ -x "$ROOTFS/usr/local/bin/pulpo" ] || { echo "pulpo entry point missing" >&2; exit 1; }
+# Authority extra: the signer stack (x509/WebAuthn/Ed25519 verify)
+# needs cryptography; without it those paths degrade UNKNOWN in
+# the image. Pinned to the pyproject [authority] version, binary
+# wheels only, into the same dist-packages. The import check
+# proves the rootfs copy loads (path asserted, so a build-host
+# cryptography cannot mask a missing rootfs one).
+echo "  [4b] authority extra: cryptography==50.0.2"
+python3 -m pip install --target="$ROOTFS/usr/local/lib/python3.12/dist-packages" \
+  --only-binary=:all: "cryptography==50.0.2" > "$WORK/pip-cryptography.log" 2>&1 \
+  || { echo "cryptography install failed; see $WORK/pip-cryptography.log" >&2; exit 1; }
+PYTHONPATH="$ROOTFS/usr/local/lib/python3.12/dist-packages" python3 - "$ROOTFS" "$WORK/conformance-receipt.txt" <<'PYEOF' \
+  || { echo "authority stack import failed in rootfs" >&2; exit 1; }
+import pathlib, sys
+rootfs = pathlib.Path(sys.argv[1])
+import cryptography
+assert cryptography.__version__ == "50.0.2", cryptography.__version__
+assert str(rootfs) in cryptography.__file__, cryptography.__file__
+import pulpo.deployment, pulpo.signed_act_provider, pulpo.firstboot
+print(f"  [4b] cryptography {cryptography.__version__} + deployment stack import from rootfs")
+# Measure the conformance receipt from the rootfs itself, so the
+# provenance stamp (4i) states what this image proves, not what
+# a previous main proved.
+from pulpo.signer_conformance import run_all
+report = run_all()
+assert report["verdict"] == "PASS_WITH_BOUNDARIES", report["verdict"]
+passed = sum(c["cases_passed"] for c in report["classes"].values())
+total = sum(c["cases_run"] for c in report["classes"].values())
+assert passed == total, (passed, total)
+pathlib.Path(sys.argv[2]).write_text(
+    f"{passed}/{total} {report['report_hash']}\n")
+print(f"  [4b] rootfs conformance {passed}/{total} "
+      f"{report['verdict']} {report['report_hash'][:8]}")
+PYEOF
 
 # 4c. installer/ skeleton -> /usr/share/pulpo-installer/ (reference +
 #     build docs, so the live image carries how it was made).
@@ -998,6 +1036,69 @@ else
   echo "  [4g] warning: GIS autostart entry absent from the base image (marker alone suppresses GIS)"
 fi
 echo "  [4g] GIS suppressed (skel marker + autostart Hidden=true)"
+
+# 4i. Deployment assembly: the installed system runs the governed
+#     deployment (kernel + system Control Center + first-boot
+#     provisioner), not just the pulpo package. Units, the one
+#     config file, sysusers/tmpfiles state shape, and a provenance
+#     stamp. Portal ships DISABLED: no marker, no portal.env, no
+#     wants symlink — enablement is a deliberate operator act on a
+#     dedicated setup network. No secrets are baked: firstboot
+#     generates them on the installed box. System units carry
+#     ConditionKernelCommandLine=!boot=casper, so they are inert
+#     in the live session (per-user CC there) and live on the
+#     installed system (system CC only; remove-live deletes the
+#     per-user CC wants symlink from the target).
+echo "  [4i] deployment assembly"
+mkdir -p "$ROOTFS/usr/lib/systemd/system" "$ROOTFS/etc/pulpo" \
+         "$ROOTFS/usr/lib/sysusers.d" "$ROOTFS/usr/lib/tmpfiles.d" \
+         "$ROOTFS/etc/systemd/system/multi-user.target.wants" \
+         "$ROOTFS/var/lib/pulpo"
+for u in pulpo-firstboot pulpo-kernel pulpo-control-center pulpo-portal; do
+  cp "$REPO_ROOT/installer/systemd/$u.service" \
+     "$ROOTFS/usr/lib/systemd/system/$u.service"
+done
+# Config ships 0644 root:root: the squashfs ownership gate keeps
+# build-added files root-owned and the pulpo group does not exist
+# at build time. It carries no secrets; firstboot tightens it to
+# 0640 pulpo-owned on the installed box.
+cp "$REPO_ROOT/installer/deployment.toml.example" \
+   "$ROOTFS/etc/pulpo/deployment.toml"
+chmod 0644 "$ROOTFS/etc/pulpo/deployment.toml"
+printf 'u pulpo - "Pulpo governance" /var/lib/pulpo /usr/sbin/nologin\n' \
+  > "$ROOTFS/usr/lib/sysusers.d/pulpo.conf"
+printf 'd /var/lib/pulpo 0700 pulpo pulpo -\nd /etc/pulpo 0750 root pulpo -\n' \
+  > "$ROOTFS/usr/lib/tmpfiles.d/pulpo.conf"
+for u in pulpo-firstboot pulpo-kernel pulpo-control-center; do
+  ln -sf "/usr/lib/systemd/system/$u.service" \
+    "$ROOTFS/etc/systemd/system/multi-user.target.wants/$u.service"
+done
+# Portal deliberately NOT enabled; nothing secret baked.
+[ ! -e "$ROOTFS/etc/pulpo/portal-enabled" ] \
+  || { echo "portal marker baked into image" >&2; exit 1; }
+[ ! -e "$ROOTFS/etc/pulpo/portal.env" ] \
+  || { echo "portal.env baked into image" >&2; exit 1; }
+[ ! -e "$ROOTFS/etc/systemd/system/multi-user.target.wants/pulpo-portal.service" ] \
+  || { echo "portal unit enabled in image" >&2; exit 1; }
+for secret in policy.json service-secret kernel-secret; do
+  [ ! -e "$ROOTFS/etc/pulpo/$secret" ] \
+    || { echo "$secret baked into image; firstboot generates it" >&2; exit 1; }
+done
+grep -q "^ExecStart=/usr/local/bin/pulpo serve" \
+  "$ROOTFS/usr/lib/systemd/system/pulpo-kernel.service" \
+  || { echo "kernel unit ExecStart is not the ISO entry point" >&2; exit 1; }
+grep -q "^Environment=PULPO_SIGNER_STORE=/var/lib/pulpo/signer-enrollment" \
+  "$ROOTFS/usr/lib/systemd/system/pulpo-control-center.service" \
+  || { echo "system CC signer store is not the deployment state home" >&2; exit 1; }
+# Provenance stamp: which main this image was built from and the
+# conformance receipt that main carries. Verify compares it.
+mkdir -p "$ROOTFS/usr/share/pulpo-installer"
+{
+  printf 'main=%s\n' "$(git -C "$REPO_ROOT" rev-parse HEAD)"
+  printf 'conformance=%s\n' "$(cat "$WORK/conformance-receipt.txt")" 
+  printf 'cryptography=50.0.2\n'
+} > "$ROOTFS/usr/share/pulpo-installer/BUILD-PROVENANCE"
+echo "  [4i] deployment units + config + provenance in place (portal disabled, no baked secrets)"
 
 # 4h. Dev/test variant ONLY (--dev): the dev bundle + dev Calamares
 #     step + DEV-BUILD marker. Everything in this block is guarded

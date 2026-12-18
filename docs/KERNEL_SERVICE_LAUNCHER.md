@@ -84,7 +84,7 @@ User=pulpo
 Group=pulpo
 RuntimeDirectory=pulpo
 StateDirectory=pulpo
-ExecStart=/usr/bin/pulpo serve --socket /run/pulpo/kernel.sock \
+ExecStart=/usr/local/bin/pulpo serve --socket /run/pulpo/kernel.sock \
   --state /var/lib/pulpo/kernel-state.db --policy /etc/pulpo/policy.json \
   --service-secret-file /etc/pulpo/service-secret \
   --kernel-secret-file /etc/pulpo/kernel-secret
@@ -96,7 +96,7 @@ ProtectSystem=strict
 
 `RuntimeDirectory` creates `/run/pulpo`; `StateDirectory` creates
 `/var/lib/pulpo`. `UMask=0077` keeps the socket and the state file
-owner-only. `/usr/bin/pulpo` is the installed console script
+owner-only. `/usr/local/bin/pulpo` is the installed console script
 (`pulpo = "pulpo.cli:main"` in `pyproject.toml`); the unit assumes the
 system-wide install location.
 

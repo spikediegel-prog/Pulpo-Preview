@@ -9,6 +9,7 @@
 Description=Pulpo captive-portal enrollment front door
 After=network.target pulpo-control-center.service
 ConditionPathExists=/etc/pulpo/portal-enabled
+ConditionKernelCommandLine=!boot=casper
 
 [Service]
 Type=simple
@@ -17,6 +18,8 @@ Group=pulpo
 UMask=0077
 StateDirectory=pulpo
 Environment=PULPO_DEPLOYMENT_CONFIG=/etc/pulpo/deployment.toml
+Environment=PULPO_CC_HOME=/var/lib/pulpo/control-center
+Environment=PULPO_SIGNER_STORE=/var/lib/pulpo/signer-enrollment
 EnvironmentFile=/etc/pulpo/portal.env
 ExecStart=/usr/bin/python3 /usr/lib/pulpo-control-center-html/agent.py --portal-enabled --portal-bind ${PORTAL_BIND} --portal-port ${PORTAL_PORT}
 Restart=on-failure

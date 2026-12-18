@@ -67,6 +67,15 @@
 # deletes the autostart entry from the target's skel and every
 # existing user's .config/autostart, and the script itself.
 #
+# The same rule covers the per-user Control Center enablement
+# (build45). The live session runs the per-user CC unit; the
+# installed system runs the system CC unit (pulpo user, state
+# under /var/lib/pulpo). Both bind 8765, so the target must not
+# keep the per-user wants symlink — remove-live deletes
+# etc/systemd/user/default.target.wants/pulpo-control-center.service
+# from the target. The user unit file stays (an operator may
+# enable it deliberately); only the default enablement goes.
+#
 # Failure modes (loud where it matters, never silent):
 #   - No casper package, initramfs paths, or conf files in the
 #     target: warn and exit 0. The step is idempotent, and a
@@ -289,6 +298,20 @@ EOF
     return "$rc"
 }
 
+# remove_live_user_cc_wants <root>: delete the per-user Control
+# Center wants symlink from the target so only the system CC
+# binds 8765 on the installed system. Returns non-zero if the
+# deletion fails.
+remove_live_user_cc_wants() {
+    local root="$1"
+    local f="$root/etc/systemd/user/default.target.wants/pulpo-control-center.service"
+    if [ -e "$f" ] || [ -L "$f" ]; then
+        log "removing live per-user Control Center enablement: ${f#$root/}"
+        rm -f "$f" || return 1
+    fi
+    return 0
+}
+
 # _mount_if_missing <target> <what> <where>: bind-mount the live
 # system's <what> onto <target>/<where> if nothing is mounted
 # there yet. Prints "mounted" when it mounted, nothing otherwise.
@@ -348,6 +371,7 @@ main() {
     # target that is genuinely not writable.
     remove_live_desktop_launchers "$target" || log "WARNING: failed to remove a live desktop launcher from the target" >&2
     remove_live_trust_launcher "$target" || log "WARNING: failed to remove a live trust launcher file from the target" >&2
+    remove_live_user_cc_wants "$target" || log "WARNING: failed to remove the per-user Control Center enablement from the target" >&2
     if ! casper_present "$target"; then
         log "casper is not installed in the target; nothing to remove"
         return 0
