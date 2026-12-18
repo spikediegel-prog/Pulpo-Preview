@@ -10,6 +10,12 @@ Build46 first run: gate then stopped the build on
 control.tar.zst (current Ubuntu compression, unreadable by
 stdlib tarfile). Covers zstd control via unzstd pipe and via
 dpkg-deb -f fallback, and loud failure with neither tool.
+
+Build46 fresh install then failed a second way: Depends-
+satisfiable but not install-consistent (vim-runtime breaks
+installed vim-tiny; systemd exact-deps on upgraded
+libsystemd0). Covers final-state Breaks/reverse-dep checks,
+the consistent bundle passing, and dpkg --no-act simulation.
 """
 import io
 import shutil
@@ -26,12 +32,17 @@ import dev_bundle_gate as gate  # noqa: E402
 
 
 def make_deb(path, package, version, depends="", provides="",
-             compression="gz"):
-    control = f"Package: {package}\nVersion: {version}\nArchitecture: amd64\n"
+             compression="gz", breaks="", conflicts="", arch="amd64"):
+    control = f"Package: {package}\nVersion: {version}\nArchitecture: {arch}\n"
+    control += "Maintainer: Test <test@example.invalid>\n"
     if depends:
         control += f"Depends: {depends}\n"
     if provides:
         control += f"Provides: {provides}\n"
+    if breaks:
+        control += f"Breaks: {breaks}\n"
+    if conflicts:
+        control += f"Conflicts: {conflicts}\n"
     buf = io.BytesIO()
     mode = "w:" if compression == "zst" else f"w:{compression}"
     with tarfile.open(fileobj=buf, mode=mode) as tf:
@@ -55,8 +66,12 @@ def make_deb(path, package, version, depends="", provides="",
     # ar member names cap at 16 chars: control.tar.zst is exactly
     # 15, so the trailing slash real .debs carry still fits.
     name = f"control.tar.{compression}/".encode()
+    data_buf = io.BytesIO()
+    with tarfile.open(fileobj=data_buf, mode="w:gz"):
+        pass
     Path(path).write_bytes(b"!<arch>\n" + member(b"debian-binary", b"2.0\n")
-                           + member(name, body))
+                           + member(name, body)
+                           + member(b"data.tar.gz", data_buf.getvalue()))
 
 
 class GateTests(unittest.TestCase):
@@ -176,6 +191,126 @@ class GateTests(unittest.TestCase):
         self.assertEqual(gate.compare_versions("14.2.0-4ubuntu2~24.04.2",
                                                "14.2.0-4ubuntu2~24.04.2"), 0)
 
+    def _status(self, paragraphs):
+        status = self.root / "status"
+        status.write_text("\n\n".join(paragraphs) + "\n", encoding="utf-8")
+        return status
+
+    def test_breaks_against_installed_fails_naming_pair(self):
+        # Build46 shape: bundled vim-runtime .22 breaks installed
+        # vim-tiny .20, which the bundle did not upgrade.
+        self.manifest.write_text(
+            "vim-tiny\t2:9.1.0016-1ubuntu7.20\nlibc6\t2.39-0ubuntu8\n",
+            encoding="utf-8")
+        status = self._status([
+            "Package: vim-tiny\nStatus: install ok installed\n"
+            "Version: 2:9.1.0016-1ubuntu7.20\n"
+            "Depends: vim-common (= 2:9.1.0016-1ubuntu7.20)",
+            "Package: vim-common\nStatus: install ok installed\n"
+            "Version: 2:9.1.0016-1ubuntu7.20",
+            "Package: libc6\nStatus: install ok installed\n"
+            "Version: 2.39-0ubuntu8",
+        ])
+        make_deb(self.bundle / "vim-runtime_22_all.deb", "vim-runtime",
+                 "2:9.1.0016-1ubuntu7.22",
+                 breaks="vim-tiny (<< 2:9.1.0016-1ubuntu7.22)")
+        failures = gate.check_bundle(self.manifest, self.bundle,
+                                     dpkg_status_path=status)
+        self.assertTrue(any("vim-runtime" in f and "Breaks" in f
+                            and "vim-tiny" in f for f in failures),
+                        failures)
+        # Bundling the vim-tiny/vim-common upgrades (what the
+        # resolver does) makes the same bundle consistent.
+        make_deb(self.bundle / "vim-tiny_22_amd64.deb", "vim-tiny",
+                 "2:9.1.0016-1ubuntu7.22",
+                 depends="vim-common (= 2:9.1.0016-1ubuntu7.22)")
+        make_deb(self.bundle / "vim-common_22_all.deb", "vim-common",
+                 "2:9.1.0016-1ubuntu7.22")
+        self.assertEqual(
+            gate.check_bundle(self.manifest, self.bundle,
+                              dpkg_status_path=status), [])
+
+    def test_reverse_exact_dep_on_bundle_upgrade_fails(self):
+        # Build46 shape: bundle upgrades libsystemd0 alone;
+        # installed systemd exact-deps on the old version.
+        self.manifest.write_text(
+            "systemd\t255.4-1ubuntu8\nlibsystemd0\t255.4-1ubuntu8\n",
+            encoding="utf-8")
+        status = self._status([
+            "Package: systemd\nStatus: install ok installed\n"
+            "Version: 255.4-1ubuntu8\n"
+            "Depends: libsystemd0 (= 255.4-1ubuntu8)",
+            "Package: libsystemd0\nStatus: install ok installed\n"
+            "Version: 255.4-1ubuntu8",
+        ])
+        make_deb(self.bundle / "libsystemd0_9_amd64.deb", "libsystemd0",
+                 "255.4-1ubuntu8.9")
+        failures = gate.check_bundle(self.manifest, self.bundle,
+                                     dpkg_status_path=status)
+        self.assertTrue(any("installed systemd" in f
+                            and "libsystemd0 (= 255.4-1ubuntu8)" in f
+                            for f in failures), failures)
+        make_deb(self.bundle / "systemd_9_amd64.deb", "systemd",
+                 "255.4-1ubuntu8.9",
+                 depends="libsystemd0 (= 255.4-1ubuntu8.9)")
+        self.assertEqual(
+            gate.check_bundle(self.manifest, self.bundle,
+                              dpkg_status_path=status), [])
+
+    def test_conflicts_against_final_state_fails(self):
+        self.manifest.write_text("oldpkg\t1.0\n", encoding="utf-8")
+        status = self._status([
+            "Package: oldpkg\nStatus: install ok installed\nVersion: 1.0",
+        ])
+        make_deb(self.bundle / "newpkg_1_amd64.deb", "newpkg", "1.0",
+                 conflicts="oldpkg")
+        failures = gate.check_bundle(self.manifest, self.bundle,
+                                     dpkg_status_path=status)
+        self.assertTrue(any("Conflicts" in f and "oldpkg" in f
+                            for f in failures), failures)
+
+    def test_dpkg_simulation_passes_consistent_bundle(self):
+        if not shutil.which("dpkg"):
+            self.skipTest("dpkg required for simulation test")
+        self.manifest.write_text("libc6\t2.39-0ubuntu8\n", encoding="utf-8")
+        status = self._status([
+            "Package: libc6\nStatus: install ok installed\n"
+            "Version: 2.39-0ubuntu8\nArchitecture: amd64",
+        ])
+        make_deb(self.bundle / "vim_9_amd64.deb", "vim", "9.1",
+                 depends="libc6 (>= 2.34)")
+        self.assertEqual(
+            gate.check_bundle(self.manifest, self.bundle,
+                              dpkg_status_path=status, simulate=True), [])
+
+    def test_dpkg_simulation_fails_naming_dpkg_error(self):
+        if not shutil.which("dpkg"):
+            self.skipTest("dpkg required for simulation test")
+        self.manifest.write_text("libc6\t2.39-0ubuntu8\n", encoding="utf-8")
+        status = self._status([
+            "Package: libc6\nStatus: install ok installed\n"
+            "Version: 2.39-0ubuntu8\nArchitecture: amd64",
+        ])
+        # dpkg --no-act tolerates unmet Depends and ordinary
+        # Breaks/Conflicts (static checks catch those, and
+        # dev-setup's retry loop lands ordering); its hard
+        # catch is a package dpkg itself refuses, e.g. wrong
+        # architecture slipped into the bundle.
+        make_deb(self.bundle / "vim_9_arm64.deb", "vim", "9.1",
+                 arch="arm64")
+        failures = gate.check_bundle(self.manifest, self.bundle,
+                                     dpkg_status_path=status,
+                                     simulate=True)
+        self.assertTrue(any("dpkg --no-act simulation failed" in f
+                            for f in failures), failures)
+
+    def test_simulation_without_status_fails_loudly(self):
+        make_deb(self.bundle / "x_1_amd64.deb", "x", "1")
+        failures = gate.check_bundle(self.manifest, self.bundle,
+                                     simulate=True)
+        self.assertTrue(any("without --dpkg-status" in f
+                            for f in failures), failures)
+
 
 class FetchDebTests(unittest.TestCase):
     def setUp(self):
@@ -202,7 +337,7 @@ class FetchDebTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def _run_fetch(self, get_stub_body):
+    def _run_fetch(self, get_stub_body, fetch_args="libgfortran5"):
         get = self.root / "apt-get-stub"
         get.write_text(get_stub_body, encoding="utf-8")
         get.chmod(0o755)
@@ -211,7 +346,7 @@ class FetchDebTests(unittest.TestCase):
             f'EXTRA_DEBS="{self.extra}"\n'
             f'APT_CACHE="{self.cache_stub}"\n'
             f'APT_GET="{get}"\n'
-            '_fetch_deb libgfortran5\n')
+            f'_fetch_deb {fetch_args}\n')
         return subprocess.run(["bash", "-c", script],
                               capture_output=True, text=True, timeout=60)
 
@@ -226,6 +361,16 @@ class FetchDebTests(unittest.TestCase):
         self.assertFalse(stale.exists(), "stale cached .deb must be pruned")
         self.assertIn("libgfortran5_2.0-1_amd64.deb", result.stdout)
         self.assertIn("pruning stale", result.stderr)
+
+    def test_exact_version_cache_reused_over_candidate(self):
+        # Resolver chose 1.5-1 while apt candidate is 2.0-1:
+        # the pinned version wins, cache and download alike.
+        cached = self.extra / "libgfortran5_1.5-1_amd64.deb"
+        make_deb(cached, "libgfortran5", "1.5-1")
+        result = self._run_fetch("#!/bin/bash\nexit 99\n",
+                                 fetch_args="libgfortran5 1.5-1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("libgfortran5_1.5-1_amd64.deb", result.stdout)
 
     def test_matching_cache_reused_without_download(self):
         cached = self.extra / "libgfortran5_2.0-1_amd64.deb"

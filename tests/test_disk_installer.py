@@ -2542,67 +2542,72 @@ class DevIsoTests(unittest.TestCase):
         self.assertTrue(block.rstrip().endswith("fi"))
         self.assertIn("DEV-BUILD", block)
 
-    def _dev_bundle_skip_fn(self):
+    def _dev_bundle_resolve_fn(self):
         text = _read(INSTALLER / "build-iso.sh")
-        start = text.index("# _dev_bundle_skip BEGIN")
-        end = text.index("# _dev_bundle_skip END") + len("# _dev_bundle_skip END")
+        start = text.index("# _dev_bundle_resolve BEGIN")
+        end = text.index("# _dev_bundle_resolve END") + len("# _dev_bundle_resolve END")
         return text[start:end]
 
-    def test_dev_bundle_skip_bundles_version_skewed_manifest_packages(self):
-        # Run 29-dev regression: openssh-client is in the base
-        # manifest at 13.19 while apt's candidate is 13.20, so the
-        # version-matched .deb must be bundled even though the
-        # package is in the manifest — otherwise the freshly
-        # fetched openssh-server 13.20 cannot configure in the
-        # target (strict (=) dependency). The step-4h loop must
-        # call this function, not a bare manifest grep.
+    def test_dev_bundle_resolved_by_apt_against_base_status(self):
+        # Build46 fresh-install regression: the old apt-cache
+        # depends closure (--no-breaks/--no-conflicts) plus
+        # bundle-every-moved-candidate shipped 46 base upgrades;
+        # vim-runtime broke installed vim-tiny and systemd held
+        # an exact dep on upgraded libsystemd0. Step 4h must
+        # resolve with apt against the base dpkg status, fetch
+        # exact resolver versions, and gate with simulation.
         text = _read(INSTALLER / "build-iso.sh")
-        self.assertIn('_dev_bundle_skip "$pkg"', text)
-        fn_file = self.root / "dev_bundle_skip.sh"
-        fn_file.write_text(self._dev_bundle_skip_fn() + "\n", encoding="utf-8")
-        manifest = self.root / "filesystem.manifest"
-        manifest.write_text(
-            "openssh-client\t1:9.6p1-3ubuntu13.19\n"
-            "xrdp\t0.9.24-4ubuntu0.1\n"
-            "nocandidate\t1.0-1\n",
-            encoding="utf-8",
-        )
-        stub = self.root / "apt-cache-stub"
-        stub.write_text(
-            "#!/bin/bash\n"
-            "# Stub for `apt-cache policy <pkg>`: prints a canned Candidate line,\n# indented two spaces exactly like the real output (the old stub\n# omitted the indent, which hid the /^Candidate:/ anchor bug).\n"
-            "pkg=\"${@: -1}\"\n"
-            "case \"$pkg\" in\n"
-            "  openssh-client) printf '%s\\n' '  Candidate: 1:9.6p1-3ubuntu13.20' ;;\n"
-            "  xrdp) printf '%s\\n' '  Candidate: 0.9.24-4ubuntu0.1' ;;\n"
-            "  nocandidate) printf '%s\\n' '  Candidate: (none)' ;;\n"
-            "  *) printf '%s\\n' 'Candidate: 1.0' ;;\n"
-            "esac\n",
-            encoding="utf-8",
-        )
-        stub.chmod(0o755)
+        self.assertIn("_dev_bundle_resolve \"$ROOTFS/var/lib/dpkg/status\"", text)
+        self.assertIn('_fetch_deb "$pkg" "$ver"', text)
+        self.assertIn("--dpkg-simulate", text)
+        block = text[text.index('echo "  [4h] dev variant'):]
+        block = block[:block.index("# Ollama runtime")]
+        self.assertNotIn("--no-breaks", block)
+        fn_file = self.root / "dev_bundle_resolve.sh"
+        fn_file.write_text(self._dev_bundle_resolve_fn() + "\n", encoding="utf-8")
 
-        def skip(pkg):
-            result = subprocess.run(
+        def resolve(sim_body):
+            stub = self.root / "apt-get-stub"
+            stub.write_text("#!/bin/bash\n" + sim_body, encoding="utf-8")
+            stub.chmod(0o755)
+            return subprocess.run(
                 ["bash", "-c",
-                 f"source \"{fn_file}\"\n"
-                 f"DEV_MANIFEST=\"{manifest}\"\n"
-                 f"APT_CACHE=\"{stub}\"\n"
-                 f"_dev_bundle_skip \"{pkg}\"; echo \"rc=$?\""],
-                capture_output=True, text=True, timeout=60,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            return result.stdout.strip().endswith("rc=0")
+                 f'source "{fn_file}"\n'
+                 f'APT_GET="{stub}"\n'
+                 '_dev_bundle_resolve /base/status vim git\n'],
+                capture_output=True, text=True, timeout=60)
 
-        # Manifest 13.19 vs candidate 13.20: must bundle (rc 1).
-        self.assertFalse(skip("openssh-client"))
-        # Manifest == candidate: skip.
-        self.assertTrue(skip("xrdp"))
-        # Not in the manifest at all: bundle.
-        self.assertFalse(skip("tailscale"))
-        # In the manifest, apt knows no candidate: skip (base is the only version).
-        self.assertTrue(skip("nocandidate"))
+        ok = resolve(
+            "cat <<'SIM'\n"
+            "Inst vim-tiny [2:9.1-20] (2:9.1-22 Ubuntu:24.04/noble-updates [amd64]) []\n"
+            "Inst vim-runtime (2:9.1-22 Ubuntu:24.04/noble-updates [all])\n"
+            "Inst git (1:2.43.0-1ubuntu7.5 Ubuntu:24.04/noble-updates [amd64])\n"
+            "Conf vim (2:9.1-22 Ubuntu:24.04/noble-updates [amd64])\n"
+            "SIM\n")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(ok.stdout.strip().splitlines(), [
+            "vim-tiny 2:9.1-22",
+            "vim-runtime 2:9.1-22",
+            "git 1:2.43.0-1ubuntu7.5",
+        ])
+        remv = resolve(
+            "echo 'Inst vim (2:9.1-22 Ubuntu:24.04/noble-updates [amd64])'\n"
+            "echo 'Remv vim-tiny [2:9.1-20]'\n")
+        self.assertNotEqual(remv.returncode, 0)
+        self.assertIn("removals", remv.stderr)
+        fail = resolve("echo 'E: Unable to correct problems' >&2\nexit 100\n")
+        self.assertNotEqual(fail.returncode, 0)
+        self.assertIn("resolver simulation failed", fail.stderr)
 
+    def test_dev_setup_noninteractive_retry_loop(self):
+        # Build46: one dpkg -i batch unpacks vim-runtime before
+        # the vim-tiny upgrade that resolves its Breaks, and
+        # bundle upgrades can carry debconf prompts. dev-setup
+        # must install noninteractively and retry the batch
+        # until every bundle package is installed.
+        text = _read(CALAMARES / "dev-setup.sh")
+        self.assertIn("DEBIAN_FRONTEND=noninteractive", text)
+        self.assertIn("for pass in 1 2 3; do", text)
 
     def _ollama_tarball(self, digest=None):
         # A minimal Ollama runtime tarball: bin/ollama (a stub),
