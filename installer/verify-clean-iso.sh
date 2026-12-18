@@ -374,9 +374,15 @@ fi
 if [ "$MODE" = "dev" ]; then
     if [ -n "$MANIFEST" ] && [ -n "$DEV_BUNDLE_DIR" ]; then
         GATE_PY="$REPO_ROOT/installer/dev_bundle_gate.py"
+        # Base Provides (t64 renames) live in rootfs dpkg status,
+        # not the manifest; pass it when a rootfs is supplied.
+        GATE_STATUS_ARGS=""
+        if [ -n "$ROOTFS" ] && [ -f "$ROOTFS/var/lib/dpkg/status" ]; then
+            GATE_STATUS_ARGS="--dpkg-status $ROOTFS/var/lib/dpkg/status"
+        fi
         if [ ! -f "$GATE_PY" ]; then
             fail "dev_bundle_gate.py missing: $GATE_PY"
-        elif ! python3 "$GATE_PY" --manifest "$MANIFEST" --bundle-dir "$DEV_BUNDLE_DIR"; then
+        elif ! python3 "$GATE_PY" --manifest "$MANIFEST" --bundle-dir "$DEV_BUNDLE_DIR" $GATE_STATUS_ARGS; then
             fail "dev bundle is not satisfiable against the base manifest"
         fi
     else
