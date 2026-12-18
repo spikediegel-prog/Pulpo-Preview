@@ -82,6 +82,7 @@ PURPOSES = (
     "revoke-signer",
     "cc-session",
     "portal-handoff",
+    "signed-act",
 )
 
 PURPOSE_LABELS = {
@@ -91,6 +92,7 @@ PURPOSE_LABELS = {
     "revoke-signer": "revoke a signer",
     "cc-session": "open a Control Center session",
     "portal-handoff": "complete portal enrollment handoff",
+    "signed-act": "present a signed act",
 }
 
 GAP_NOTE = (

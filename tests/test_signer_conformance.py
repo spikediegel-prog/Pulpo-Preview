@@ -45,6 +45,7 @@ class TestHarnessIntegrity(unittest.TestCase):
             "totp_stepup", "idp_mfa_stepup",
             "durable_enrollment_store", "captive_portal_session",
             "ad_identity", "identity_lifecycle", "deployment_config",
+            "signed_act_provider",
             "deployment_callback_kms_pkcs11_workload"})
         for name, spec in specs.items():
             self.assertTrue(spec.boundary, name)

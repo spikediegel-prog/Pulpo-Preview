@@ -26,7 +26,9 @@ backup, documented in docs/DEPLOYMENT.md.
 
 Boundaries: this assembles library surfaces into a deployment
 shape. It is not an ISO rebuild, not a live enterprise proof, and
-not canonical adoption. Workspace/GROM/bytecode lane components and
+not canonical adoption. The signed-act provider is verify-only
+intake constructed here; signing stays outside Pulpo.
+Workspace/GROM/bytecode lane components and
 the AD live transport remain deployment-supplied callbacks; enabling
 those lanes without a provider reads UNKNOWN in health and denies
 at the gate, stated not hidden.
@@ -84,6 +86,10 @@ _SPEC = {
         "ad_snapshot_path": ("path", None),
         "ad_base_dn": ("str", ""),
     },
+    "signed_act": {
+        "require_stepup": ("bool", False),
+        "max_ttl_seconds": ("int", 300),
+    },
     "retention": {
         "evidence_days": ("int", 365),
         "portal_session_minutes": ("int", 15),
@@ -95,6 +101,7 @@ _RANGES = {
     ("portal", "session_ttl_seconds"): (60, 7200),
     ("control_center", "port"): (1, 65535),
     ("identity", "crl_refresh_seconds"): (60, 604800),
+    ("signed_act", "max_ttl_seconds"): (10, 3600),
     ("retention", "evidence_days"): (1, 36500),
     ("retention", "portal_session_minutes"): (1, 1440),
 }
@@ -283,6 +290,14 @@ crl_refresh_seconds = 3600
 # ad_snapshot_path = "/etc/pulpo/ad-snapshot.json"
 ad_base_dn = ""
 
+[signed_act]
+# The provider is verify-only intake: signing happens outside
+# Pulpo, the finished act is presented and consumed once.
+# require_stepup = true also consumes an authenticator token
+# bound to the exact act hash at presentation.
+require_stepup = false
+max_ttl_seconds = 300
+
 [retention]
 evidence_days = 365
 portal_session_minutes = 15
@@ -338,6 +353,16 @@ def check_config(config: DeploymentConfig) -> dict:
         put("identity", PASS_WITH_BOUNDARIES,
             "IdP/AD seams configured as named; live proof is a "
             "deployment ceremony, not a config check")
+    if config.lane("signer"):
+        put("signed_act", PASS_WITH_BOUNDARIES,
+            "verify-only provider constructed from enrollment; "
+            "signing stays outside Pulpo, presented acts are "
+            "consumed once"
+            + ("; authenticator step-up required at presentation"
+               if config.get("signed_act", "require_stepup")
+               else ""))
+    else:
+        put("signed_act", PASS, "signer lane off; no provider built")
     put("retention", PASS,
         f"evidence {config.get('retention', 'evidence_days')} days")
     verdicts = [s["verdict"] for s in sections.values()]
@@ -366,6 +391,7 @@ class Deployment:
     authority: Any = None
     portal: Any = None
     ad_reader: Any = None
+    signed_act_provider: Any = None
     lane_errors: dict = field(default_factory=dict)
     _providers: dict = field(default_factory=dict)
 
@@ -455,10 +481,31 @@ class Deployment:
                     f"{lane} lane on but deployment supplied no "
                     "component; lane denies UNKNOWN until wired")
         if config.lane("signer") and signed_act_provider is None:
-            dep.lane_errors.setdefault(
-                "signer",
-                "signer lane on but no signed-act provider supplied "
-                "by the service; lane denies UNKNOWN until wired")
+            # Assembled provider: verify-only intake constructed
+            # from config + enrollment. A deployment-supplied
+            # callable (callback/KMS/PKCS#11 service) still wins.
+            try:
+                from .signed_act_provider import SignedActProvider
+                dep.signed_act_provider = SignedActProvider(
+                    enrollment_store=dep.enrollment_store,
+                    authority=dep.authority,
+                    stepup_store=dep.stepup_store,
+                    require_stepup=config.get(
+                        "signed_act", "require_stepup"),
+                    max_ttl_seconds=config.get(
+                        "signed_act", "max_ttl_seconds"),
+                    replay_path=(Path(config.get(
+                        "deployment", "state_dir"))
+                        / "signed-act-replay.jsonl"))
+                dep._providers["signed_act_provider"] = (
+                    dep.signed_act_provider)
+            except Exception as exc:
+                dep.lane_errors.setdefault(
+                    "signer",
+                    f"signed-act provider UNKNOWN: {exc}; lane "
+                    "denies UNKNOWN until wired")
+        elif signed_act_provider is not None:
+            dep.signed_act_provider = signed_act_provider
         return dep
 
     @staticmethod
@@ -585,6 +632,14 @@ class Deployment:
             "stores": stores,
             "generation": (self.authority.current()
                            if self.authority else None),
+            "signed_act": (
+                self.signed_act_provider.reading()
+                if hasattr(self.signed_act_provider, "reading")
+                else {"state": "deployment-supplied callable"}
+                if self.signed_act_provider is not None
+                else {"state": "absent",
+                      "detail": "signer lane off or provider "
+                                "unavailable; lane denies UNKNOWN"}),
             "portal": (self.portal.operator_status()
                        if self.portal else
                        {"enabled": False,

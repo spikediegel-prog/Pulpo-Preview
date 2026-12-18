@@ -55,6 +55,22 @@ denies. It never silently passes.
    trusted Control Center origin. Portal turns itself off after
    handoff or TTL. Never put the portal on a production LAN.
 
+## Signed acts: present, don't sign here
+
+The signer lane's provider is constructed by the deployment from
+config + enrollment. It is **verify-only intake**: Pulpo never
+signs and holds no private key material. Signing happens outside
+(the operator's key, smart card, KMS, or HSM); the finished signed
+act is presented to the provider, verified against the enrolled
+registry, and consumed exactly once by the kernel gate. Subject,
+purpose, and nonce are inside the signed payload — a caller cannot
+name a different human after signing. `[signed_act]
+require_stepup = true` also consumes an authenticator token bound
+to the exact act hash at presentation; with no enrolled operator
+that reads UNKNOWN, never a silent skip. No presented act for an
+intent denies UNKNOWN. An act burned at the gate stays burned even
+if another lane denies — present a fresh act.
+
 ## Configure later
 
 Lanes are independent choices. AD identity, IdP MFA, workspace,
