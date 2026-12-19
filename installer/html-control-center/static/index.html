@@ -141,6 +141,7 @@ nav button.active{background:linear-gradient(145deg,#7c3aed,#6d28d9);color:#fff;
   <div class="posture">
     <div>Agent <b id="agentver">—</b> · uptime <b id="uptime">—</b></div>
     <div id="postureline">observer — decides nothing</div>
+    <div id="current-operator">Operator: not confirmed this session</div>
   </div>
 </header>
 <nav id="mainnav">
@@ -153,6 +154,7 @@ nav button.active{background:linear-gradient(145deg,#7c3aed,#6d28d9);color:#fff;
   <button data-view="spyglass">Spyglass</button>
   <button data-view="sextant">Sextant</button>
   <button data-view="signers">Signers</button>
+  <button data-view="accounts">Accounts</button>
   <button data-view="settings">Settings</button>
 </nav>
 <main>
@@ -495,8 +497,8 @@ nav button.active{background:linear-gradient(145deg,#7c3aed,#6d28d9);color:#fff;
 
     <section class="card wide">
       <h2>Enrolled signers <span class="pill pass">hash-chained store</span></h2>
-      <table><thead><tr><th>Signer</th><th>Identity</th><th>Bounds</th><th>Status</th><th>Action</th></tr></thead>
-      <tbody id="signer-rows"><tr><td colspan="5">Loading…</td></tr></tbody></table>
+      <div id="signer-summary" class="note">Loading…</div>
+      <p class="note">Names and credential IDs are not shown here. The roster lives in <strong>Accounts</strong>, behind an authenticator step-up — a glance at this screen shows counts and health, never who the signers are.</p>
       <p class="note" id="signer-note"></p>
       <button id="signer-refresh">Refresh signers</button>
     </section>
@@ -566,6 +568,27 @@ nav button.active{background:linear-gradient(145deg,#7c3aed,#6d28d9);color:#fff;
       <input id="su-confirm-code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" style="max-width:220px">
       <button id="su-confirm">Confirm enrollment</button>
       <p class="note" id="su-result"></p>
+    </section>
+  </div>
+
+  <div class="view" id="view-accounts">
+    <section class="verdict">
+      <div>
+        <div class="big">ACCOUNTS</div>
+        <div class="note" style="margin:0">Signer and authenticator roster. Names stay hidden until an enrolled operator steps up; revealing grants nothing — enroll, test, and revoke keep their own gates. Hide the roster when done.</div>
+      </div>
+      <span class="pill bound">step-up to view</span>
+    </section>
+    <section class="card wide">
+      <h2>Accounts management</h2>
+      <label>Operator (named human with an active authenticator)</label>
+      <input id="acct-operator" placeholder="operator name" autocomplete="off" spellcheck="false" style="max-width:320px">
+      <div class="row" style="margin-top:10px">
+        <button id="acct-reveal" style="flex:0 0 auto">Reveal roster</button>
+        <button id="acct-hide" style="flex:0 0 auto;background:var(--surface2);color:var(--text);border:1px solid var(--line)">Hide roster</button>
+      </div>
+      <p class="note" id="acct-result">Roster hidden. Reveal requires your authenticator code once an operator is enrolled; before that, first-operator bootstrap is stated, never silent.</p>
+      <div id="acct-roster"></div>
     </section>
   </div>
 
@@ -764,6 +787,25 @@ async function loadDeployment(){
   }catch(e){ $("deployment-status").textContent="UNKNOWN — deployment status unavailable"; }
 }
 
+let currentOperator=sessionStorage.getItem("pulpo-current-operator")||"";
+let currentSigner=sessionStorage.getItem("pulpo-current-signer")||"";
+function renderCurrentOperator(){
+  $("current-operator").textContent=currentOperator?
+    "Operator: "+currentOperator+(currentSigner?" · signer: "+currentSigner:""):
+    "Operator: not confirmed this session";
+}
+function setCurrentOperator(name){
+  if(name){currentOperator=name;
+    sessionStorage.setItem("pulpo-current-operator",name);}
+  renderCurrentOperator();
+}
+function setCurrentSigner(name){
+  if(name){currentSigner=name;
+    sessionStorage.setItem("pulpo-current-signer",name);}
+  renderCurrentOperator();
+}
+renderCurrentOperator();
+
 async function loadSigners(){
   loadDeployment();
   const health=$("signer-health"),pill=$("signer-health-pill");
@@ -776,81 +818,13 @@ async function loadSigners(){
     pill.textContent=verdict.toLowerCase().replaceAll("_"," ");
     pill.className="pill "+(verdict==="PASS"?"pass":
       verdict==="PASS_WITH_BOUNDARIES"?"bound":"fail");
-    const signers=Object.values(data.signers||{});
-    $("signer-rows").innerHTML=signers.map(sg=>{
-      const statusColor=sg.status==="active"?"#39ff14":"var(--red)";
-      const bounds=(sg.bounds.verbs||[]).join(", ")+
-        ((sg.bounds.target_prefixes||[]).length?
-          " → "+sg.bounds.target_prefixes.join(", "):"")+
-        (sg.bounds.max_amount!=null?" · cap "+sg.bounds.max_amount:"");
-      const boundaries=(sg.boundaries||[]).map(b=>
-        `<div class="hash">boundary: ${esc(b)}</div>`).join("");
-      const revoked=sg.revoked?`<div class="hash">revoked by ${esc(sg.revoked.by)}: ${esc(sg.revoked.reason)}</div>`:"";
-      return `<tr><td>${esc(sg.signer_id)}<br><span class="hash">${esc(sg.kind)} · fp ${esc(sg.fingerprint_short)}</span></td>
-        <td>${esc(sg.identity)}<br><span class="hash">enrolled by ${esc(sg.enrolled_by)} · generation ${esc(sg.generation)}</span>${boundaries}</td>
-        <td>${esc(bounds)}</td>
-        <td style="color:${statusColor};font-weight:700">${esc(sg.status.toUpperCase())}${revoked}</td>
-        <td>${sg.status==="active"?(sg.kind==="webauthn_passkey"?`<button data-test-signer="${esc(sg.signer_id)}" style="margin:0 6px 0 0;padding:6px 12px">Test signer</button>`:"")+`<button data-revoke="${esc(sg.signer_id)}" style="margin:0;padding:6px 12px">Revoke</button>`:"—"}</td></tr>`;
-    }).join("")||'<tr><td colspan="5">No signers enrolled yet. Enroll a certificate or passkey — enrollment grants nothing by itself.</td></tr>';
+    const c=data.counts||{};
+    const kinds=Object.entries(c.by_kind||{}).map(([kind,k])=>
+      `<div>${esc(kind)}: ${esc(k.active)} active · ${esc(k.revoked)} revoked</div>`).join("");
+    $("signer-summary").innerHTML=
+      `<div><strong>${esc(c.active??0)} active</strong> · ${esc(c.revoked??0)} revoked · ${esc(c.total??0)} total</div>`+kinds;
     $("signer-note").textContent=(data.detail?data.detail+" · ":"")+
-      (data.gap_note||"");
-
-    document.querySelectorAll("[data-test-signer]").forEach(btn=>{
-      btn.onclick=async()=>{
-        const id=btn.dataset.testSigner;
-        const note=$("signer-note");
-        if(!window.PublicKeyCredential||!window.isSecureContext){
-          note.textContent="UNKNOWN — WebAuthn needs a secure context (localhost or trusted HTTPS origin).";
-          note.style.color="var(--amber)";return;
-        }
-        const subject=prompt("Test signer "+id+"? Subject must name the signer being tested:",id);
-        if(!subject)return;
-        try{
-          const opt=await apiSigner("/api/signers/webauthn/test-options",
-            {method:"POST",body:JSON.stringify({signer_id:id,subject})});
-          if(!opt.data.options){signerVerdict(note,opt.data);return;}
-          const options=opt.data.options;
-          options.challenge=b64uToBuf(options.challenge);
-          options.allowCredentials=(options.allowCredentials||[]).map(c=>({...c,id:b64uToBuf(c.id)}));
-          note.textContent="Confirm it's you for test-signer "+id+" — fingerprint / face / PIN unlock on this device. Test grants nothing.";
-          note.style.color="var(--muted)";
-          const cred=await navigator.credentials.get({publicKey:options});
-          const finish={pending_id:opt.data.pending_id,
-            credential_id:bufToB64u(cred.rawId),
-            authenticator_data:bufToB64u(cred.response.authenticatorData),
-            client_data_json:bufToB64u(cred.response.clientDataJSON),
-            signature:bufToB64u(cred.response.signature)};
-          if(cred.response.userHandle)
-            finish.user_handle=bufToB64u(cred.response.userHandle);
-          const {data}=await apiSigner("/api/signers/webauthn/test-verify",
-            {method:"POST",body:JSON.stringify(finish)});
-          signerVerdict(note,data,"test assertion verified for "+id);
-          if(data.reason)note.textContent+=" ("+data.reason+")";
-          loadSigners();
-        }catch(e){
-          note.textContent="FAIL — test ceremony did not complete: "+e.message;
-          note.style.color="var(--red)";
-        }
-      };
-    });
-    document.querySelectorAll("[data-revoke]").forEach(btn=>{
-      btn.onclick=async()=>{
-        const id=btn.dataset.revoke;
-        const by=prompt("Revoke "+id+"? This appends a revocation; the signer stops verifying. Revoked by (named human):");
-        if(!by)return;
-        const reason=prompt("Reason for revoking "+id+":");
-        if(!reason)return;
-        if(!confirm("Revoke signer "+id+"? It will no longer verify acts."))return;
-        const stepupToken=await stepupPrompt(by,"revoke-signer",id,reason,
-          "revoke signer "+id);
-        if(stepupToken===undefined)return;
-        const {data}=await apiSigner("/api/signers/revoke",{method:"POST",
-          body:JSON.stringify({signer_id:id,revoked_by:by,reason,
-            stepup_token:stepupToken})});
-        signerVerdict($("signer-note"),data,"revoked "+id);
-        loadSigners();
-      };
-    });
+      (data.boundary||data.gap_note||"");
   }catch(e){
     health.textContent="UNKNOWN";health.style.color="var(--amber)";
     $("signer-note").textContent="Signer store unreachable from this page. UNKNOWN — not a pass.";
@@ -869,25 +843,21 @@ async function sha256Hex(text){
   return [...new Uint8Array(buf)].map(
     b=>b.toString(16).padStart(2,"0")).join("");
 }
-let stepupActive={};
+let stepupAnyActive=false;
 async function loadStepup(){
   try{
     const {data}=await apiSigner("/api/stepup/status");
-    stepupActive={};
-    const creds=Object.values(data.credentials||{});
-    creds.forEach(c=>{if(c.status==="active")stepupActive[c.subject]=c;});
-    $("stepup-status").innerHTML=creds.length?creds.map(c=>
-      `<div>${esc(c.subject)} · ${esc(c.method)} · <strong style="color:${c.status==="active"?"#39ff14":"var(--red)"}">${esc(c.status.toUpperCase())}</strong>${c.locked?' · <span style="color:var(--amber)">LOCKED</span>':""} · recovery codes left ${esc(c.recovery_codes_remaining)}${c.last_stepup_at?" · last step-up "+esc(new Date(c.last_stepup_at*1000).toLocaleString()):""} <button data-su-revoke="${esc(c.subject)}" data-su-status="${esc(c.status)}" style="margin:0;padding:4px 10px">Revoke</button></div>`
-    ).join(""):"No authenticator enrolled yet. Enroll one to require a code before enrolling/revoking signers — until then those actions are not step-up gated, so first setup cannot brick itself.";
-    document.querySelectorAll("[data-su-revoke]").forEach(btn=>{
-      btn.onclick=()=>revokeAuthenticator(btn.dataset.suRevoke,
-        btn.dataset.suStatus);
-    });
+    const c=data.counts||{};
+    stepupAnyActive=!!data.any_active;
+    $("stepup-status").innerHTML=(c.total?
+      `<div><strong>${esc(c.active)} active</strong> · ${esc(c.pending)} pending · ${esc(c.revoked)} revoked${c.locked?' · <span style="color:var(--amber)">'+esc(c.locked)+' LOCKED</span>':""}</div>`+
+      `<div class="hash">${esc(data.boundary||"")}</div>`
+      :"No authenticator enrolled yet. Enroll one to require a code before enrolling/revoking signers — until then those actions are not step-up gated, so first setup cannot brick itself.");
   }catch(e){$("stepup-status").textContent="Authenticator status UNKNOWN — not a pass.";}
 }
 function stepupPrompt(subject,purpose,signerId,extra,label){
   return new Promise(async resolve=>{
-    if(!stepupActive[subject]){resolve(null);return;}
+    if(!stepupAnyActive){resolve(null);return;}
     const backdrop=$("stepup-modal-backdrop");
     $("stepup-modal-detail").textContent=
       "Confirm it's you to "+label+". Enter the current code from Microsoft or Google Authenticator. This confirms presence only — it does not sign or approve the act by itself.";
@@ -905,7 +875,8 @@ function stepupPrompt(subject,purpose,signerId,extra,label){
           code:$("stepup-modal-code").value.trim(),
           purpose,action_hash:actionHash})});
       if(data.token){backdrop.style.display="none";
-        $("stepup-modal-code").value="";resolve(data.token);}
+        $("stepup-modal-code").value="";
+        setCurrentOperator(subject);resolve(data.token);}
       else{$("stepup-modal-result").textContent=
         (data.verdict||"FAIL")+" — "+(data.error||"code refused");
         $("stepup-modal-result").style.color="var(--red)";}
@@ -938,12 +909,131 @@ async function revokeAuthenticator(subject,status){
     "authenticator revoked for "+subject);
   loadStepup();
 }
+
+// ---- Accounts management: roster behind step-up ----
+function renderAccountsRoster(data){
+  const signers=Object.values((data.signers||{}).signers||{});
+  const creds=Object.values((data.stepup||{}).credentials||{});
+  const signerRows=signers.map(sg=>{
+    const statusColor=sg.status==="active"?"#39ff14":"var(--red)";
+    const bounds=(sg.bounds.verbs||[]).join(", ")+
+      ((sg.bounds.target_prefixes||[]).length?
+        " → "+sg.bounds.target_prefixes.join(", "):"")+
+      (sg.bounds.max_amount!=null?" · cap "+sg.bounds.max_amount:"");
+    const boundaries=(sg.boundaries||[]).map(b=>
+      `<div class="hash">boundary: ${esc(b)}</div>`).join("");
+    const revoked=sg.revoked?`<div class="hash">revoked by ${esc(sg.revoked.by)}: ${esc(sg.revoked.reason)}</div>`:"";
+    return `<tr><td>${esc(sg.signer_id)}<br><span class="hash">${esc(sg.kind)} · fp ${esc(sg.fingerprint_short)}</span></td>
+      <td>${esc(sg.identity)}<br><span class="hash">enrolled by ${esc(sg.enrolled_by)} · generation ${esc(sg.generation)}</span>${boundaries}</td>
+      <td>${esc(bounds)}</td>
+      <td style="color:${statusColor};font-weight:700">${esc(sg.status.toUpperCase())}${revoked}</td>
+      <td>${sg.status==="active"?(sg.kind==="webauthn_passkey"?`<button data-test-signer="${esc(sg.signer_id)}" style="margin:0 6px 0 0;padding:6px 12px">Test signer</button>`:"")+`<button data-revoke="${esc(sg.signer_id)}" style="margin:0;padding:6px 12px">Revoke</button>`:"—"}</td></tr>`;
+  }).join("")||'<tr><td colspan="5">No signers enrolled yet.</td></tr>';
+  const credRows=creds.map(c=>
+    `<div>${esc(c.subject)} · ${esc(c.method)} · <strong style="color:${c.status==="active"?"#39ff14":"var(--red)"}">${esc(c.status.toUpperCase())}</strong>${c.locked?' · <span style="color:var(--amber)">LOCKED</span>':""} · recovery codes left ${esc(c.recovery_codes_remaining)}${c.last_stepup_at?" · last step-up "+esc(new Date(c.last_stepup_at*1000).toLocaleString()):""} <button data-su-revoke="${esc(c.subject)}" data-su-status="${esc(c.status)}" style="margin:0;padding:4px 10px">Revoke</button></div>`
+  ).join("")||'<div class="note">No authenticators enrolled yet.</div>';
+  $("acct-roster").innerHTML=
+    `<h2 style="margin-top:22px">Signers</h2>
+     <table><thead><tr><th>Signer</th><th>Identity</th><th>Bounds</th><th>Status</th><th>Action</th></tr></thead>
+     <tbody>${signerRows}</tbody></table>
+     <h2 style="margin-top:22px">Authenticators</h2>${credRows}
+     <p class="note" id="acct-action-note"></p>`;
+  document.querySelectorAll("[data-test-signer]").forEach(btn=>{
+    btn.onclick=async()=>{
+      const id=btn.dataset.testSigner;
+      const note=$("acct-action-note");
+      if(!window.PublicKeyCredential||!window.isSecureContext){
+        note.textContent="UNKNOWN — WebAuthn needs a secure context (localhost or trusted HTTPS origin).";
+        note.style.color="var(--amber)";return;
+      }
+      const subject=prompt("Test signer "+id+"? Subject must name the signer being tested:",id);
+      if(!subject)return;
+      try{
+        const opt=await apiSigner("/api/signers/webauthn/test-options",
+          {method:"POST",body:JSON.stringify({signer_id:id,subject})});
+        if(!opt.data.options){signerVerdict(note,opt.data);return;}
+        const options=opt.data.options;
+        options.challenge=b64uToBuf(options.challenge);
+        options.allowCredentials=(options.allowCredentials||[]).map(c=>({...c,id:b64uToBuf(c.id)}));
+        note.textContent="Confirm it's you for test-signer "+id+" — fingerprint / face / PIN unlock on this device. Test grants nothing.";
+        note.style.color="var(--muted)";
+        const cred=await navigator.credentials.get({publicKey:options});
+        const finish={pending_id:opt.data.pending_id,
+          credential_id:bufToB64u(cred.rawId),
+          authenticator_data:bufToB64u(cred.response.authenticatorData),
+          client_data_json:bufToB64u(cred.response.clientDataJSON),
+          signature:bufToB64u(cred.response.signature)};
+        if(cred.response.userHandle)
+          finish.user_handle=bufToB64u(cred.response.userHandle);
+        const {data}=await apiSigner("/api/signers/webauthn/test-verify",
+          {method:"POST",body:JSON.stringify(finish)});
+        signerVerdict(note,data,"test assertion verified for "+id);
+        if(data.reason)note.textContent+=" ("+data.reason+")";
+        if(data.verdict==="PASS")setCurrentSigner(id);
+      }catch(e){
+        note.textContent="FAIL — test ceremony did not complete: "+e.message;
+        note.style.color="var(--red)";
+      }
+    };
+  });
+  document.querySelectorAll("[data-revoke]").forEach(btn=>{
+    btn.onclick=async()=>{
+      const id=btn.dataset.revoke;
+      const by=prompt("Revoke "+id+"? This appends a revocation; the signer stops verifying. Revoked by (named human):");
+      if(!by)return;
+      const reason=prompt("Reason for revoking "+id+":");
+      if(!reason)return;
+      if(!confirm("Revoke signer "+id+"? It will no longer verify acts."))return;
+      const stepupToken=await stepupPrompt(by,"revoke-signer",id,reason,
+        "revoke signer "+id);
+      if(stepupToken===undefined)return;
+      const {data}=await apiSigner("/api/signers/revoke",{method:"POST",
+        body:JSON.stringify({signer_id:id,revoked_by:by,reason,
+          stepup_token:stepupToken})});
+      signerVerdict($("acct-action-note"),data,"revoked "+id+
+        " — reveal again to refresh the roster");
+      loadSigners();
+    };
+  });
+  document.querySelectorAll("[data-su-revoke]").forEach(btn=>{
+    btn.onclick=()=>revokeAuthenticator(btn.dataset.suRevoke,
+      btn.dataset.suStatus);
+  });
+}
+$("acct-reveal").onclick=async()=>{
+  const operator=$("acct-operator").value.trim();
+  if(!operator){
+    $("acct-result").textContent="FAIL — name the operator first. The roster is revealed to a named human, never anonymously.";
+    $("acct-result").style.color="var(--red)";return;
+  }
+  await loadStepup();
+  const stepupToken=await stepupPrompt(operator,"view-accounts",
+    "accounts:roster","","view the accounts roster");
+  if(stepupToken===undefined)return;
+  const {data}=await apiSigner("/api/accounts/roster",{method:"POST",
+    body:JSON.stringify({operator,stepup_token:stepupToken})});
+  if(data.signers){
+    setCurrentOperator(operator);
+    signerVerdict($("acct-result"),data,
+      "roster revealed to "+operator+" — hide it when done");
+    if(data.boundary)$("acct-result").textContent+=" · "+data.boundary;
+    renderAccountsRoster(data);
+  }else{
+    $("acct-roster").innerHTML="";
+    signerVerdict($("acct-result"),data);
+  }
+};
+$("acct-hide").onclick=()=>{
+  $("acct-roster").innerHTML="";
+  $("acct-result").textContent="Roster hidden.";
+  $("acct-result").style.color="var(--muted)";
+};
 $("su-enroll").onclick=async()=>{
   const subject=$("su-subject").value.trim();
   const authorizing=$("su-authorizing").value.trim();
   await loadStepup();
   let stepupToken=null;
-  if(Object.keys(stepupActive).length){
+  if(stepupAnyActive){
     // Not bootstrap: an existing operator authorizes the new
     // authenticator with a step-up bound to the new subject. The
     // agent refuses without a named principal — say so here first,
@@ -1075,6 +1165,7 @@ function showView(v){
   document.querySelectorAll("#mainnav button").forEach(b=>b.classList.toggle("active",b.dataset.view===v));
   history.replaceState(null,"","?view="+v);
   if(v==="signers"){loadSigners();loadStepup();}
+  if(v==="accounts"){loadStepup();}
 }
 document.querySelectorAll("#mainnav button").forEach(b=>b.onclick=()=>showView(b.dataset.view));
 const startView=new URLSearchParams(location.search).get("view");

@@ -1082,6 +1082,98 @@ class SignerService:
         return self._enrollment.SignerEnrollmentStore.inspect(
             self.store_dir)
 
+    def signers_summary(self):
+        """Redacted default reading: counts/status only.
+
+        Signer names, identities, enrolled-by and credential IDs
+        live behind Accounts management (step-up reveal). The
+        default Signers page must not shoulder-surf the roster:
+        anyone glancing at the screen sees how many signers exist
+        and whether the store is healthy, never who they are."""
+        full = self.reading()
+        signers = list((full.get("signers") or {}).values())
+        by_kind = {}
+        for sg in signers:
+            slot = by_kind.setdefault(
+                sg.get("kind") or "unknown",
+                {"total": 0, "active": 0, "revoked": 0})
+            slot["total"] += 1
+            if sg.get("status") in slot:
+                slot[sg["status"]] += 1
+        return {
+            "verdict": full.get("verdict"),
+            "store_health": full.get("store_health"),
+            "detail": full.get("detail"),
+            "gap_note": full.get("gap_note"),
+            "redacted": True,
+            "counts": {
+                "total": len(signers),
+                "active": sum(1 for sg in signers
+                              if sg.get("status") == "active"),
+                "revoked": sum(1 for sg in signers
+                               if sg.get("status") == "revoked"),
+                "by_kind": by_kind,
+            },
+            "boundary": "names and credential IDs are behind "
+                        "Accounts management; step-up reveals "
+                        "the roster",
+        }
+
+    def stepup_summary(self):
+        """Redacted authenticator reading: counts/status only."""
+        full = self.stepup_status()
+        creds = list((full.get("credentials") or {}).values())
+        return {
+            "verdict": full.get("verdict"),
+            "store_health": full.get("store_health"),
+            "detail": full.get("detail"),
+            "gap_note": full.get("gap_note"),
+            "redacted": True,
+            "any_active": any(c.get("status") == "active"
+                              for c in creds),
+            "counts": {
+                "total": len(creds),
+                "active": sum(1 for c in creds
+                              if c.get("status") == "active"),
+                "pending": sum(1 for c in creds
+                               if c.get("status") == "pending"),
+                "revoked": sum(1 for c in creds
+                               if c.get("status") == "revoked"),
+                "locked": sum(1 for c in creds if c.get("locked")),
+            },
+            "boundary": "operator names are behind Accounts "
+                        "management; step-up reveals the roster",
+        }
+
+    def accounts_roster(self, payload):
+        """Full signer + authenticator roster, step-up gated.
+
+        Viewing names is itself a sensitive act: once any operator
+        authenticator is active, reveal requires that operator's
+        step-up token bound to purpose view-accounts. Before any
+        operator exists this is first-operator bootstrap (named
+        principal + installation token), stated in the boundary,
+        never silent. Reveal grants nothing; enroll/test/revoke
+        keep their own gates."""
+        operator = payload.get("operator")
+        bootstrap = not self._stepup_store().any_active()
+        self._require_stepup(
+            payload, "view-accounts", "accounts:roster", operator)
+        return {
+            "verdict": "PASS_WITH_BOUNDARIES" if bootstrap
+                       else "PASS",
+            "operator": str(operator),
+            "signers": self.reading(),
+            "stepup": self.stepup_status(),
+            "boundary": (
+                "first-operator bootstrap: no active authenticator "
+                "existed; installation token + named principal "
+                "are the boundary, stated not hidden"
+                if bootstrap else
+                "roster revealed to the stepped-up operator "
+                "only; hide it when done"),
+        }
+
     def current_generation(self):
         reading = self.reading()
         generations = [s.get("generation", 0)
@@ -1566,9 +1658,9 @@ class Handler(BaseHTTPRequestHandler):
             "/api/sensors": lambda: BRIDGE.sensors(),
             "/api/spyglass": lambda: BRIDGE.spyglass(),
             "/api/sextant": lambda: BRIDGE.sextant(),
-            "/api/signers": lambda: SIGNERS.reading() if SIGNERS else {"verdict": "UNKNOWN", "detail": "signer service unavailable", "signers": {}},
+            "/api/signers": lambda: SIGNERS.signers_summary() if SIGNERS else {"verdict": "UNKNOWN", "detail": "signer service unavailable", "counts": {}},
             "/api/portal/status": lambda: PORTAL.operator_status() if PORTAL else {"enabled": False, "detail": "portal unavailable"},
-            "/api/stepup/status": lambda: SIGNERS.stepup_status() if SIGNERS and SIGNERS.available else {"verdict": "UNKNOWN", "credentials": {}},
+            "/api/stepup/status": lambda: SIGNERS.stepup_summary() if SIGNERS and SIGNERS.available else {"verdict": "UNKNOWN", "counts": {}},
             "/api/deployment": deployment_health,
         }
         if parsed.path == "/api/gate":
@@ -1631,12 +1723,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "origin_mismatch",
                 "detail": "cross-origin POST refused"})
         limit = MAX_SIGNER_BODY if parsed.path.startswith(
-            ("/api/signers", "/api/stepup")) else MAX_BODY
+            ("/api/signers", "/api/stepup", "/api/accounts")) \
+            else MAX_BODY
         payload, error = self._json_payload(limit)
         if error:
             return self._json(error[0], error[1])
         if parsed.path.startswith("/api/signers") or \
                 parsed.path.startswith("/api/stepup") or \
+                parsed.path.startswith("/api/accounts") or \
                 parsed.path.startswith("/api/portal/"):
             if not SIGNERS.available:
                 return self._json(503, {
@@ -1677,6 +1771,14 @@ class Handler(BaseHTTPRequestHandler):
                                       "enrollment sessions are "
                                       "enroll-only"})
                     return self._json(200, SIGNERS.revoke(payload))
+                if parsed.path == "/api/accounts/roster":
+                    if not self._authed():
+                        return self._json(401, {
+                            "error": "unauthorized",
+                            "detail": "accounts roster needs "
+                                      "operator token"})
+                    return self._json(
+                        200, SIGNERS.accounts_roster(payload))
                 if parsed.path.startswith("/api/stepup/"):
                     if not self._authed():
                         return self._json(401, {
