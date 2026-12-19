@@ -203,12 +203,24 @@ def totp(secret: bytes, *, at_seconds: Optional[float] = None,
 def otpauth_uri(secret: bytes, *, account: str, issuer: str = "Pulpo",
                 digits: int = 6, period: int = 30,
                 algorithm: str = "SHA1") -> str:
-    """otpauth:// URI Microsoft/Google Authenticator scan or paste."""
-    label = quote(f"{issuer}:{account}", safe="")
+    """otpauth:// URI Microsoft/Google Authenticator scan or paste.
+
+    Label keeps the literal issuer:account colon authenticator
+    parsers expect; default algorithm/digits/period are omitted so
+    the QR payload stays short and less dense to scan. Non-default
+    values are always spelled out.
+    """
+    label = f"{quote(issuer, safe='')}:{quote(account, safe='')}"
     secret_b32 = base64.b32encode(secret).decode().rstrip("=")
-    return (f"otpauth://totp/{label}?secret={secret_b32}"
-            f"&issuer={quote(issuer, safe='')}"
-            f"&algorithm={algorithm}&digits={digits}&period={period}")
+    uri = (f"otpauth://totp/{label}?secret={secret_b32}"
+           f"&issuer={quote(issuer, safe='')}")
+    if algorithm != "SHA1":
+        uri += f"&algorithm={algorithm}"
+    if digits != 6:
+        uri += f"&digits={digits}"
+    if period != 30:
+        uri += f"&period={period}"
+    return uri
 
 
 def _normalize_code(code) -> str:

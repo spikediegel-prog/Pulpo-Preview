@@ -81,9 +81,17 @@ class StepUpStoreTests(unittest.TestCase):
 
     def test_otpauth_uri_shape(self):
         uri = otpauth_uri(self.secret, account="mike@example.com")
-        self.assertTrue(uri.startswith("otpauth://totp/Pulpo%3A"))
+        self.assertTrue(uri.startswith(
+            "otpauth://totp/Pulpo:mike%40example.com?"))
         self.assertIn("issuer=Pulpo", uri)
-        self.assertIn("algorithm=SHA1&digits=6&period=30", uri)
+        # Defaults omitted: shorter, less dense QR payload.
+        self.assertNotIn("algorithm=", uri)
+        self.assertNotIn("digits=", uri)
+        self.assertNotIn("period=", uri)
+        custom = otpauth_uri(self.secret, account="mike",
+                             digits=8, period=60,
+                             algorithm="SHA256")
+        self.assertIn("algorithm=SHA256&digits=8&period=60", custom)
 
     def test_unconfirmed_cannot_step_up(self):
         self.store.enroll_totp(subject="mike", secret=self.secret)

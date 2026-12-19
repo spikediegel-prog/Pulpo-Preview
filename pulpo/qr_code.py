@@ -144,12 +144,18 @@ def _interleave_with_ecc(data: list, version: int) -> list:
         data_len = short_block_len - ecc_len + (1 if i >= num_blocks - long_blocks else 0)
         block = data[k:k + data_len]
         k += data_len
-        blocks.append(block + _rs_remainder(block, divisor))
+        blocks.append((block, _rs_remainder(block, divisor)))
+    # Interleave data codewords first, then ECC codewords. Short
+    # blocks simply have no data at the final data index; their ECC
+    # must not be interleaved into that slot (versions 8-10).
     result = []
-    for i in range(max(len(b) for b in blocks)):
-        for block in blocks:
+    for i in range(max(len(b[0]) for b in blocks)):
+        for block, _ecc in blocks:
             if i < len(block):
                 result.append(block[i])
+    for i in range(ecc_len):
+        for _block, ecc in blocks:
+            result.append(ecc[i])
     return result
 
 
@@ -287,16 +293,16 @@ def _draw_format(modules, size, mask):
         rem = (rem << 1) ^ ((rem >> 9) * 0x537)
     bits = (data << 10 | rem) ^ 0x5412
     for i in range(6):
-        modules[8][i] = ((bits >> i) & 1) != 0
-    modules[8][7] = ((bits >> 6) & 1) != 0
+        modules[i][8] = ((bits >> i) & 1) != 0
+    modules[7][8] = ((bits >> 6) & 1) != 0
     modules[8][8] = ((bits >> 7) & 1) != 0
-    modules[7][8] = ((bits >> 8) & 1) != 0
+    modules[8][7] = ((bits >> 8) & 1) != 0
     for i in range(9, 15):
-        modules[14 - i][8] = ((bits >> i) & 1) != 0
+        modules[8][14 - i] = ((bits >> i) & 1) != 0
     for i in range(8):
-        modules[size - 1 - i][8] = ((bits >> i) & 1) != 0
+        modules[8][size - 1 - i] = ((bits >> i) & 1) != 0
     for i in range(8, 15):
-        modules[8][size - 15 + i] = ((bits >> i) & 1) != 0
+        modules[size - 15 + i][8] = ((bits >> i) & 1) != 0
     modules[size - 8][8] = True  # dark module
 
 
@@ -341,7 +347,7 @@ def _penalty(modules, size) -> int:
     return penalty
 
 
-def qr_svg(text: str, *, scale: int = 6, border: int = 4) -> str:
+def qr_svg(text: str, *, scale: int = 9, border: int = 4) -> str:
     """Inline SVG for the payload. White background, black modules,
     quiet zone included. Treat like the payload: shown once."""
     modules = encode_qr(text)
