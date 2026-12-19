@@ -212,11 +212,14 @@ def otpauth_uri(secret: bytes, *, account: str, issuer: str = "Pulpo",
 
 
 def _normalize_code(code) -> str:
+    hint = ("authenticator code malformed: enter the current "
+            "6-digit code from the authenticator app -- not a "
+            "recovery code")
     if not isinstance(code, str):
-        raise StepUpError("authenticator code malformed")
+        raise StepUpError(hint)
     cleaned = code.replace(" ", "").replace("-", "").strip()
     if not cleaned.isdigit() or len(cleaned) not in (6, 7, 8):
-        raise StepUpError("authenticator code malformed")
+        raise StepUpError(hint)
     return cleaned
 
 
@@ -807,7 +810,7 @@ class AuthenticatorStepUpStore:
                 period=period, algorithm=algorithm),
             "manual_key": base64.b32encode(secret).decode().rstrip("="),
             "recovery_codes": recovery_codes,
-            "detail": "Shown once. Scan or type the key into Microsoft "
+            "detail": "Shown once. Scan the QR code with Microsoft "
                       "or Google Authenticator, save recovery codes "
                       "offline, then confirm with a current code. "
                       "Step-up only: this never signs an act.",

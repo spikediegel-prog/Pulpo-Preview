@@ -560,7 +560,7 @@ nav button.active{background:linear-gradient(145deg,#7c3aed,#6d28d9);color:#fff;
       <div><label>Account label</label><input id="su-account" placeholder="operator@customer.example"></div></div>
       <button id="su-enroll">Enroll authenticator</button>
       <div id="su-enroll-result"></div>
-      <label>Confirmation code (from the app)</label>
+      <label>Confirmation code — current 6-digit code from the app, not a recovery code</label>
       <input id="su-confirm-code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" style="max-width:220px">
       <button id="su-confirm">Confirm enrollment</button>
       <p class="note" id="su-result"></p>
@@ -582,7 +582,7 @@ nav button.active{background:linear-gradient(145deg,#7c3aed,#6d28d9);color:#fff;
   <div role="dialog" aria-modal="true" aria-labelledby="stepup-modal-title" style="background:var(--surface,#14181d);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:22px;max-width:420px;width:92%">
     <h2 id="stepup-modal-title" style="margin-top:0">Confirm it's you</h2>
     <p class="note" id="stepup-modal-detail"></p>
-    <label>Authenticator code</label>
+    <label>Authenticator code — 6 digits from the app, not a recovery code</label>
     <input id="stepup-modal-code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
     <div class="row" style="margin-top:14px">
       <button id="stepup-modal-submit">Confirm</button>
@@ -874,8 +874,9 @@ $("su-enroll").onclick=async()=>{
       account:$("su-account").value.trim()||subject})});
   if(data.otpauth_uri){
     $("su-enroll-result").innerHTML=
-      "<p class='note' style='color:var(--amber)'>Shown once — save it now. Add it to Microsoft or Google Authenticator by typing the manual key (QR rendering is a follow-up), then confirm with a current code below.</p>"+
-      "<label>Manual key</label><input readonly value='"+esc(data.manual_key)+"' onclick='this.select()'>"+
+      "<p class='note' style='color:var(--amber)'>Shown once — save it now. Scan the QR code with Microsoft or Google Authenticator (add account → scan), then confirm with the current 6-digit code below. Do not screenshot this panel.</p>"+
+      (data.qr_svg?"<div style='background:#fff;display:inline-block;padding:8px;border-radius:8px;line-height:0'>"+data.qr_svg+"</div>":"<p class='note' style='color:var(--amber)'>"+esc(data.qr_boundary||"QR unavailable — type the manual key.")+"</p>")+
+      "<label>Manual key (fallback if scanning fails)</label><input readonly value='"+esc(data.manual_key)+"' onclick='this.select()'>"+
       "<label>otpauth URI</label><input readonly value='"+esc(data.otpauth_uri)+"' onclick='this.select()'>"+
       "<p class='note'>Recovery codes — single-use, save offline, shown once:<br><strong>"+
       (data.recovery_codes||[]).map(esc).join("<br>")+"</strong></p>";
