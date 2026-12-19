@@ -151,8 +151,12 @@ class SubjectBindingTests(LifecycleBase):
 
     def test_second_operator_enrollment_requires_stepup(self):
         secret, _ = self.enroll_operator("mike")
-        with self.assertRaises(Exception):
+        # No authorizing principal: refuses by name (the CC bug
+        # 2026-12-19 was the UI never sending one).
+        with self.assertRaises(Exception) as ctx:
             self.service.stepup_enroll({"subject": "austin"})
+        self.assertIn("named operator principal required",
+                      str(ctx.exception))
         token = self.stepup_token(
             secret, purpose="enroll-signer",
             signer_id="stepup:austin")
@@ -160,6 +164,12 @@ class SubjectBindingTests(LifecycleBase):
             "subject": "austin", "authorizing_subject": "mike",
             "stepup_token": token})
         self.assertIn("otpauth_uri", enrolled)
+        # The authorizing token is single-use: replaying the exact
+        # enrollment refuses instead of minting a second credential.
+        with self.assertRaises(Exception):
+            self.service.stepup_enroll({
+                "subject": "austin", "authorizing_subject": "mike",
+                "stepup_token": token})
 
     def test_stepup_revoke_requires_stepup_no_rebootstrap(self):
         secret, _ = self.enroll_operator("mike")

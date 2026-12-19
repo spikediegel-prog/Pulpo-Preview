@@ -558,6 +558,8 @@ nav button.active{background:linear-gradient(145deg,#7c3aed,#6d28d9);color:#fff;
       <div id="stepup-status" class="note">Checking authenticator status…</div>
       <div class="row"><div><label>Subject (named human)</label><input id="su-subject" placeholder="operator name"></div>
       <div><label>Account label</label><input id="su-account" placeholder="operator@customer.example"></div></div>
+      <label>Authorizing operator (existing active authenticator — required once one is enrolled; blank only for first-operator bootstrap)</label>
+      <input id="su-authorizing" placeholder="existing operator name">
       <button id="su-enroll">Enroll authenticator</button>
       <div id="su-enroll-result"></div>
       <label>Confirmation code — current 6-digit code from the app, not a recovery code</label>
@@ -836,8 +838,12 @@ async function loadStepup(){
     const creds=Object.values(data.credentials||{});
     creds.forEach(c=>{if(c.status==="active")stepupActive[c.subject]=c;});
     $("stepup-status").innerHTML=creds.length?creds.map(c=>
-      `<div>${esc(c.subject)} · ${esc(c.method)} · <strong style="color:${c.status==="active"?"#39ff14":"var(--red)"}">${esc(c.status.toUpperCase())}</strong>${c.locked?' · <span style="color:var(--amber)">LOCKED</span>':""} · recovery codes left ${esc(c.recovery_codes_remaining)}${c.last_stepup_at?" · last step-up "+esc(new Date(c.last_stepup_at*1000).toLocaleString()):""}</div>`
+      `<div>${esc(c.subject)} · ${esc(c.method)} · <strong style="color:${c.status==="active"?"#39ff14":"var(--red)"}">${esc(c.status.toUpperCase())}</strong>${c.locked?' · <span style="color:var(--amber)">LOCKED</span>':""} · recovery codes left ${esc(c.recovery_codes_remaining)}${c.last_stepup_at?" · last step-up "+esc(new Date(c.last_stepup_at*1000).toLocaleString()):""} <button data-su-revoke="${esc(c.subject)}" data-su-status="${esc(c.status)}" style="margin:0;padding:4px 10px">Revoke</button></div>`
     ).join(""):"No authenticator enrolled yet. Enroll one to require a code before enrolling/revoking signers — until then those actions are not step-up gated, so first setup cannot brick itself.";
+    document.querySelectorAll("[data-su-revoke]").forEach(btn=>{
+      btn.onclick=()=>revokeAuthenticator(btn.dataset.suRevoke,
+        btn.dataset.suStatus);
+    });
   }catch(e){$("stepup-status").textContent="Authenticator status UNKNOWN — not a pass.";}
 }
 function stepupPrompt(subject,purpose,signerId,extra,label){
@@ -867,11 +873,58 @@ function stepupPrompt(subject,purpose,signerId,extra,label){
     };
   });
 }
+async function revokeAuthenticator(subject,status){
+  const by=prompt("Revoke authenticator for "+subject+
+    "? Revoked by (named human):");
+  if(!by)return;
+  const reason=prompt("Reason for revoking "+subject+
+    "'s authenticator:");
+  if(!reason)return;
+  if(!confirm("Revoke authenticator for "+subject+
+    "? Their codes will stop verifying."))return;
+  // Active credential: step-up from an enrolled operator, bound to
+  // this subject + reason. Pending cleanup is narrowing only and
+  // needs no step-up (agent enforces the same split).
+  let stepupToken=null;
+  if(status==="active"){
+    stepupToken=await stepupPrompt(by,"revoke-signer",
+      "stepup:"+subject,reason,
+      "revoke authenticator for "+subject);
+    if(stepupToken===undefined)return;
+  }
+  const {data}=await apiSigner("/api/stepup/revoke",{method:"POST",
+    body:JSON.stringify({subject,revoked_by:by,reason,
+      stepup_token:stepupToken})});
+  signerVerdict($("su-result"),data,
+    "authenticator revoked for "+subject);
+  loadStepup();
+}
 $("su-enroll").onclick=async()=>{
   const subject=$("su-subject").value.trim();
+  const authorizing=$("su-authorizing").value.trim();
+  await loadStepup();
+  let stepupToken=null;
+  if(Object.keys(stepupActive).length){
+    // Not bootstrap: an existing operator authorizes the new
+    // authenticator with a step-up bound to the new subject. The
+    // agent refuses without a named principal — say so here first,
+    // coachably, instead of after a round trip.
+    if(!authorizing){
+      $("su-result").textContent="FAIL — authorizing operator "+
+        "required: name an existing active operator above. "+
+        "Blank is first-operator bootstrap only.";
+      $("su-result").style.color="var(--red)";return;
+    }
+    stepupToken=await stepupPrompt(authorizing,"enroll-signer",
+      "stepup:"+subject,"",
+      "enroll authenticator for "+subject);
+    if(stepupToken===undefined)return;
+  }
   const {data}=await apiSigner("/api/stepup/enroll",{method:"POST",
     body:JSON.stringify({subject,
-      account:$("su-account").value.trim()||subject})});
+      account:$("su-account").value.trim()||subject,
+      authorizing_subject:authorizing||undefined,
+      stepup_token:stepupToken})});
   if(data.otpauth_uri){
     $("su-enroll-result").innerHTML=
       "<p class='note' style='color:var(--amber)'>Shown once — save it now. Scan the QR code with Microsoft or Google Authenticator (add account → scan), then confirm with the current 6-digit code below. Do not screenshot this panel.</p>"+

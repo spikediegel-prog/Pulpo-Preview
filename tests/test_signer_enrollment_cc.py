@@ -335,5 +335,34 @@ class TestCli(unittest.TestCase):
                           (result.stdout + result.stderr).lower())
 
 
+class TestStepupStaticWiring(unittest.TestCase):
+    """CC authenticator enroll/revoke must wire step-up (2026-12-19).
+
+    Bootstrap worked; second-operator enrollment was impossible
+    because the static handler never sent authorizing_subject or a
+    step-up token, and no revoke UI existed. These assertions pin
+    the wiring the agent contract requires.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (ROOT / "installer" / "html-control-center" /
+                    "static" / "index.html").read_text()
+
+    def test_enroll_sends_authorizing_principal_and_token(self):
+        self.assertIn('id="su-authorizing"', self.html)
+        self.assertIn("authorizing_subject", self.html)
+        self.assertIn(
+            'stepupPrompt(authorizing,"enroll-signer",', self.html)
+        self.assertIn('"stepup:"+subject', self.html)
+
+    def test_revoke_button_wired_with_revoked_by_and_token(self):
+        self.assertIn("data-su-revoke", self.html)
+        self.assertIn('"/api/stepup/revoke"', self.html)
+        self.assertIn("revoked_by:by", self.html)
+        self.assertIn(
+            'stepupPrompt(by,"revoke-signer",', self.html)
+
+
 if __name__ == "__main__":
     unittest.main()
