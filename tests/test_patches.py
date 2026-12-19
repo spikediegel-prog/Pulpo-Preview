@@ -22,7 +22,7 @@ FIXTURE_LEDGER = """# Pulpo Patch Ledger — living ledger
 
 **Repo:** Ironnember/Pulpo1.0 (canonical). **Baseline main:** `aaa1ee8b` (2026-12-04). **Ledger started:** 2026-12-06 (evening).
 
-## Counts — current (2026-12-16)
+## Counts — current (2026-12-18)
 
 | Bucket | Current |
 |---|---|
@@ -44,12 +44,15 @@ FIXTURE_LEDGER = """# Pulpo Patch Ledger — living ledger
 
 ### Update pass (2026-12-16, ~20:01 MST) — canonical house-cleaning, open total 54
 
-## Reconciliation — all 54 open PRs (2026-12-16)
+### Update pass (2026-12-18, ~19:59 MST) — #455 arrived, open total 55
+
+## Reconciliation — all 55 open PRs (2026-12-18)
 
 | Opened | PR | Title (verbatim) |
 |---|---|---|
 | 2026-08-27 | #35 | Research: reconcile emerging agent authorization standards with Pulpo |
 | 2026-09-24 | #267 | feat: add portable GPU audit integrity acceleration |
+| 2026-12-18 | #455 | Stage Grok production-access incident replay (preparation fixture) |
 """
 
 
@@ -71,10 +74,10 @@ class TestPatchStore(unittest.TestCase):
         self.assertEqual(counts["bucket_b"], {"total": 86, "merged": 42, "open": 44})
         self.assertEqual(counts["bucket_c"], {"entries": 11, "merged_side": 6, "open": 5})
         self.assertEqual(counts["grand_total"], 155)
-        self.assertEqual(counts["open_prs_total"], 54)
+        self.assertEqual(counts["open_prs_total"], 55)
         self.assertEqual(
             len(self.store["watchlist_a"]) + len(self.store["watchlist_b"])
-            + 1 + len(self.store["other_open"]), 54)
+            + 1 + len(self.store["other_open"]), 55)
         self.assertEqual(
             counts["bucket_a"]["total"] + counts["bucket_b"]["total"], 155)
 
@@ -112,8 +115,8 @@ class TestPatchStore(unittest.TestCase):
     def test_summary_text_states_snapshot(self):
         text = patches_mod.summary_text(self.store)
         self.assertIn("155 distinct items", text)
-        self.assertIn("54", text)
-        self.assertIn("Snapshot as of 2026-12-16", text)
+        self.assertIn("55", text)
+        self.assertIn("Snapshot as of 2026-12-18", text)
         self.assertIn("Not live GitHub data", text)
 
     def test_tampered_store_fails_verification(self):
@@ -147,16 +150,16 @@ class TestPatchStoreGenerator(unittest.TestCase):
     def test_parse_reconciliation(self):
         generator = load_generator()
         stated, rows = generator.parse_reconciliation(FIXTURE_LEDGER)
-        self.assertEqual(stated, 54)
-        self.assertEqual([row["pr"] for row in rows], [35, 267])
+        self.assertEqual(stated, 55)
+        self.assertEqual([row["pr"] for row in rows], [35, 267, 455])
 
     def test_parse_last_pass_takes_latest(self):
         generator = load_generator()
         date, note = generator.parse_last_pass(FIXTURE_LEDGER)
-        self.assertEqual(date, "2026-12-16")
+        self.assertEqual(date, "2026-12-18")
         self.assertEqual(
             note,
-            "Update pass 2026-12-16, ~20:01 MST — canonical house-cleaning, open total 54")
+            "Update pass 2026-12-18, ~19:59 MST — #455 arrived, open total 55")
 
 
 if __name__ == "__main__":

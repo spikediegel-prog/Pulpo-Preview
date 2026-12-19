@@ -3,8 +3,8 @@
   "baseline_main": "aaa1ee8b",
   "baseline_main_date": "2026-12-04",
   "ledger_started": "2026-12-06",
-  "last_verified": "2026-12-16",
-  "last_verified_note": "Update pass 2026-12-16, ~20:01 MST \u2014 canonical house-cleaning, open total 54",
+  "last_verified": "2026-12-18",
+  "last_verified_note": "Update pass 2026-12-18, ~19:59 MST \u2014 #455 arrived, open total 55",
   "counts": {
     "bucket_a": {
       "total": 69,
@@ -22,7 +22,7 @@
       "open": 5
     },
     "grand_total": 155,
-    "open_prs_total": 54
+    "open_prs_total": 55
   },
   "blocked": {
     "blocker": "Commits must have verified signatures",
@@ -434,6 +434,11 @@
       "opened": "2026-09-24",
       "pr": 267,
       "title": "feat: add portable GPU audit integrity acceleration"
+    },
+    {
+      "opened": "2026-12-18",
+      "pr": 455,
+      "title": "Stage Grok production-access incident replay (preparation fixture)"
     }
   ]
 }
