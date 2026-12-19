@@ -128,6 +128,46 @@ nav button.active{background:linear-gradient(145deg,#7c3aed,#6d28d9);color:#fff;
 .load-val svg{width:14px;height:14px;color:var(--purple2);display:block}
 .load-val .per{font-size:11px;opacity:.75;letter-spacing:.04em}
 .load-legend{max-width:640px;line-height:1.55}
+/* Status lists: fixed columns so ACTIVE/PENDING/REVOKED and the
+   action buttons line up row to row (authenticators, deployment
+   lanes, signer table) instead of ragged inline text. */
+.status-list{margin-top:6px}
+.status-row{display:grid;align-items:center;gap:12px;padding:8px 0;
+  border-bottom:1px solid #28223a;
+  grid-template-columns:minmax(130px,1.1fr) 118px minmax(0,2fr) auto;
+  grid-template-areas:"name pill detail action"}
+.status-row:last-child{border-bottom:none}
+.status-row.no-action{grid-template-columns:minmax(130px,1.1fr) 118px minmax(0,2fr);
+  grid-template-areas:"name pill detail"}
+.status-name{grid-area:name;font-family:"IBM Plex Mono",monospace;font-size:13px;
+  font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.status-name .hash{display:block;font-weight:400;white-space:normal}
+.status-pill{grid-area:pill;justify-self:start;min-width:104px;text-align:center;
+  text-transform:uppercase}
+.status-detail{grid-area:detail;color:var(--muted);font-family:"IBM Plex Mono",monospace;
+  font-size:12px;line-height:1.5;min-width:0}
+.status-action{grid-area:action;justify-self:end}
+.row-actions{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+.row-actions button,.status-action button{margin:0;padding:6px 14px;font-size:13px}
+.st-active,.st-wired{background:rgba(57,255,20,.10);color:#39ff14;
+  border:1px solid rgba(57,255,20,.45)}
+.st-pending,.st-unknown{background:rgba(251,191,36,.13);color:var(--amber);
+  border:1px solid rgba(251,191,36,.4)}
+.st-revoked,.st-locked{background:rgba(248,113,113,.13);color:var(--red);
+  border:1px solid rgba(248,113,113,.4)}
+.st-off{background:rgba(167,159,192,.10);color:var(--muted);
+  border:1px solid rgba(167,159,192,.35)}
+table.signer-table td{vertical-align:middle}
+table.signer-table th:nth-child(4),table.signer-table td:nth-child(4){width:132px}
+table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
+  width:212px;text-align:right}
+@media(max-width:640px){
+  .status-row{grid-template-columns:minmax(0,1fr) auto;
+    grid-template-areas:"name pill" "detail action"}
+  .status-row.no-action{grid-template-columns:minmax(0,1fr) auto;
+    grid-template-areas:"name pill" "detail detail"}
+  .status-pill{min-width:92px}
+}
 @media(max-width:640px){main{padding:18px}header{padding:16px 18px}.posture{display:none}}
 </style>
 </head>
@@ -768,6 +808,13 @@ function signerVerdict(el,data,okText){
   }
 }
 
+function statusPill(state){
+  const key=String(state||"unknown").toLowerCase().replace(/[^a-z-]/g,"");
+  const cls=["active","wired","pending","revoked","locked","off"].includes(key)?
+    key:"unknown";
+  return `<span class="pill status-pill st-${cls}">${esc(String(state||"UNKNOWN").toUpperCase())}</span>`;
+}
+
 async function loadDeployment(){
   try{
     const {data}=await apiSigner("/api/deployment");
@@ -775,14 +822,13 @@ async function loadDeployment(){
     pill.textContent=(data.verdict||"UNKNOWN").toLowerCase().replaceAll("_"," ");
     pill.className="pill "+(data.verdict==="PASS"?"pass":
       data.verdict==="PASS_WITH_BOUNDARIES"?"bound":"fail");
-    const lanes=Object.entries(data.lanes||{}).map(([name,lane])=>{
-      const color=lane.state==="wired"?"#39ff14":
-        lane.state==="off"?"var(--muted)":"var(--amber)";
-      return `<div><span style="color:${color}">●</span> ${esc(name)}: ${esc(lane.state)} <span class="hash">${esc(lane.detail||"")}</span></div>`;
-    }).join("");
+    const lanes=Object.entries(data.lanes||{}).map(([name,lane])=>
+      `<div class="status-row no-action"><span class="status-name">${esc(name)}</span>${statusPill(lane.state)}<span class="status-detail">${esc(lane.detail||"")}</span></div>`
+    ).join("");
     $("deployment-status").innerHTML=
       `<div>${esc(data.verdict||"UNKNOWN")}${data.deployment?" · "+esc(data.deployment):""}${data.generation!=null?" · generation "+esc(data.generation):""}</div>`+
-      (data.detail?`<div class="hash">${esc(data.detail)}</div>`:"")+lanes+
+      (data.detail?`<div class="hash">${esc(data.detail)}</div>`:"")+
+      (lanes?`<div class="status-list">${lanes}</div>`:"")+
       (data.boundary?`<div class="hash">boundary: ${esc(data.boundary)}</div>`:"");
   }catch(e){ $("deployment-status").textContent="UNKNOWN — deployment status unavailable"; }
 }
@@ -915,7 +961,6 @@ function renderAccountsRoster(data){
   const signers=Object.values((data.signers||{}).signers||{});
   const creds=Object.values((data.stepup||{}).credentials||{});
   const signerRows=signers.map(sg=>{
-    const statusColor=sg.status==="active"?"#39ff14":"var(--red)";
     const bounds=(sg.bounds.verbs||[]).join(", ")+
       ((sg.bounds.target_prefixes||[]).length?
         " → "+sg.bounds.target_prefixes.join(", "):"")+
@@ -926,15 +971,15 @@ function renderAccountsRoster(data){
     return `<tr><td>${esc(sg.signer_id)}<br><span class="hash">${esc(sg.kind)} · fp ${esc(sg.fingerprint_short)}</span></td>
       <td>${esc(sg.identity)}<br><span class="hash">enrolled by ${esc(sg.enrolled_by)} · generation ${esc(sg.generation)}</span>${boundaries}</td>
       <td>${esc(bounds)}</td>
-      <td style="color:${statusColor};font-weight:700">${esc(sg.status.toUpperCase())}${revoked}</td>
-      <td>${sg.status==="active"?(sg.kind==="webauthn_passkey"?`<button data-test-signer="${esc(sg.signer_id)}" style="margin:0 6px 0 0;padding:6px 12px">Test signer</button>`:"")+`<button data-revoke="${esc(sg.signer_id)}" style="margin:0;padding:6px 12px">Revoke</button>`:"—"}</td></tr>`;
+      <td>${statusPill(sg.status)}${revoked}</td>
+      <td><div class="row-actions">${sg.status==="active"?(sg.kind==="webauthn_passkey"?`<button data-test-signer="${esc(sg.signer_id)}">Test signer</button>`:"")+`<button data-revoke="${esc(sg.signer_id)}">Revoke</button>`:"—"}</div></td></tr>`;
   }).join("")||'<tr><td colspan="5">No signers enrolled yet.</td></tr>';
-  const credRows=creds.map(c=>
-    `<div>${esc(c.subject)} · ${esc(c.method)} · <strong style="color:${c.status==="active"?"#39ff14":"var(--red)"}">${esc(c.status.toUpperCase())}</strong>${c.locked?' · <span style="color:var(--amber)">LOCKED</span>':""} · recovery codes left ${esc(c.recovery_codes_remaining)}${c.last_stepup_at?" · last step-up "+esc(new Date(c.last_stepup_at*1000).toLocaleString()):""} <button data-su-revoke="${esc(c.subject)}" data-su-status="${esc(c.status)}" style="margin:0;padding:4px 10px">Revoke</button></div>`
-  ).join("")||'<div class="note">No authenticators enrolled yet.</div>';
+  const credRows=creds.length?`<div class="status-list">`+creds.map(c=>
+    `<div class="status-row"><span class="status-name">${esc(c.subject)}<span class="hash">${esc(c.method)}</span></span>${statusPill(c.locked?"locked":c.status)}<span class="status-detail">${c.locked?esc(c.status.toUpperCase())+" · ":""}recovery codes left ${esc(c.recovery_codes_remaining)}${c.last_stepup_at?" · last step-up "+esc(new Date(c.last_stepup_at*1000).toLocaleString()):""}</span><span class="status-action"><button data-su-revoke="${esc(c.subject)}" data-su-status="${esc(c.status)}">Revoke</button></span></div>`
+  ).join("")+`</div>`:'<div class="note">No authenticators enrolled yet.</div>';
   $("acct-roster").innerHTML=
     `<h2 style="margin-top:22px">Signers</h2>
-     <table><thead><tr><th>Signer</th><th>Identity</th><th>Bounds</th><th>Status</th><th>Action</th></tr></thead>
+     <table class="signer-table"><thead><tr><th>Signer</th><th>Identity</th><th>Bounds</th><th>Status</th><th style="text-align:right">Action</th></tr></thead>
      <tbody>${signerRows}</tbody></table>
      <h2 style="margin-top:22px">Authenticators</h2>${credRows}
      <p class="note" id="acct-action-note"></p>`;

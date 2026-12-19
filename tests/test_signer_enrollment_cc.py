@@ -496,6 +496,46 @@ class TestStepupStaticWiring(unittest.TestCase):
             'stepupPrompt(by,"revoke-signer",', self.html)
 
 
+class TestStatusAlignmentStatic(unittest.TestCase):
+    """Status lists share one fixed grid (2026-12-19).
+
+    ACTIVE/PENDING/REVOKED and Revoke buttons were ragged inline
+    text in the authenticator list; deployment lanes and the
+    signer table had the same shape. Pin the shared grid classes
+    and pill helper so rows cannot drift apart again.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (ROOT / "installer" / "html-control-center" /
+                    "static" / "index.html").read_text()
+
+    def test_fixed_grid_columns_and_pills(self):
+        self.assertIn(".status-row{display:grid", self.html)
+        self.assertIn(
+            'grid-template-areas:"name pill detail action"', self.html)
+        self.assertIn(".status-pill{", self.html)
+        for cls in ("st-active", "st-pending", "st-revoked",
+                    "st-wired", "st-off", "st-unknown"):
+            self.assertIn("." + cls, self.html)
+        self.assertIn("function statusPill(state)", self.html)
+
+    def test_all_three_lists_use_the_grid(self):
+        # Authenticator rows, deployment lanes, signer table.
+        self.assertIn('class="status-row"', self.html)
+        self.assertIn('class="status-row no-action"', self.html)
+        self.assertIn('class="signer-table"', self.html)
+        self.assertIn("statusPill(c.locked", self.html)
+        self.assertIn("statusPill(lane.state)", self.html)
+        self.assertIn("statusPill(sg.status)", self.html)
+        self.assertIn('class="row-actions"', self.html)
+
+    def test_responsive_narrow_stack(self):
+        self.assertIn(
+            'grid-template-areas:"name pill" "detail action"',
+            self.html)
+
+
 class TestWebAuthnTestSigner(CcBase):
     """CC test-signer assertion surface (Lane 1, 2026-12-19).
 
