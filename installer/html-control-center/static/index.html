@@ -59,6 +59,10 @@ td{padding:8px;word-break:normal;overflow-wrap:break-word;border-bottom:1px soli
 .trusted{color:var(--green);font-weight:600}.suspect{color:var(--amber);font-weight:600}.untrusted{color:var(--red);font-weight:600}
 .diff-from{color:var(--red)}.diff-to{color:var(--green)}
 .chips{display:flex;gap:8px;flex-wrap:wrap}.chip{background:var(--surface2);border:1px solid var(--line);border-radius:999px;padding:4px 12px;font-family:'IBM Plex Mono',monospace;font-size:12.5px}
+.boundaries{margin:6px 0 10px;font-size:13px;color:var(--muted)}
+.boundaries summary{cursor:pointer;color:var(--purple);font-weight:600}
+.boundaries ul{margin:6px 0 0;padding-left:18px}
+.boundaries li{margin:3px 0}
 .note{color:var(--muted);font-size:12.5px;line-height:1.55;margin-top:10px;max-width:720px}
 .receipt{padding:12px 0;border-bottom:1px dashed #2b2540}
 .receipt:last-child{border-bottom:none}
@@ -530,7 +534,8 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
     <section class="verdict">
       <div>
         <div class="big" id="signer-health">UNKNOWN</div>
-        <div class="note" style="margin:0">Durable signer enrollment. Public material + bounds only — enrollment grants nothing by itself. The signer lane stays off until deployment enables it, and the permit gate still decides every act.</div>
+        <div class="note" style="margin:0">Enrollment grants nothing. The permit gate decides every act.</div>
+        <details class="boundaries"><summary>Boundaries</summary><ul><li>Public material and bounds only.</li><li>Signer lane stays off until deployment enables it.</li></ul></details>
       </div>
       <span class="pill bound" id="signer-health-pill">checking</span>
     </section>
@@ -538,7 +543,7 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
     <section class="card wide">
       <h2>Enrolled signers <span class="pill pass">hash-chained store</span></h2>
       <div id="signer-summary" class="note">Loading…</div>
-      <p class="note">Names and credential IDs are not shown here. The roster lives in <strong>Accounts</strong>, behind an authenticator step-up — a glance at this screen shows counts and health, never who the signers are.</p>
+      <p class="note">Counts only here. Names live in <strong>Accounts</strong>, behind a step-up code.</p>
       <p class="note" id="signer-note"></p>
       <button id="signer-refresh">Refresh signers</button>
     </section>
@@ -546,7 +551,8 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
     <div class="card-row-2" style="margin-top:18px">
       <section class="card">
         <h2>Enroll certificate <span class="pill pass">X.509 / RSA / ECDSA</span></h2>
-        <p class="note" style="margin-top:0">Paste the leaf and your CA certificate. Public certificates only — a private key is refused by name. Keep private keys in your CA, HSM, or device.</p>
+        <p class="note" style="margin-top:0">Public certificates only. Private keys stay in your CA, HSM, or device.</p>
+        <details class="boundaries"><summary>Boundaries</summary><ul><li>Paste the leaf and your CA certificate.</li><li>A private key is refused by name.</li></ul></details>
         <label>Signer ID</label><input id="sx-id" placeholder="svc-1" autocomplete="off" spellcheck="false">
         <label>Enrolled by (named human)</label><input id="sx-by" placeholder="operator name" autocomplete="off" spellcheck="false">
         <label>Expected identity (SAN URI / DNS / email / UPN)</label><input id="sx-identity" placeholder="spiffe://customer.example/svc-1" autocomplete="off" spellcheck="false">
@@ -563,7 +569,8 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
 
       <section class="card">
         <h2>Enroll passkey <span class="pill pass">biometric-or-PIN unlock</span></h2>
-        <p class="note" style="margin-top:0">Your fingerprint, face, or PIN unlock stays on your device. Pulpo receives only the attestation — never a fingerprint, face, or template. UV proves unlock happened, not which method.</p>
+        <p class="note" style="margin-top:0">Unlock stays on your device. Pulpo never sees fingerprint, face, or template.</p>
+        <details class="boundaries"><summary>Boundaries</summary><ul><li>Pulpo receives only the attestation.</li><li>UV proves unlock happened, not which method.</li></ul></details>
         <label>Signer ID</label><input id="sw-id" placeholder="operator-passkey" autocomplete="off" spellcheck="false">
         <label>Enrolled by (named human)</label><input id="sw-by" placeholder="operator name" autocomplete="off" spellcheck="false">
         <div class="row"><div><label>Verbs (comma separated)</label><input id="sw-verbs" value="append"></div>
@@ -574,10 +581,11 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
           <option value="synced">Allow synced passkey (boundary stated)</option>
         </select></div></div>
         <button id="sw-enroll">Enroll passkey on this device</button>
-        <p class="note" id="sw-result">Needs a secure context: this page on localhost, or the trusted HTTPS Control Center origin. A raw captive-portal page cannot run this ceremony.</p>
+        <p class="note" id="sw-result">Needs localhost or trusted HTTPS. A captive-portal page cannot run this.</p>
 
         <h2 style="margin-top:26px">Captive-portal front door <span class="pill bound" id="portal-pill">checking</span></h2>
-        <p class="note" style="margin-top:0">For the setup network only: issue a one-time code, show it on the box, and the person enrolling connects like hotel WiFi, enters the code, then finishes here on the trusted page. The portal itself takes no certificates, keys, or fingerprints.</p>
+        <p class="note" style="margin-top:0">Setup network only. One-time code, then finish on this trusted page.</p>
+        <details class="boundaries"><summary>Boundaries</summary><ul><li>Show the code on the box; the person connects like hotel WiFi and enters it.</li><li>The portal takes no certificates, keys, or fingerprints.</li></ul></details>
         <label>Code issued by (named human)</label><input id="portal-by" placeholder="operator name" autocomplete="off" spellcheck="false">
         <div class="row"><div><label>Ceiling verbs</label><input id="portal-verbs" value="append"></div>
         <div><label>Ceiling target prefixes</label><input id="portal-targets" value="audit/"></div></div>
@@ -590,18 +598,20 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
 
     <section class="card wide" style="margin-top:18px">
       <h2>Deployment <span class="pill bound" id="deployment-pill">checking</span></h2>
-      <p class="note" style="margin-top:0">Assembled from the one deployment config file. Lanes narrow only; a lane that cannot build reads UNKNOWN and denies. Authentication establishes identity — the permit remains the authority boundary.</p>
+      <p class="note" style="margin-top:0">One config file. A lane that cannot build denies.</p>
+      <details class="boundaries"><summary>Boundaries</summary><ul><li>Lanes narrow only; a failed lane reads UNKNOWN.</li><li>Authentication establishes identity. The permit remains the authority boundary.</li></ul></details>
       <div id="deployment-status" class="note">Checking deployment…</div>
     </section>
 
     <section class="card wide" style="margin-top:18px">
       <h2>Authenticator step-up <span class="pill bound">Microsoft / Google Authenticator · step-up only</span></h2>
-      <p class="note" style="margin-top:0">A code from your authenticator app confirms it's you before sensitive actions — enrolling or revoking a signer, widening bounds, break-glass. It never signs an act and never grants authority by itself: signature, four checks, and the permit gate still decide. Honest limit: a code proves you held the phone in that 30-second window; it does not bind to one exact action. Enterprise route is your IdP's MFA (Entra push with number matching, Okta, Google) verified at the seam — Pulpo then holds no secret.</p>
+      <p class="note" style="margin-top:0">A code confirms it's you before sensitive actions. It never signs or grants authority.</p>
+      <details class="boundaries"><summary>Boundaries</summary><ul><li>Required for enrolling/revoking signers, widening bounds, break-glass.</li><li>Signature, four checks, and the permit gate still decide.</li><li>Honest limit: a code proves you held the phone in that 30-second window; it does not bind to one exact action.</li><li>Enterprise route: your IdP's MFA (Entra, Okta, Google) verified at the seam — Pulpo then holds no secret.</li></ul></details>
       <div id="stepup-status" class="note">Checking authenticator status…</div>
       <div class="row"><div><label>Subject (named human)</label><input id="su-subject" placeholder="operator name" autocomplete="off" spellcheck="false"></div>
       <div><label>Account label</label><input id="su-account" placeholder="operator@customer.example" autocomplete="off" spellcheck="false"></div></div>
-      <label>Authorizing operator (existing active authenticator — required once one is enrolled; blank only for first-operator bootstrap)</label>
-      <input id="su-authorizing" placeholder="existing operator name" autocomplete="off" spellcheck="false">
+      <label>Authorizing operator (required once one is enrolled)</label>
+      <input id="su-authorizing" placeholder="existing operator — blank only for first operator" autocomplete="off" spellcheck="false">
       <button id="su-enroll">Enroll authenticator</button>
       <div id="su-enroll-result"></div>
       <label>Confirmation code — current 6-digit code from the app, not a recovery code</label>
@@ -869,8 +879,10 @@ async function loadSigners(){
       `<div>${esc(kind)}: ${esc(k.active)} active · ${esc(k.revoked)} revoked</div>`).join("");
     $("signer-summary").innerHTML=
       `<div><strong>${esc(c.active??0)} active</strong> · ${esc(c.revoked??0)} revoked · ${esc(c.total??0)} total</div>`+kinds;
-    $("signer-note").textContent=(data.detail?data.detail+" · ":"")+
-      (data.boundary||data.gap_note||"");
+    const noteBits=[data.detail,data.boundary||data.gap_note].filter(Boolean);
+    $("signer-note").innerHTML="Enrollment is configuration, not authority."+
+      (noteBits.length?`<details class="boundaries"><summary>Boundaries</summary><ul>`+
+        noteBits.map(b=>`<li>${esc(b)}</li>`).join("")+`</ul></details>`:"");
   }catch(e){
     health.textContent="UNKNOWN";health.style.color="var(--amber)";
     $("signer-note").textContent="Signer store unreachable from this page. UNKNOWN — not a pass.";
@@ -898,7 +910,7 @@ async function loadStepup(){
     $("stepup-status").innerHTML=(c.total?
       `<div><strong>${esc(c.active)} active</strong> · ${esc(c.pending)} pending · ${esc(c.revoked)} revoked${c.locked?' · <span style="color:var(--amber)">'+esc(c.locked)+' LOCKED</span>':""}</div>`+
       `<div class="hash">${esc(data.boundary||"")}</div>`
-      :"No authenticator enrolled yet. Enroll one to require a code before enrolling/revoking signers — until then those actions are not step-up gated, so first setup cannot brick itself.");
+      :"No authenticator yet. Enroll/revoke are not step-up gated until the first enrollment, so setup cannot brick itself.");
   }catch(e){$("stepup-status").textContent="Authenticator status UNKNOWN — not a pass.";}
 }
 function stepupPrompt(subject,purpose,signerId,extra,label){
@@ -906,7 +918,7 @@ function stepupPrompt(subject,purpose,signerId,extra,label){
     if(!stepupAnyActive){resolve(null);return;}
     const backdrop=$("stepup-modal-backdrop");
     $("stepup-modal-detail").textContent=
-      "Confirm it's you to "+label+". Enter the current code from Microsoft or Google Authenticator. This confirms presence only — it does not sign or approve the act by itself.";
+      "Confirm it's you to "+label+". Enter the current Microsoft/Google code. Presence only — it does not sign or approve.";
     $("stepup-modal-code").value="";
     $("stepup-modal-result").textContent="";
     backdrop.style.display="flex";
@@ -965,8 +977,10 @@ function renderAccountsRoster(data){
       ((sg.bounds.target_prefixes||[]).length?
         " → "+sg.bounds.target_prefixes.join(", "):"")+
       (sg.bounds.max_amount!=null?" · cap "+sg.bounds.max_amount:"");
-    const boundaries=(sg.boundaries||[]).map(b=>
-      `<div class="hash">boundary: ${esc(b)}</div>`).join("");
+    const boundaries=(sg.boundaries||[]).length?
+      `<details class="boundaries"><summary>boundaries</summary>`+
+      (sg.boundaries||[]).map(b=>`<div class="hash">${esc(b)}</div>`).join("")+
+      `</details>`:"";
     const revoked=sg.revoked?`<div class="hash">revoked by ${esc(sg.revoked.by)}: ${esc(sg.revoked.reason)}</div>`:"";
     return `<tr><td>${esc(sg.signer_id)}<br><span class="hash">${esc(sg.kind)} · fp ${esc(sg.fingerprint_short)}</span></td>
       <td>${esc(sg.identity)}<br><span class="hash">enrolled by ${esc(sg.enrolled_by)} · generation ${esc(sg.generation)}</span>${boundaries}</td>
