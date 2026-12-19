@@ -790,10 +790,49 @@ async function loadSigners(){
         <td>${esc(sg.identity)}<br><span class="hash">enrolled by ${esc(sg.enrolled_by)} · generation ${esc(sg.generation)}</span>${boundaries}</td>
         <td>${esc(bounds)}</td>
         <td style="color:${statusColor};font-weight:700">${esc(sg.status.toUpperCase())}${revoked}</td>
-        <td>${sg.status==="active"?`<button data-revoke="${esc(sg.signer_id)}" style="margin:0;padding:6px 12px">Revoke</button>`:"—"}</td></tr>`;
+        <td>${sg.status==="active"?(sg.kind==="webauthn_passkey"?`<button data-test-signer="${esc(sg.signer_id)}" style="margin:0 6px 0 0;padding:6px 12px">Test signer</button>`:"")+`<button data-revoke="${esc(sg.signer_id)}" style="margin:0;padding:6px 12px">Revoke</button>`:"—"}</td></tr>`;
     }).join("")||'<tr><td colspan="5">No signers enrolled yet. Enroll a certificate or passkey — enrollment grants nothing by itself.</td></tr>';
     $("signer-note").textContent=(data.detail?data.detail+" · ":"")+
       (data.gap_note||"");
+
+    document.querySelectorAll("[data-test-signer]").forEach(btn=>{
+      btn.onclick=async()=>{
+        const id=btn.dataset.testSigner;
+        const note=$("signer-note");
+        if(!window.PublicKeyCredential||!window.isSecureContext){
+          note.textContent="UNKNOWN — WebAuthn needs a secure context (localhost or trusted HTTPS origin).";
+          note.style.color="var(--amber)";return;
+        }
+        const subject=prompt("Test signer "+id+"? Subject must name the signer being tested:",id);
+        if(!subject)return;
+        try{
+          const opt=await apiSigner("/api/signers/webauthn/test-options",
+            {method:"POST",body:JSON.stringify({signer_id:id,subject})});
+          if(!opt.data.options){signerVerdict(note,opt.data);return;}
+          const options=opt.data.options;
+          options.challenge=b64uToBuf(options.challenge);
+          options.allowCredentials=(options.allowCredentials||[]).map(c=>({...c,id:b64uToBuf(c.id)}));
+          note.textContent="Confirm it's you for test-signer "+id+" — fingerprint / face / PIN unlock on this device. Test grants nothing.";
+          note.style.color="var(--muted)";
+          const cred=await navigator.credentials.get({publicKey:options});
+          const finish={pending_id:opt.data.pending_id,
+            credential_id:bufToB64u(cred.rawId),
+            authenticator_data:bufToB64u(cred.response.authenticatorData),
+            client_data_json:bufToB64u(cred.response.clientDataJSON),
+            signature:bufToB64u(cred.response.signature)};
+          if(cred.response.userHandle)
+            finish.user_handle=bufToB64u(cred.response.userHandle);
+          const {data}=await apiSigner("/api/signers/webauthn/test-verify",
+            {method:"POST",body:JSON.stringify(finish)});
+          signerVerdict(note,data,"test assertion verified for "+id);
+          if(data.reason)note.textContent+=" ("+data.reason+")";
+          loadSigners();
+        }catch(e){
+          note.textContent="FAIL — test ceremony did not complete: "+e.message;
+          note.style.color="var(--red)";
+        }
+      };
+    });
     document.querySelectorAll("[data-revoke]").forEach(btn=>{
       btn.onclick=async()=>{
         const id=btn.dataset.revoke;

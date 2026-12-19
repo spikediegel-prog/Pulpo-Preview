@@ -920,6 +920,7 @@ class SignerService:
         self.origin = origin or os.environ.get(
             "PULPO_WEBAUTHN_ORIGIN", f"http://localhost:{port}")
         self._pending = {}
+        self._pending_test = {}
         self._lock = threading.RLock()
         self.import_error = None
         try:
@@ -928,7 +929,9 @@ class SignerService:
             from pulpo import signer_enrollment as enrollment
             from pulpo.captive_portal import CaptivePortal
             from pulpo.signer_adapters import (
-                Bounds, WebAuthnPolicy, enroll_webauthn_credential,
+                Bounds, SignedAct, WebAuthnPolicy,
+                enroll_webauthn_credential,
+                webauthn_authentication_options,
                 webauthn_registration_options)
             self._enrollment = enrollment
             self._stepup = stepup
@@ -937,6 +940,9 @@ class SignerService:
             self._WebAuthnPolicy = WebAuthnPolicy
             self._enroll_webauthn = enroll_webauthn_credential
             self._registration_options = webauthn_registration_options
+            self._authentication_options = \
+                webauthn_authentication_options
+            self._SignedAct = SignedAct
             self._CaptivePortal = CaptivePortal
         except Exception as exc:  # surface UNKNOWN, never invent
             self.import_error = str(exc)
@@ -1250,6 +1256,125 @@ class SignerService:
                           "unlock on device, not which; template "
                           "never left the device."}
 
+    def _test_signer_record(self, signer_id):
+        reading = self.reading()
+        record = (reading.get("signers") or {}).get(signer_id)
+        if record is None:
+            raise ValueError(f"unknown signer {signer_id!r}")
+        if record.get("kind") != "webauthn_passkey":
+            raise ValueError(
+                "test signer supports WebAuthn signers only; "
+                f"{signer_id!r} is {record.get('kind')}")
+        if record.get("status") != "active":
+            raise ValueError(f"signer {signer_id!r} is not active")
+        return record
+
+    def webauthn_test_options(self, payload):
+        """Start a stated test assertion; grants nothing.
+
+        Subject must name the signer being tested -- naming a
+        different subject refuses before any ceremony, so evidence
+        can never imply another human/signer authenticated. The
+        challenge binds the exact stated test payload (subject,
+        purpose, nonce, expiry) inside the signed act.
+        """
+        signer_id = str(payload.get("signer_id") or "")
+        subject = str(payload.get("subject") or signer_id)
+        if subject != signer_id:
+            raise ValueError(
+                "wrong subject: test subject must name the signer "
+                f"being tested ({signer_id!r}), not {subject!r}")
+        record = self._test_signer_record(signer_id)
+        store = self._store().load()
+        registry = store.registry()
+        reg = registry._signers.get(signer_id)
+        if reg is None:
+            raise ValueError(f"signer {signer_id!r} not in registry")
+        bounds = reg.bounds
+        inner = getattr(reg.adapter, "_inner", reg.adapter)
+        if not bounds.verbs:
+            raise ValueError(
+                "signer bounds name no verbs; test act cannot sit "
+                "inside signed bounds")
+        now_ns = time.time_ns()
+        act = {
+            "verb": bounds.verbs[0],
+            "target": (bounds.target_prefixes[0]
+                       if bounds.target_prefixes else "test-signer"),
+            "purpose": "test-signer",
+            "subject": subject,
+            "nonce": secrets.token_urlsafe(18),
+        }
+        if bounds.max_amount is not None:
+            act["amount"] = 0
+        signed = self._SignedAct(
+            act=act, signer_id=signer_id,
+            adapter_kind="webauthn_passkey",
+            key_id=reg.adapter.key_id, bounds=bounds,
+            issued_at_ns=now_ns,
+            expires_at_ns=now_ns + 300_000_000_000,
+            generation=int(record.get("generation") or 0),
+            signature="")
+        options = self._authentication_options(
+            rp_id=self.rp_id, payload=signed.payload(),
+            credential_id=inner.credential_id,
+            policy=inner.policy, timeout_ms=120000)
+        pending_id = secrets.token_urlsafe(24)
+        with self._lock:
+            self._pending_test = {
+                k: v for k, v in self._pending_test.items()
+                if v["expires_at"] > time.time()}
+            self._pending_test[pending_id] = {
+                "signed": signed, "subject": subject,
+                "expires_at": time.time() + 300}
+        return {"pending_id": pending_id, "options": options,
+                "subject": subject, "purpose": "test-signer",
+                "detail": "Test assertion only: UV proves "
+                          "biometric-or-PIN unlock on device, not "
+                          "which; grants nothing."}
+
+    def webauthn_test_verify(self, payload):
+        pending_id = payload.get("pending_id")
+        with self._lock:
+            pending = self._pending_test.pop(pending_id, None)
+        if pending is None or pending["expires_at"] <= time.time():
+            raise ValueError(
+                "test ceremony expired, unknown, or already used; "
+                "start again (replayed assertions refuse)")
+        signed = pending["signed"]
+        envelope = {
+            "credential_id": payload.get("credential_id") or "",
+            "authenticator_data":
+                payload.get("authenticator_data") or "",
+            "client_data_json":
+                payload.get("client_data_json") or "",
+            "signature": payload.get("signature") or "",
+        }
+        if payload.get("user_handle"):
+            envelope["user_handle"] = payload["user_handle"]
+        import json as _json
+        signed = self._SignedAct(
+            **{**signed.__dict__,
+               "signature": _json.dumps(envelope).encode().hex()})
+        store = self._store().load()
+        verdict = store.registry().verify_act(
+            signed,
+            current_generation=self.current_generation())
+        return {
+            "verdict": ("PASS" if verdict.status == "OK"
+                        else verdict.status),
+            "reason": verdict.reason,
+            "subject": pending["subject"], "purpose": "test-signer",
+            "signer_id": signed.signer_id,
+            "detail": ("Assertion verified through enrolled "
+                       "adapter; sign counter recorded. UV proves "
+                       "biometric-or-PIN unlock, not which; test "
+                       "grants nothing."
+                       if verdict.status == "OK" else
+                       "Assertion did not verify; see reason. "
+                       "Nothing granted."),
+            "evidence": verdict.evidence}
+
     def revoke(self, payload):
         self._require_stepup(
             payload, "revoke-signer", payload.get("signer_id"),
@@ -1531,6 +1656,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(200, SIGNERS.enroll_webauthn(
                         payload, session_token if not self._authed()
                         else None))
+                if parsed.path in (
+                        "/api/signers/webauthn/test-options",
+                        "/api/signers/webauthn/test-verify"):
+                    if not self._authed():
+                        return self._json(401, {
+                            "error": "unauthorized",
+                            "detail": "test signer needs operator "
+                                      "token"})
+                    if parsed.path.endswith("test-options"):
+                        return self._json(
+                            200, SIGNERS.webauthn_test_options(payload))
+                    return self._json(
+                        200, SIGNERS.webauthn_test_verify(payload))
                 if parsed.path == "/api/signers/revoke":
                     if not self._authed():
                         return self._json(401, {
