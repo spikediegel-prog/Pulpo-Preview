@@ -364,5 +364,98 @@ class TestStepupStaticWiring(unittest.TestCase):
             'stepupPrompt(by,"revoke-signer",', self.html)
 
 
+class TestWebAuthnTestSigner(CcBase):
+    """CC test-signer assertion surface (Lane 1, 2026-12-19).
+
+    Enrollment worked live; no assertion-verify surface existed.
+    Synthetic authenticator only; no live ceremony claimed.
+    """
+
+    def setUp(self):
+        super().setUp()
+        import time as _time
+        self.auth = helpers.SyntheticAuthenticator()
+        credential = helpers.enroll_credential(self.auth)
+        now = _time.time_ns()
+        store = agent.SIGNERS._store()
+        store.enroll_webauthn(
+            signer_id="mike-hello", credential=credential,
+            bounds=helpers.BOUNDS,
+            validity={"not_before_ns": now - 1_000_000_000,
+                      "not_after_ns": now + 86400_000_000_000},
+            enrolled_by="spike")
+
+    def _options(self, subject="mike-hello"):
+        return self.request(
+            "POST", "/api/signers/webauthn/test-options",
+            {"signer_id": "mike-hello", "subject": subject})
+
+    def _assertion(self, options, flags=0x05, sign_count=6):
+        import base64 as _b64
+        challenge = _b64.urlsafe_b64decode(
+            options["challenge"] + "=" * (-len(options["challenge"]) % 4))
+        envelope = json.loads(bytes.fromhex(
+            self.auth.assertion_envelope(
+                flags=flags, sign_count=sign_count,
+                challenge=challenge)).decode())
+        return envelope
+
+    def test_assertion_pass_and_counter_recorded(self):
+        status, data, _ = self._options()
+        self.assertEqual(status, 200, data)
+        self.assertEqual(
+            data["options"]["userVerification"], "required")
+        envelope = self._assertion(data["options"])
+        status, data, _ = self.request(
+            "POST", "/api/signers/webauthn/test-verify",
+            {"pending_id": data["pending_id"], **envelope})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["verdict"], "PASS", data)
+        store = agent.SIGNERS._store().load()
+        self.assertEqual(
+            store.counter_for(envelope["credential_id"]), 6)
+
+    def test_wrong_subject_refused_before_ceremony(self):
+        status, data, _ = self._options(subject="lane0-nobody")
+        self.assertNotEqual(status, 200)
+        self.assertIn("wrong subject", json.dumps(data))
+
+    def test_uv_absent_refused(self):
+        status, data, _ = self._options()
+        envelope = self._assertion(data["options"], flags=0x01)
+        status, data, _ = self.request(
+            "POST", "/api/signers/webauthn/test-verify",
+            {"pending_id": data["pending_id"], **envelope})
+        self.assertEqual(data["verdict"], "REFUSED", data)
+
+    def test_counter_regression_and_replay_refused(self):
+        status, data, _ = self._options()
+        envelope = self._assertion(data["options"], sign_count=6)
+        body = {"pending_id": data["pending_id"], **envelope}
+        status, data, _ = self.request(
+            "POST", "/api/signers/webauthn/test-verify", body)
+        self.assertEqual(data["verdict"], "PASS", data)
+        # Replayed pending ceremony: single-use, refused.
+        status, data, _ = self.request(
+            "POST", "/api/signers/webauthn/test-verify", body)
+        self.assertNotEqual(status, 200)
+        self.assertIn("already used", json.dumps(data))
+        # Fresh ceremony, regressed counter: REFUSED.
+        status, data, _ = self._options()
+        envelope = self._assertion(data["options"], sign_count=6)
+        status, data, _ = self.request(
+            "POST", "/api/signers/webauthn/test-verify",
+            {"pending_id": data["pending_id"], **envelope})
+        self.assertEqual(data["verdict"], "REFUSED", data)
+
+    def test_static_wiring(self):
+        html = (ROOT / "installer" / "html-control-center" /
+                "static" / "index.html").read_text()
+        self.assertIn("data-test-signer", html)
+        self.assertIn("navigator.credentials.get", html)
+        self.assertIn("/api/signers/webauthn/test-options", html)
+        self.assertIn("/api/signers/webauthn/test-verify", html)
+
+
 if __name__ == "__main__":
     unittest.main()
