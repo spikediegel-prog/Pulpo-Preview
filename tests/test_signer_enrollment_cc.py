@@ -127,7 +127,11 @@ class TestSignerEndpoints(CcBase):
         self.assertEqual(data["signer"]["status"], "active")
         status, data, _ = self.request("GET", "/api/signers")
         self.assertEqual(status, 200)
-        self.assertIn("svc-1", data["signers"])
+        # Default reading is redacted: counts/status, no names.
+        self.assertTrue(data["redacted"])
+        self.assertEqual(data["counts"]["active"], 1)
+        self.assertNotIn("svc-1", json.dumps(data))
+        self.assertNotIn("Mike Diegel", json.dumps(data))
         status, data, _ = self.request(
             "POST", "/api/signers/revoke",
             {"signer_id": "svc-1", "revoked_by": "Mike Diegel",
@@ -194,6 +198,134 @@ class TestSignerEndpoints(CcBase):
             "attestation-unverified" in b
             for b in data["signer"]["boundaries"]))
 
+
+
+class TestAccountsManagement(CcBase):
+    def _seed_signer(self):
+        # Direct store seed (gate off): x509 enroll hits the Dev
+        # cryptography-version conformance gate, unrelated here.
+        from cryptography.hazmat.primitives.asymmetric.ed25519 \
+            import Ed25519PrivateKey
+        from cryptography.hazmat.primitives import serialization
+        from pulpo.signer_enrollment import SignerEnrollmentStore
+        public = Ed25519PrivateKey.generate().public_key(
+        ).public_bytes(serialization.Encoding.Raw,
+                       serialization.PublicFormat.Raw)
+        store = SignerEnrollmentStore(self.store_dir,
+                                      conformance_gate=False)
+        store.enroll_ed25519(
+            signer_id="svc-1", public_key=public,
+            bounds=agent.SIGNERS._bounds(
+                {"verbs": "append", "target_prefixes": "audit/"}),
+            validity=agent.SIGNERS._validity({"validity_days": 365}),
+            enrolled_by="Mike Diegel")
+
+    def _enroll_operator(self, subject="spike"):
+        import base64
+        import time as _time
+        from pulpo.authenticator_stepup import totp
+        status, data, _ = self.request(
+            "POST", "/api/stepup/enroll",
+            {"subject": subject, "account": subject})
+        self.assertEqual(status, 200, data)
+        secret = base64.b32decode(data["manual_key"])
+        code = totp(secret, at_seconds=_time.time())
+        status, data, _ = self.request(
+            "POST", "/api/stepup/confirm",
+            {"subject": subject, "code": code})
+        self.assertEqual(status, 200, data)
+        return secret
+
+    def _roster_token(self, secret, subject="spike"):
+        import hashlib
+        import time as _time
+        from pulpo.authenticator_stepup import totp
+        action_hash = hashlib.sha256(
+            f"view-accounts|accounts:roster|{subject}|".encode()
+        ).hexdigest()
+        status, data, _ = self.request(
+            "POST", "/api/stepup/verify",
+            {"subject": subject,
+             "code": totp(secret, at_seconds=_time.time() + 30),
+             "purpose": "view-accounts",
+             "action_hash": action_hash})
+        self.assertEqual(status, 200, data)
+        return data["token"]
+
+    def test_default_readings_redacted_no_names(self):
+        self._seed_signer()
+        self._enroll_operator()
+        for path in ("/api/signers", "/api/stepup/status"):
+            status, data, _ = self.request("GET", path)
+            self.assertEqual(status, 200, data)
+            self.assertTrue(data["redacted"], path)
+            blob = json.dumps(data)
+            for name in ("svc-1", "Mike Diegel", "spike",
+                         helpers.IDENTITY):
+                self.assertNotIn(name, blob, (path, name))
+        status, data, _ = self.request("GET", "/api/stepup/status")
+        self.assertTrue(data["any_active"])
+        self.assertEqual(data["counts"]["active"], 1)
+
+    def test_roster_requires_stepup_once_operator_active(self):
+        self._seed_signer()
+        secret = self._enroll_operator()
+        # No token: refused, no names leak in the refusal.
+        status, data, _ = self.request(
+            "POST", "/api/accounts/roster", {"operator": "spike"})
+        self.assertEqual(status, 400, data)
+        self.assertNotIn("svc-1", json.dumps(data))
+        # Unenrolled operator: refused, never silent skip.
+        status, data, _ = self.request(
+            "POST", "/api/accounts/roster",
+            {"operator": "lane0-nobody", "stepup_token": "x"})
+        self.assertEqual(status, 400, data)
+        self.assertIn("no active authenticator", data["error"])
+        # Stepped-up operator: full roster.
+        token = self._roster_token(secret)
+        status, data, _ = self.request(
+            "POST", "/api/accounts/roster",
+            {"operator": "spike", "stepup_token": token})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["verdict"], "PASS")
+        self.assertEqual(data["operator"], "spike")
+        self.assertIn("svc-1", data["signers"]["signers"])
+        self.assertIn("spike", data["stepup"]["credentials"])
+        # Token is single-use: replay refused.
+        status, data, _ = self.request(
+            "POST", "/api/accounts/roster",
+            {"operator": "spike", "stepup_token": token})
+        self.assertEqual(status, 400, data)
+
+    def test_roster_bootstrap_stated_not_silent(self):
+        self._seed_signer()
+        status, data, _ = self.request(
+            "POST", "/api/accounts/roster", {"operator": "spike"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["verdict"], "PASS_WITH_BOUNDARIES")
+        self.assertIn("bootstrap", data["boundary"])
+        self.assertIn("svc-1", data["signers"]["signers"])
+        # Anonymous reveal refused even in bootstrap.
+        status, data, _ = self.request(
+            "POST", "/api/accounts/roster", {})
+        self.assertEqual(status, 400, data)
+        self.assertIn("named operator principal", data["error"])
+
+    def test_static_wiring(self):
+        page = (ROOT / "installer" / "html-control-center" /
+                "static" / "index.html").read_text()
+        self.assertIn('data-view="accounts"', page)
+        self.assertIn('id="view-accounts"', page)
+        self.assertIn('id="current-operator"', page)
+        self.assertIn("Operator: not confirmed this session", page)
+        self.assertIn("/api/accounts/roster", page)
+        self.assertIn('"view-accounts"', page)
+        self.assertIn('"accounts:roster"', page)
+        self.assertIn("setCurrentOperator(subject)", page)
+        self.assertIn("setCurrentSigner(id)", page)
+        # Default signers page renders counts, not roster rows.
+        self.assertIn('id="signer-summary"', page)
+        self.assertNotIn('id="signer-rows"', page)
 
 class TestPortalEndpoints(CcBase):
     def test_probe_page_and_session_flow(self):
