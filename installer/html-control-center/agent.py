@@ -924,6 +924,7 @@ class SignerService:
         self.import_error = None
         try:
             from pulpo import authenticator_stepup as stepup
+            from pulpo import qr_code
             from pulpo import signer_enrollment as enrollment
             from pulpo.captive_portal import CaptivePortal
             from pulpo.signer_adapters import (
@@ -931,6 +932,7 @@ class SignerService:
                 webauthn_registration_options)
             self._enrollment = enrollment
             self._stepup = stepup
+            self._qr_code = qr_code
             self._Bounds = Bounds
             self._WebAuthnPolicy = WebAuthnPolicy
             self._enroll_webauthn = enroll_webauthn_credential
@@ -1015,6 +1017,18 @@ class SignerService:
         result = store.enroll_totp(
             subject=subject,
             account=payload.get("account") or subject)
+        # QR is the enrollment path; manual key is the fallback.
+        # Rendering failure never fails enrollment -- it names the
+        # boundary and the operator types the key instead. The SVG
+        # encodes the secret: shown once, never stored or logged.
+        try:
+            result["qr_svg"] = self._qr_code.qr_svg(
+                result["otpauth_uri"])
+        except Exception as exc:
+            result["qr_svg"] = None
+            result["qr_boundary"] = (
+                f"QR rendering unavailable ({exc}); "
+                "type the manual key instead")
         if not store.any_active():
             result["boundary"] = (
                 "first-operator bootstrap: no active authenticator "
