@@ -547,9 +547,9 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
       <section class="card">
         <h2>Enroll certificate <span class="pill pass">X.509 / RSA / ECDSA</span></h2>
         <p class="note" style="margin-top:0">Paste the leaf and your CA certificate. Public certificates only — a private key is refused by name. Keep private keys in your CA, HSM, or device.</p>
-        <label>Signer ID</label><input id="sx-id" placeholder="svc-1">
-        <label>Enrolled by (named human)</label><input id="sx-by" placeholder="operator name">
-        <label>Expected identity (SAN URI / DNS / email / UPN)</label><input id="sx-identity" placeholder="spiffe://customer.example/svc-1">
+        <label>Signer ID</label><input id="sx-id" placeholder="svc-1" autocomplete="off" spellcheck="false">
+        <label>Enrolled by (named human)</label><input id="sx-by" placeholder="operator name" autocomplete="off" spellcheck="false">
+        <label>Expected identity (SAN URI / DNS / email / UPN)</label><input id="sx-identity" placeholder="spiffe://customer.example/svc-1" autocomplete="off" spellcheck="false">
         <div class="row"><div><label>Verbs (comma separated)</label><input id="sx-verbs" value="append"></div>
         <div><label>Target prefixes</label><input id="sx-targets" value="audit/"></div></div>
         <div class="row"><div><label>Validity days</label><input id="sx-days" type="number" value="365" min="1" max="3650"></div>
@@ -564,8 +564,8 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
       <section class="card">
         <h2>Enroll passkey <span class="pill pass">biometric-or-PIN unlock</span></h2>
         <p class="note" style="margin-top:0">Your fingerprint, face, or PIN unlock stays on your device. Pulpo receives only the attestation — never a fingerprint, face, or template. UV proves unlock happened, not which method.</p>
-        <label>Signer ID</label><input id="sw-id" placeholder="operator-passkey">
-        <label>Enrolled by (named human)</label><input id="sw-by" placeholder="operator name">
+        <label>Signer ID</label><input id="sw-id" placeholder="operator-passkey" autocomplete="off" spellcheck="false">
+        <label>Enrolled by (named human)</label><input id="sw-by" placeholder="operator name" autocomplete="off" spellcheck="false">
         <div class="row"><div><label>Verbs (comma separated)</label><input id="sw-verbs" value="append"></div>
         <div><label>Target prefixes</label><input id="sw-targets" value="audit/"></div></div>
         <div class="row"><div><label>Validity days</label><input id="sw-days" type="number" value="365" min="1" max="3650"></div>
@@ -578,7 +578,7 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
 
         <h2 style="margin-top:26px">Captive-portal front door <span class="pill bound" id="portal-pill">checking</span></h2>
         <p class="note" style="margin-top:0">For the setup network only: issue a one-time code, show it on the box, and the person enrolling connects like hotel WiFi, enters the code, then finishes here on the trusted page. The portal itself takes no certificates, keys, or fingerprints.</p>
-        <label>Code issued by (named human)</label><input id="portal-by" placeholder="operator name">
+        <label>Code issued by (named human)</label><input id="portal-by" placeholder="operator name" autocomplete="off" spellcheck="false">
         <div class="row"><div><label>Ceiling verbs</label><input id="portal-verbs" value="append"></div>
         <div><label>Ceiling target prefixes</label><input id="portal-targets" value="audit/"></div></div>
         <button id="portal-issue">Issue one-time portal code</button>
@@ -598,10 +598,10 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
       <h2>Authenticator step-up <span class="pill bound">Microsoft / Google Authenticator · step-up only</span></h2>
       <p class="note" style="margin-top:0">A code from your authenticator app confirms it's you before sensitive actions — enrolling or revoking a signer, widening bounds, break-glass. It never signs an act and never grants authority by itself: signature, four checks, and the permit gate still decide. Honest limit: a code proves you held the phone in that 30-second window; it does not bind to one exact action. Enterprise route is your IdP's MFA (Entra push with number matching, Okta, Google) verified at the seam — Pulpo then holds no secret.</p>
       <div id="stepup-status" class="note">Checking authenticator status…</div>
-      <div class="row"><div><label>Subject (named human)</label><input id="su-subject" placeholder="operator name"></div>
-      <div><label>Account label</label><input id="su-account" placeholder="operator@customer.example"></div></div>
+      <div class="row"><div><label>Subject (named human)</label><input id="su-subject" placeholder="operator name" autocomplete="off" spellcheck="false"></div>
+      <div><label>Account label</label><input id="su-account" placeholder="operator@customer.example" autocomplete="off" spellcheck="false"></div></div>
       <label>Authorizing operator (existing active authenticator — required once one is enrolled; blank only for first-operator bootstrap)</label>
-      <input id="su-authorizing" placeholder="existing operator name">
+      <input id="su-authorizing" placeholder="existing operator name" autocomplete="off" spellcheck="false">
       <button id="su-enroll">Enroll authenticator</button>
       <div id="su-enroll-result"></div>
       <label>Confirmation code — current 6-digit code from the app, not a recovery code</label>
@@ -1073,9 +1073,19 @@ $("acct-hide").onclick=()=>{
   $("acct-result").textContent="Roster hidden.";
   $("acct-result").style.color="var(--muted)";
 };
+// Cached identity fields silently reuse the last subject (Lane 1:
+// a passkey bound to a stale name). Clear them after success and
+// name the subject in a confirm before any ceremony starts.
+function clearIdentityFields(ids){ids.forEach(id=>{$(id).value="";});}
+function confirmIdentity(action,subject,by){
+  return confirm(action+" for subject '"+subject+"'"+
+    (by?" enrolled by '"+by+"'":"")+
+    "?\n\nThis name is bound to the credential. "+
+    "Check it is not a cached name from the last enrollment.");}
 $("su-enroll").onclick=async()=>{
   const subject=$("su-subject").value.trim();
   const authorizing=$("su-authorizing").value.trim();
+  if(!confirmIdentity("Enroll authenticator",subject,authorizing))return;
   await loadStepup();
   let stepupToken=null;
   if(stepupAnyActive){
@@ -1108,6 +1118,9 @@ $("su-enroll").onclick=async()=>{
       "<p class='note'>Recovery codes — single-use, save offline, shown once:<br><strong>"+
       (data.recovery_codes||[]).map(esc).join("<br>")+"</strong></p>";
     signerVerdict($("su-result"),data,"enrollment started");
+    // Subject stays for the confirm step below; authorizing and
+    // account clear now so they cannot ride into the next enroll.
+    clearIdentityFields(["su-authorizing","su-account"]);
   }else signerVerdict($("su-result"),data);
   loadStepup();
 };
@@ -1118,7 +1131,8 @@ $("su-confirm").onclick=async()=>{
   signerVerdict($("su-result"),data,"authenticator confirmed");
   if(data.verdict==="PASS"){
     $("su-enroll-result").innerHTML="";
-    $("su-confirm-code").value="";}
+    $("su-confirm-code").value="";
+    clearIdentityFields(["su-subject","su-account","su-authorizing"]);}
   loadStepup();
 };
 $("signer-refresh").onclick=loadSigners;
@@ -1131,6 +1145,8 @@ $("sx-enroll").onclick=async()=>{
     revocation_mode:$("sx-revocation").value,
     leaf_pem:$("sx-leaf").value,ca_pem:$("sx-ca").value,
     crl_pem:$("sx-crl").value};
+  if(!confirmIdentity("Enroll certificate signer",payload.signer_id,
+    payload.enrolled_by))return;
   const stepupToken=await stepupPrompt(payload.enrolled_by,
     "enroll-signer",payload.signer_id,"",
     "enroll signer "+payload.signer_id);
@@ -1139,7 +1155,8 @@ $("sx-enroll").onclick=async()=>{
   const {data}=await apiSigner("/api/signers/enroll-x509",
     {method:"POST",body:JSON.stringify(payload)});
   signerVerdict($("sx-result"),data,"certificate enrolled");
-  if(data.signer){enrollmentSession="";
+  if(data.signer){clearIdentityFields(["sx-id","sx-by","sx-identity"]);
+    enrollmentSession="";
     sessionStorage.removeItem("pulpo-enrollment-session");loadSigners();}
 };
 const b64uToBuf=s=>{s=s.replaceAll("-","+").replaceAll("_","/");
@@ -1160,6 +1177,8 @@ $("sw-enroll").onclick=async()=>{
       validity_days:Number($("sw-days").value),
       require_device_bound:$("sw-policy").value==="device",
       allow_synced_passkey:$("sw-policy").value==="synced"};
+    if(!confirmIdentity("Enroll passkey signer",start.signer_id,
+      start.enrolled_by))return;
     const opt=await apiSigner("/api/signers/webauthn/options",
       {method:"POST",body:JSON.stringify(start)});
     if(!opt.data.options){signerVerdict(result,opt.data);return;}
@@ -1180,7 +1199,8 @@ $("sw-enroll").onclick=async()=>{
     const {data}=await apiSigner("/api/signers/enroll-webauthn",
       {method:"POST",body:JSON.stringify(finish)});
     signerVerdict(result,data,"passkey enrolled");
-    if(data.signer){enrollmentSession="";
+    if(data.signer){clearIdentityFields(["sw-id","sw-by"]);
+      enrollmentSession="";
       sessionStorage.removeItem("pulpo-enrollment-session");loadSigners();}
   }catch(e){
     result.textContent="FAIL — ceremony did not complete: "+e.message;
@@ -1196,6 +1216,7 @@ $("portal-issue").onclick=async()=>{
     $("portal-result").innerHTML="One-time code for the box display: "+
       "<strong style='font-size:20px;letter-spacing:.18em;color:#39ff14'>"+
       esc(data.code)+"</strong><br>"+esc(data.detail);
+    clearIdentityFields(["portal-by"]);
   }else signerVerdict($("portal-result"),data);
   loadSigners();
 };

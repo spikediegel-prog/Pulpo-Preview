@@ -488,6 +488,45 @@ class TestStepupStaticWiring(unittest.TestCase):
             'stepupPrompt(authorizing,"enroll-signer",', self.html)
         self.assertIn('"stepup:"+subject', self.html)
 
+    def test_identity_fields_autocomplete_off(self):
+        # Lane 1: a cached subject name was silently reused and the
+        # credential bound to it. Identity fields must not autofill.
+        for fid in ("sx-id", "sx-by", "sx-identity", "sw-id", "sw-by",
+                    "portal-by", "su-subject", "su-account",
+                    "su-authorizing"):
+            self.assertIn(f'id="{fid}"', self.html)
+            field = self.html.split(f'id="{fid}"', 1)[1].split(">", 1)[0]
+            self.assertIn('autocomplete="off"', field, fid)
+
+    def test_identity_fields_cleared_after_enroll_success(self):
+        self.assertIn(
+            'clearIdentityFields(["sx-id","sx-by","sx-identity"])',
+            self.html)
+        self.assertIn('clearIdentityFields(["sw-id","sw-by"])', self.html)
+        self.assertIn('clearIdentityFields(["portal-by"])', self.html)
+        # Authenticator: authorizing/account clear at enroll start;
+        # subject clears only after confirm PASS (confirm needs it).
+        self.assertIn(
+            'clearIdentityFields(["su-authorizing","su-account"])',
+            self.html)
+        self.assertIn(
+            'clearIdentityFields(["su-subject","su-account",'
+            '"su-authorizing"])', self.html)
+
+    def test_ceremony_confirm_names_subject(self):
+        self.assertIn("function confirmIdentity(action,subject,by)",
+                      self.html)
+        self.assertIn(
+            'confirmIdentity("Enroll passkey signer",start.signer_id,',
+            self.html)
+        self.assertIn(
+            'confirmIdentity("Enroll certificate signer",'
+            "payload.signer_id,", self.html)
+        self.assertIn(
+            'confirmIdentity("Enroll authenticator",subject,authorizing)',
+            self.html)
+        self.assertIn("not a cached name", self.html)
+
     def test_revoke_button_wired_with_revoked_by_and_token(self):
         self.assertIn("data-su-revoke", self.html)
         self.assertIn('"/api/stepup/revoke"', self.html)
