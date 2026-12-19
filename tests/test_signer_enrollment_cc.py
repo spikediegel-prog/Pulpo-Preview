@@ -668,5 +668,59 @@ class TestWebAuthnTestSigner(CcBase):
         self.assertIn("/api/signers/webauthn/test-verify", html)
 
 
+class TestSignersCopyCleanup(unittest.TestCase):
+    """Signers page copy: short lines, boundaries expandable (2026-12-19).
+
+    Mike: the paragraphs were too long. Honest limits stay on the
+    page, one click down -- never deleted.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (ROOT / "installer" / "html-control-center" /
+                    "static" / "index.html").read_text()
+        start = cls.html.index('id="view-signers"')
+        end = cls.html.index('id="view-settings"')
+        cls.view = cls.html[start:end]
+
+    def test_short_lines_up_front(self):
+        for line in (
+                "Enrollment grants nothing. The permit gate decides "
+                "every act.",
+                "Public certificates only. Private keys stay in your "
+                "CA, HSM, or device.",
+                "Unlock stays on your device. Pulpo never sees "
+                "fingerprint, face, or template.",
+                "Setup network only. One-time code, then finish on "
+                "this trusted page.",
+                "One config file. A lane that cannot build denies.",
+                "It never signs or grants authority."):
+            self.assertIn(line, self.view)
+
+    def test_boundaries_expandable_not_deleted(self):
+        self.assertGreaterEqual(
+            self.view.count('<details class="boundaries">'), 6)
+        for limit in (
+                "UV proves unlock happened, not which method.",
+                "A private key is refused by name.",
+                "The portal takes no certificates, keys, or "
+                "fingerprints.",
+                "The permit remains the authority boundary.",
+                "30-second window",
+                "Pulpo then holds no secret.",
+                "Signer lane stays off until deployment enables it."):
+            self.assertIn(limit, self.view)
+
+    def test_long_paragraphs_gone(self):
+        for old in (
+                "Durable signer enrollment. Public material",
+                "A code from your authenticator app confirms",
+                "For the setup network only: issue a one-time code",
+                "Assembled from the one deployment config file",
+                "existing active authenticator — required once one "
+                "is enrolled"):
+            self.assertNotIn(old, self.html)
+
+
 if __name__ == "__main__":
     unittest.main()
