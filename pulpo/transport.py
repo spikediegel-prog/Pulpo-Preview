@@ -5,12 +5,17 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import ssl
+from urllib.error import URLError
 from urllib.request import (
+    BaseHandler,
+    HTTPDefaultErrorHandler,
+    HTTPErrorProcessor,
     HTTPSHandler,
     HTTPRedirectHandler,
+    OpenerDirector,
     ProxyHandler,
     Request,
-    build_opener,
+    UnknownHandler,
 )
 
 
@@ -33,6 +38,23 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class HttpsOnlyHandler(BaseHandler):
+    """Refuse every non-HTTPS scheme before any handler can open it.
+
+    ``build_opener`` silently adds HTTP/FTP/File/Data handlers, which would
+    let a "secure" opener read local files or speak cleartext. This opener
+    is assembled by hand so those handlers never exist, and this guard
+    names the refusal instead of falling through to an unknown-scheme error.
+    """
+
+    handler_order = 50
+
+    def default_open(self, req):
+        if req.type != "https":
+            raise URLError("https_required")
+        return None
+
+
 def _ssl_context() -> ssl.SSLContext:
     if any(os.environ.get(name) for name in _TLS_SECRET_VARS):
         raise TransportConfigurationError("tls_key_logging_not_permitted")
@@ -51,13 +73,20 @@ def _ssl_context() -> ssl.SSLContext:
 
 
 def build_secure_opener():
-    """Build an HTTPS opener that ignores ambient proxies and redirects."""
+    """Build an HTTPS-only opener ignoring ambient proxies and redirects."""
 
-    return build_opener(
+    opener = OpenerDirector()
+    for handler in (
+        HttpsOnlyHandler(),
         ProxyHandler({}),
         NoRedirect(),
         HTTPSHandler(context=_ssl_context()),
-    )
+        HTTPErrorProcessor(),
+        HTTPDefaultErrorHandler(),
+        UnknownHandler(),
+    ):
+        opener.add_handler(handler)
+    return opener
 
 
 def secure_urlopen(request: Request, *, timeout: float):
