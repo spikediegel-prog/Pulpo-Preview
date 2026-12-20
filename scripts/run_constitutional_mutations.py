@@ -381,6 +381,19 @@ MUTATIONS: tuple[Mutation, ...] = (
         ),
     ),
     Mutation(
+        # Harvest of canonical #338: dropping the ceremony gate in
+        # evaluate_with_approval (a valid approval signature alone
+        # admitting a ceremony-required action) must be detected.
+        "ceremony_gate_removed",
+        "pulpo/kernel.py",
+        "        if intent.action in self.policy.ceremony_actions:",
+        "        if False and intent.action in self.policy.ceremony_actions:",
+        (
+            "tests.test_ceremony_evidence.CeremonyEvidenceTests.test_missing_ceremony_denies_even_with_valid_approval_signature",
+            "tests.test_ceremony_harvest.CeremonyExactnessPinTests.test_invalid_evidence_object_is_distinct_from_missing",
+        ),
+    ),
+    Mutation(
         # Harvest of canonical #355 Repro C: embedding the caller's
         # payload by reference again must be detected.
         "audit_payload_caller_reference",

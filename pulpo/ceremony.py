@@ -124,7 +124,21 @@ class CeremonyEvidence:
 
 
 class CeremonyVerifier(Protocol):
-    """Configured verification-only trust boundary for ceremony evidence."""
+    """Configured verification-only trust boundary for ceremony evidence.
+
+    Contract (canonical #338): ``key_fingerprint`` MUST be derived from
+    the verification key material itself (for the shipped adapters,
+    SHA-256 of the pinned public key, computed at construction and
+    read-only thereafter), never free metadata chosen by the
+    implementation. Policy construction rejects a ceremony fingerprint
+    equal to the approval fingerprint; that establishes key separation
+    only when both fingerprints are honestly key-derived. A custom
+    verifier whose fingerprint merely asserts an identity while its
+    ``verify`` delegates to the approval key defeats the check, and no
+    in-process check can detect that: verifier implementations are
+    trusted control-plane code. Deployments that need separation as a
+    proved property use the shipped key-derived adapters.
+    """
 
     authority_id: str
     verifier_id: str

@@ -1195,8 +1195,13 @@ class GovernanceKernel:
         evidence: CeremonyEvidence | None,
         digest: str,
     ) -> tuple[str | None, int]:
-        if not isinstance(evidence, CeremonyEvidence):
+        if evidence is None:
             return "ceremony_evidence_missing", self._trusted_now() or 0
+        if not isinstance(evidence, CeremonyEvidence):
+            # Canonical #338 distinguishes absent evidence from a
+            # malformed object offered in its place; both fail closed,
+            # but the recorded reason must say which happened.
+            return "ceremony_evidence_invalid", self._trusted_now() or 0
         verifier = self._ceremony_verifier
         if verifier is None:
             return "ceremony_verifier_unavailable", self._trusted_now() or 0
@@ -1214,6 +1219,16 @@ class GovernanceKernel:
             (evidence.key_id, trust.key_id, "ceremony_key_mismatch"),
             (evidence.method, trust.method, "ceremony_method_mismatch"),
             (evidence.trust_hash, trust.trust_hash, "ceremony_trust_mismatch"),
+        )
+        for actual, expected, reason in bindings:
+            if actual != expected:
+                return reason, now_ns
+        if not evidence.signature:
+            # Canonical #338 checks signature presence before the
+            # context bindings: unsigned evidence must not become an
+            # oracle for which context field it got wrong.
+            return "ceremony_signature_missing", now_ns
+        bindings = (
             (evidence.approval_id, envelope.approval_id, "ceremony_approval_mismatch"),
             (evidence.envelope_hash, envelope.envelope_hash, "ceremony_envelope_mismatch"),
             (evidence.intent_hash, digest, "ceremony_intent_mismatch"),
@@ -1238,8 +1253,6 @@ class GovernanceKernel:
         replay = self._state.ceremony_replay_reason(evidence.evidence_id)
         if replay:
             return replay, now_ns
-        if not evidence.signature:
-            return "ceremony_signature_missing", now_ns
         try:
             signature_valid = verifier.verify(evidence.signing_bytes(), evidence.signature)
         except Exception:
