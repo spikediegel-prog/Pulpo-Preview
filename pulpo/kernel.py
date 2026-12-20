@@ -282,6 +282,9 @@ class AgentGrant:
             raise ValueError("agent max_cost must be non-negative")
 
 
+MAX_PERMIT_TTL_NS = 24 * 60 * 60 * 1_000_000_000  # canonical #358 ceiling
+
+
 @dataclass(frozen=True)
 class Policy:
     allowed_actions: frozenset[str]
@@ -314,6 +317,12 @@ class Policy:
             raise ValueError("require_presenter_binding must be a bool")
         if type(self.permit_ttl_ns) is not int or self.permit_ttl_ns <= 0:
             raise ValueError("permit_ttl_ns must be a positive integer")
+        if self.permit_ttl_ns > MAX_PERMIT_TTL_NS:
+            # Canonical #358: an absolute 24h ceiling under the policy
+            # cap, so no policy can mint a bearer permit that outlives
+            # a day. Preview's default (300s) is far narrower; this
+            # only refuses lifetimes no deployment should state.
+            raise ValueError("permit_ttl_ns exceeds the 24h ceiling")
         principals = [grant.principal for grant in self.agent_grants]
         if len(principals) != len(set(principals)):
             raise ValueError("agent principals must be unique")
@@ -712,6 +721,16 @@ class GovernanceKernel:
             raise PolicyEnvelopeError(
                 "signed policy envelope is required for a versioned policy or a recorded policy head"
             )
+        # Writer-custody Phase 1 (canonical #355, Repro D): pin the
+        # construction policy hash. policy_hash stays a live
+        # computation, but evaluate / evaluate_with_approval /
+        # _issue_permit / consume re-verify the pin and fail closed
+        # on drift, so reassigning kernel.policy cannot silently
+        # change decisions. A policy change is a new kernel (with its
+        # signed envelope where one is pinned), never an attribute
+        # assignment on a live one.
+        self._pinned_policy_hash = policy_hash_for(self.policy)
+
 
     @property
     def audit(self) -> list[dict[str, Any]]:
@@ -927,7 +946,12 @@ class GovernanceKernel:
             return resolution, None
         return resolution, self.evaluate(resolution.target.intent, presenter=presenter)
 
+    def _require_pinned_policy(self) -> None:
+        if not hmac.compare_digest(policy_hash_for(self.policy), self._pinned_policy_hash):
+            raise StateIntegrityError("kernel policy drifted from its construction pin")
+
     def evaluate(self, intent: Intent, *, presenter: str | None = None) -> Decision:
+        self._require_pinned_policy()
         self._require_current_policy_head()
         digest = self.intent_hash(intent)
         failure = self._policy_failure(intent)
@@ -950,7 +974,7 @@ class GovernanceKernel:
         presenter: str | None = None,
     ) -> Decision:
         """Verify approval and, for opted-in actions, exact human-ceremony evidence."""
-
+        self._require_pinned_policy()
         return self._verify_approval(
             intent,
             envelope,
@@ -1851,6 +1875,7 @@ class GovernanceKernel:
         timestamp_ns: int | None = None,
         presenter: str | None = None,
     ) -> Decision:
+        self._require_pinned_policy()
         self._require_current_policy_head()
         # Presenter binding (Phase 3, Item 4B) is enforced in this
         # funnel so every issuance path inherits it: a policy that
@@ -2133,6 +2158,7 @@ class GovernanceKernel:
         presenter: str | None = None,
         presenter_proof: str | None = None,
     ) -> bool:
+        self._require_pinned_policy()
         self._require_current_policy_head()
         digest = self.intent_hash(intent)
         # Ported from upstream #325: refuse consumption on an invalid clock
