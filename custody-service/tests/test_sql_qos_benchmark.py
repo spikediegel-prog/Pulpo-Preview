@@ -9,7 +9,7 @@ import benchmark_sql_qos as lab
 class SustainedSQLTests(unittest.TestCase):
     def test_reused_owner_multiple_waves_complete_with_bounded_qos(self):
         for mode in ('qos','reuse_qos'):
-            row=lab.run_sample(mode,'valid_stream',2,callers=4)
+            row=lab.run_sample(mode,'valid_stream',2,callers=4,wait_ns=30_000_000_000)
             self.assertEqual((8,8,8),(row['offered_valid'],row['effects'],row['replay_denials']))
             self.assertEqual((0,0,0),(row['admission_rejections'],row['retained_reserved_cents'],row['evidence_pending']))
             self.assertEqual(2,len(row['wave_results']))
@@ -17,7 +17,7 @@ class SustainedSQLTests(unittest.TestCase):
             self.assertIsNone(row['resources']);self.assertIsNone(row['sql_observer'])
 
     def test_mixed_traffic_cannot_grant_authority_and_observer_preserves_results(self):
-        rows=[lab.run_sample('reuse_qos','mixed_stream',2,callers=8,observe=enabled) for enabled in (False,True)]
+        rows=[lab.run_sample('reuse_qos','mixed_stream',2,callers=8,observe=enabled,wait_ns=30_000_000_000) for enabled in (False,True)]
         for row in rows:
             self.assertEqual((8,8,8),(row['offered_valid'],row['effects'],row['offered_noise']))
             self.assertEqual((0,0),(row['retained_reserved_cents'],row['evidence_pending']))
@@ -41,5 +41,5 @@ class SustainedSQLTests(unittest.TestCase):
         with patch.object(lab.base.CustodyFixtureTests,'fixture',side_effect=AssertionError('writer reached')):
             for args in (('bad','valid_stream',1),('legacy','bad',1),('legacy','valid_stream',True)):
                 with self.assertRaises(ValueError):lab.run_sample(*args)
-            for kwargs in ({'callers':9},{'observe':1}):
+            for kwargs in ({'callers':9},{'observe':1},{'wait_ns':-1},{'wait_ns':True}):
                 with self.assertRaises(ValueError):lab.run_sample('reuse_qos','mixed_stream',1,**kwargs)

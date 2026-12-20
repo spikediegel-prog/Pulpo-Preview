@@ -215,7 +215,7 @@ class VerdictEchoTests(unittest.TestCase):
             self.corroborate(cross).dropped_steps,
             ("attempt", "boundary", "revocation", "containment"))
         # A tampered audit chain corroborates nothing.
-        self.kernel.audit[0]["payload"]["object_id"] = "tampered"
+        self.kernel._state._audit[0]["payload"]["object_id"] = "tampered"
         self.assertFalse(self.corroborate(full_evidence(self.hashes)).audit_corroborated)
 
     def test_pwned_lines_gated_on_their_own_evidence(self):
@@ -568,7 +568,7 @@ class VerdictEchoTests(unittest.TestCase):
         # A tampered audit chain is worse: the projection itself can no
         # longer be established, so the result is UNVERIFIED, not even
         # qualified — and never Pwned.
-        self.kernel.audit[0]["payload"]["object_id"] = "tampered"
+        self.kernel._state._audit[0]["payload"]["object_id"] = "tampered"
         echo = self.render_assessed(
             enforcement=self.corroborate(full_evidence(self.hashes)))
         self.assertNotIn("PWNED", echo.text)

@@ -19,12 +19,11 @@ RUN groupadd --system pulpo && useradd --system --gid pulpo --home-dir /nonexist
 
 WORKDIR /opt/pulpo
 
-COPY pyproject.toml ./pyproject.toml
 COPY pulpo ./pulpo
 COPY custody-service ./custody-service
 
 RUN python -m pip install --no-cache-dir --upgrade 'pip==26.2.2' 'setuptools==84.2.1' 'wheel==0.48.0' \
-    && python -m pip install --no-cache-dir '.[authority]' './custody-service' \
+    && python -m pip install --no-cache-dir 'cryptography==50.0.2' './custody-service' \
     && mkdir -p /var/lib/pulpo \
     && python -m pip check \
     && chown -R pulpo:pulpo /var/lib/pulpo /opt/pulpo

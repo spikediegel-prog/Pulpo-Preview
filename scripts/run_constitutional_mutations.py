@@ -394,6 +394,19 @@ MUTATIONS: tuple[Mutation, ...] = (
         ),
     ),
     Mutation(
+        # Harvest of canonical #351: returning the live in-memory
+        # audit list again (read path rewriting the stored trail)
+        # must be detected.
+        "audit_read_live_reference",
+        "pulpo/state.py",
+        "            return copy.deepcopy(self._audit)",
+        "            return self._audit",
+        (
+            "tests.test_inmemory_audit_detached_copies.DetachedAuditReadTests.test_audit_list_mutation_does_not_reach_store",
+            "tests.test_inmemory_audit_detached_copies.DetachedAuditReadTests.test_kernel_audit_tamper_via_read_no_longer_reaches_chain",
+        ),
+    ),
+    Mutation(
         # Harvest of canonical #355 Repro C: embedding the caller's
         # payload by reference again must be detected.
         "audit_payload_caller_reference",

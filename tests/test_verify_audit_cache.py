@@ -99,7 +99,7 @@ class InMemoryVerifyAuditTests(unittest.TestCase):
         # test_kernel.py pins; no fingerprint could see it, so the
         # in-memory backend verifies fully on every call.
         self.assertTrue(self.kernel.verify_audit())
-        self.kernel.audit[0]["payload"]["reason"] = "changed"
+        self.kernel._state._audit[0]["payload"]["reason"] = "changed"
         self.assertFalse(self.kernel.verify_audit())
 
     def test_repeat_verify_always_rereads(self):

@@ -401,8 +401,9 @@ class EventIndexRegressionTests(unittest.TestCase):
                          [0, 10, 20, 30, 40])
         self.assertEqual(len(state.audit_event_payloads("decision")), 50)
         self.assertEqual(state.audit_event_payloads("absent"), [])
-        # Direct mutation of live list: length guard rebuilds.
-        state.audit.append({"event": "policy_head_accepted",
+        # Direct mutation of the stored list (privileged writer):
+        # the length guard rebuilds the index.
+        state._audit.append({"event": "policy_head_accepted",
                             "payload": {"policy_version": 99,
                                         "policy_hash": "b" * 64},
                             "hash": "c" * 64, "previous_hash": "d" * 64,

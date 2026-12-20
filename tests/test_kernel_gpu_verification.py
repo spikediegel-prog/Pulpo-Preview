@@ -210,7 +210,7 @@ class KernelGpuWiringTests(unittest.TestCase):
         verifier = _ReferenceGpuVerifier()
         kernel = _kernel(state, gpu_audit_verifier=verifier)
         verifier.calls.clear()
-        kernel.audit[1]["hash"] = "f" * 64
+        kernel._state._audit[1]["hash"] = "f" * 64
         self.assertFalse(kernel.verify_audit())
         self.assertEqual(1, len(verifier.calls))
 
@@ -228,14 +228,14 @@ class KernelGpuWiringTests(unittest.TestCase):
         state = _chain_state(3)
         verifier = _ReferenceGpuVerifier()
         kernel = _kernel(state, gpu_audit_verifier=verifier)
-        kernel.audit[1]["payload"]["v"] = 999
+        kernel._state._audit[1]["payload"]["v"] = 999
         self.assertFalse(kernel.verify_audit())
 
     def test_broken_chain_link_rejected_via_gpu(self):
         state = _chain_state(3)
         verifier = _ReferenceGpuVerifier()
         kernel = _kernel(state, gpu_audit_verifier=verifier)
-        kernel.audit[2]["previous_hash"] = "0" * 64
+        kernel._state._audit[2]["previous_hash"] = "0" * 64
         self.assertFalse(kernel.verify_audit())
 
     def test_gpu_unavailable_falls_back_to_cpu_report(self):
@@ -259,7 +259,7 @@ class KernelGpuWiringTests(unittest.TestCase):
         state = _chain_state(3)
         verifier = _ReferenceGpuVerifier(error=RuntimeError("no GPU here"))
         kernel = _kernel(state, gpu_audit_verifier=verifier)
-        kernel.audit[0]["hash"] = "f" * 64
+        kernel._state._audit[0]["hash"] = "f" * 64
         self.assertFalse(kernel.verify_audit())
 
     def test_default_kernel_verifies_on_cpu_without_verifier(self):

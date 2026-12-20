@@ -91,7 +91,7 @@ class GladiatorAuditProjectionTests(unittest.TestCase):
             self.record, reconciliation_state="PENDING")))
 
     def test_audit_corruption_denied(self):
-        self.kernel.audit[0]["payload"]["object_id"] = "tampered"
+        self.kernel._state._audit[0]["payload"]["object_id"] = "tampered"
         self.assertFalse(self.eligible())
 
     def test_caller_written_audit_not_independence_proof(self):
