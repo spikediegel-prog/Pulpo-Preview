@@ -28,7 +28,7 @@ from pulpo.custody_executor import (
     TrustedDomainExecutor,
 )
 from pulpo.custody_reconcile import DomainReconciliationResult, IndependentDomainReconciler
-from pulpo.kernel import GovernanceKernel
+from pulpo.kernel import GovernanceKernel, PolicyDriftError
 from pulpo.namecom_observer import NameComCoreObserver
 from pulpo.namecom_proposal import NameComSandboxProposal, NameComSandboxProposalBuilder
 from pulpo.proposal_commitment import (
@@ -258,14 +258,20 @@ class DomainCustodyService:
             if resolution.outcome != "match" or resolution.target is None:
                 raise ServiceRejected(f"target_rejected:{resolution.reason}")
 
-            if intent.action in kernel.policy.approval_actions:
-                if approval is None:
-                    raise ServiceRejected("external_approval_required")
-                decision = kernel.evaluate_with_approval(intent, approval)
-            else:
-                if approval is not None:
-                    raise ServiceRejected("unexpected_approval_for_policy")
-                decision = kernel.evaluate(intent)
+            try:
+                if intent.action in kernel.policy.approval_actions:
+                    if approval is None:
+                        raise ServiceRejected("external_approval_required")
+                    decision = kernel.evaluate_with_approval(intent, approval)
+                else:
+                    if approval is not None:
+                        raise ServiceRejected("unexpected_approval_for_policy")
+                    decision = kernel.evaluate(intent)
+            except PolicyDriftError as exc:
+                # Drift is tamper-shaped, but at this boundary the governed
+                # answer is a denial, not an unhandled error. Audit-chain
+                # StateIntegrityError failures still propagate.
+                raise ServiceRejected("authorization_rejected:policy_drift") from exc
             if decision.outcome != "allow" or decision.permit is None:
                 raise ServiceRejected(f"authorization_rejected:{decision.reason}")
 

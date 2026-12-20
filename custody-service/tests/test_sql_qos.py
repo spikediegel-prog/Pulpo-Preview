@@ -145,7 +145,8 @@ class SQLQoSTests(unittest.TestCase):
     def test_reuse_admission_restart_replay_tamper_expiry_revocation(self):
         for name in ('check_restart_keeps_duplicate_and_execution_replay_governed',
                      'check_canonical_audit_tamper_still_denies',
-                     'check_governed_expiry_still_denies','check_current_policy_revocation_still_denies'):
+                     'check_governed_expiry_still_denies','check_current_policy_revocation_still_denies',
+                     'check_policy_drift_maps_to_governed_denial'):
             helper=ingress_tests.CustodyFixtureTests(name)
             fixture=helper.fixture
             def configured(*args,**kwargs):

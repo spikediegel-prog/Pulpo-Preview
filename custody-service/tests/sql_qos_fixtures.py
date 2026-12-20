@@ -78,10 +78,26 @@ class CustodyFixtureTests(unittest.TestCase):
         commitment = case.commit(service, case.order())
         original = service._kernel_factory
         def revoked_factory(original=original):
-            kernel = original()
-            kernel.policy = Policy(frozenset(), 0)
-            return kernel
+            # A policy change is a new kernel: construct with the revoked
+            # policy pinned, never reassign on a live kernel (that is
+            # drift/tamper under the construction pin).
+            return original(Policy(frozenset(), 0))
         service._kernel_factory = revoked_factory
+        r = client.post("/v1/domain-attempts", json={"proposal_commitment_id": commitment.commitment_id})
+        self.assertEqual(403, r.status_code)
+        self.assertEqual(0, registrar.purchase_calls)
+        self.assertEqual(0, service.budget.reserved_cents)
+
+    def check_policy_drift_maps_to_governed_denial(self):
+        from pulpo.kernel import Policy
+        case, client, app, service, registrar, _ = self.fixture()
+        commitment = case.commit(service, case.order())
+        original = service._kernel_factory
+        def drifted_factory(original=original):
+            kernel = original()
+            kernel.policy = Policy(frozenset({"purchase_domain"}), 999_999)
+            return kernel
+        service._kernel_factory = drifted_factory
         r = client.post("/v1/domain-attempts", json={"proposal_commitment_id": commitment.commitment_id})
         self.assertEqual(403, r.status_code)
         self.assertEqual(0, registrar.purchase_calls)

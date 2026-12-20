@@ -490,6 +490,17 @@ class StateIntegrityError(RuntimeError):
     """Raised when persisted audit state cannot be trusted at bootstrap."""
 
 
+class PolicyDriftError(StateIntegrityError):
+    """Raised when the live policy no longer matches its construction pin.
+
+    A policy change is a new kernel: reassignment after construction is
+    treated as tamper, never as a revocation path. Callers at a service
+    boundary may map this specific failure to a governed denial; other
+    StateIntegrityError failures (audit-chain tamper) must not be
+    silently downgraded.
+    """
+
+
 class AuthorityTrustError(RuntimeError):
     """Raised when a configured verifier does not match pinned policy trust."""
 
@@ -948,7 +959,7 @@ class GovernanceKernel:
 
     def _require_pinned_policy(self) -> None:
         if not hmac.compare_digest(policy_hash_for(self.policy), self._pinned_policy_hash):
-            raise StateIntegrityError("kernel policy drifted from its construction pin")
+            raise PolicyDriftError("kernel policy drifted from its construction pin")
 
     def evaluate(self, intent: Intent, *, presenter: str | None = None) -> Decision:
         self._require_pinned_policy()
