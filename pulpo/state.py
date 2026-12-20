@@ -997,7 +997,13 @@ class InMemoryKernelState:
 
     @property
     def audit(self) -> list[dict[str, Any]]:
-        return self._audit
+        # Detached deep copies under the audit lock (canonical #351),
+        # matching the SQLite backend, which rebuilds fresh records
+        # from rows on every read. Returning the live list let any
+        # holder delete records, append forged ones, or rewrite a
+        # payload in the stored trail through the read path alone.
+        with self._audit_lock:
+            return copy.deepcopy(self._audit)
 
     def approval_replay_reason(self, approval_id: str, nonce: str) -> str | None:
         with self._audit_lock:
@@ -1510,7 +1516,9 @@ class InMemoryKernelState:
             if len(matches) > 1:
                 raise ValueError("unique audit identity ambiguous")
             if matches:
-                return matches[0]
+                # Detached copy, as on the SQLite backend: the caller
+                # must not rewrite the stored record through it.
+                return copy.deepcopy(matches[0])
             previous = self._audit[-1]["hash"] if self._audit else "0" * 64
             record = _audit_record(previous, event, payload, timestamp_ns, signer=self.audit_signer)
             self._audit.append(record)
@@ -1538,7 +1546,7 @@ class InMemoryKernelState:
                     and isinstance(payload, dict)
                     and payload.get(key) == value
                 ):
-                    return (record["event"], payload)
+                    return (record["event"], copy.deepcopy(payload))
         return None
 
     def find_latest_audit_payload(
@@ -1566,7 +1574,7 @@ class InMemoryKernelState:
                     and isinstance(payload, dict)
                     and _payload_matches_filters(payload, filters)
                 ):
-                    return (record["event"], payload)
+                    return (record["event"], copy.deepcopy(payload))
         return None
 
     def find_audit_payloads(
@@ -1588,7 +1596,7 @@ class InMemoryKernelState:
             raise ValueError("audit lookup requires at least one filter")
         with self._audit_lock:
             return [
-                (record["event"], record["payload"])
+                (record["event"], copy.deepcopy(record["payload"]))
                 for record in self._audit
                 if record.get("event") in events
                 and isinstance(record.get("payload"), dict)
@@ -1608,21 +1616,22 @@ class InMemoryKernelState:
                     self._event_index.setdefault(
                         record.get("event"), []).append(record.get("payload"))
                 self._indexed_len = len(self._audit)
-            return list(self._event_index.get(event, []))
+            return copy.deepcopy(self._event_index.get(event, []))
 
     def audit_tip(self) -> dict[str, Any] | None:
         """The last audit record, or None on an empty chain.
 
         Callers that only need the tip (the hash just appended, the
         consumption record just spent) use this instead of
-        materializing `audit` for `audit[-1]`. The record is the live
-        dict, as `audit` returns. The tip is unverified on its own:
+        materializing `audit` for `audit[-1]`. The record is a
+        detached copy, as `audit` returns. The tip is unverified on
+        its own:
         callers that trust it verify the chain first, exactly as the
         `find_audit_payload` callers do.
         """
 
         with self._audit_lock:
-            return self._audit[-1] if self._audit else None
+            return copy.deepcopy(self._audit[-1]) if self._audit else None
 
     def audit_count(self) -> int:
         """The number of audit records, without materializing the chain."""
