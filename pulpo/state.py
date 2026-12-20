@@ -501,6 +501,25 @@ class ApprovalUse:
     ceremony_evidence_id: str | None = None
 
 
+def _approval_audit_payload(approval: ApprovalUse) -> dict[str, Any]:
+    """The approval_verified payload the backend records for an approval.
+
+    Ceremony single-use is enforced by scanning recorded
+    approval_verified payloads for the evidence id (both backends), so
+    the recorded payload must carry the id that was checked -- as a
+    fact the backend records, not one the caller may omit or misstate.
+    The kernel already embeds the same id; a payload naming a
+    different id is corrected to the checked one, so the record can
+    never disagree with the replay check it is evidence for.
+    (Canonical #342 records ceremony use in state inside the locked
+    issue transition; this is the Preview-shape equivalent.)
+    """
+
+    if approval.ceremony_evidence_id is None:
+        return approval.audit_payload
+    return {**approval.audit_payload, "ceremony_evidence_id": approval.ceremony_evidence_id}
+
+
 @dataclass(frozen=True)
 class LeaseIssuance:
     """The governed facts of one kernel lease issuance.
@@ -1021,7 +1040,7 @@ class InMemoryKernelState:
                     replay = self.ceremony_replay_reason(approval.ceremony_evidence_id)
                     if replay: return replay
                 self._approval_ids.add(approval.approval_id); self._approval_nonces.add(approval.nonce)
-                self.append("approval_verified", approval.audit_payload, timestamp_ns)
+                self.append("approval_verified", _approval_audit_payload(approval), timestamp_ns)
             self._require_audit_signing_available()
             self._issued[permit] = intent_hash
             self._permit_context[permit] = (policy_hash, timestamp_ns, expires_at_ns, issuer_hash)
@@ -1252,9 +1271,10 @@ class InMemoryKernelState:
             if approval is not None:
                 # Preview records ceremony use in the approval_verified
                 # payload itself (ceremony_replay_reason scans it);
-                # there is no separate evidence-id set to update.
+                # _approval_audit_payload guarantees the recorded
+                # payload carries the checked evidence id.
                 self._approval_ids.add(approval.approval_id); self._approval_nonces.add(approval.nonce)
-                self.append("approval_verified", approval.audit_payload, timestamp_ns)
+                self.append("approval_verified", _approval_audit_payload(approval), timestamp_ns)
             self._leases[lease] = _LeaseEntry(
                 lease_digest=issuance.lease_digest,
                 intent_hash=intent_hash,
@@ -2506,7 +2526,7 @@ class SQLiteKernelState:
             self._connection.execute("INSERT INTO permits (permit, intent_hash, policy_hash, issued_at_ns, expires_at_ns, issuer_hash) VALUES (?, ?, ?, ?, ?, ?)", (permit, intent_hash, policy_hash, timestamp_ns, expires_at_ns, issuer_hash))
             events = []
             if approval is not None:
-                events.append(("approval_verified", approval.audit_payload))
+                events.append(("approval_verified", _approval_audit_payload(approval)))
             events.append(("decision", {"outcome": "allow", "reason": decision_reason, "intent_hash": intent_hash, "policy_hash": policy_hash, "issuer_hash": issuer_hash, "issued_at_ns": timestamp_ns, "expires_at_ns": expires_at_ns}))
             self._append_many(events, timestamp_ns)
         return None
@@ -2778,7 +2798,7 @@ class SQLiteKernelState:
             )
             events = []
             if approval is not None:
-                events.append(("approval_verified", approval.audit_payload))
+                events.append(("approval_verified", _approval_audit_payload(approval)))
             events.append(("lease_issued", {"intent_hash": intent_hash, "reason": decision_reason, **issuance.audit_payload()}))
             self._append_many(events, timestamp_ns)
         return None

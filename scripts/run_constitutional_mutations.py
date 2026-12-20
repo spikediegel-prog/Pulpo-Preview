@@ -364,6 +364,22 @@ MUTATIONS: tuple[Mutation, ...] = (
             "tests.test_presenter_binding.BoundConsumeTests.test_missing_proof_refused_and_permit_not_burned",
         ),
     ),
+    Mutation(
+        # Harvest of canonical #342/#345: ceremony single-use is
+        # enforced by scanning recorded approval_verified payloads,
+        # so the backend must record the checked evidence id itself.
+        # Recording the caller payload verbatim again (omitted or
+        # misstated id records nothing the replay scan can find)
+        # must be detected by the ceremony concurrency tests.
+        "ceremony_evidence_record_caller_supplied",
+        "pulpo/state.py",
+        'return {**approval.audit_payload, "ceremony_evidence_id": approval.ceremony_evidence_id}',
+        "return approval.audit_payload",
+        (
+            "tests.test_inmemory_ceremony_concurrency.InMemoryCeremonyConcurrencyTests.test_scheduler_forced_race_issues_exactly_once",
+            "tests.test_inmemory_ceremony_concurrency.SQLiteCeremonyRecordTests.test_payload_omitting_evidence_id_still_single_use",
+        ),
+    ),
 )
 
 
