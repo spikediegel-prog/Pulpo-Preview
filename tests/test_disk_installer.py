@@ -2503,7 +2503,7 @@ class DevIsoTests(unittest.TestCase):
         self.assertIn('DEV=0', text)
         self.assertIn('VOLID="PULPO-PREVIEW-DEV"', text)
         self.assertIn("pulpo-preview-$VERSION-live-amd64-dev.iso", text)
-        self.assertIn('DEV_PKGS="xrdp openssh-server tailscale git vim htop tmux nmap net-tools"', text)
+        self.assertIn('DEV_PKGS="xrdp openssh-server tailscale git vim htop tmux nmap net-tools python3-pip python3-venv"', text)
         self.assertIn("usr/share/pulpo-installer/dev-bundle", text)
         self.assertIn("usr/share/pulpo-installer/DEV-BUILD", text)
         self.assertIn("installer/calamares/dev-setup.sh", text)
