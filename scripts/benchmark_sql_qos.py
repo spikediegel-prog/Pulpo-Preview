@@ -24,8 +24,8 @@ MODES=base.MODES
 WORKLOADS=('valid_stream','mixed_stream')
 
 
-def run_sample(mode,workload,waves,*,callers=8,measure=False,observe=False):
-    if mode not in MODES or workload not in WORKLOADS or type(waves) is not int or not 1<=waves<=100 or type(callers) is not int or not 1<=callers<=8 or type(observe) is not bool:
+def run_sample(mode,workload,waves,*,callers=8,measure=False,observe=False,wait_ns=1_000_000_000):
+    if mode not in MODES or workload not in WORKLOADS or type(waves) is not int or not 1<=waves<=100 or type(callers) is not int or not 1<=callers<=8 or type(observe) is not bool or type(wait_ns) is not int or not 0<=wait_ns<=30_000_000_000:
         raise ValueError('invalid sustained experiment settings')
     valid_per_wave=callers if workload=='valid_stream' else max(1,callers//2)
     counts=dict(offered_valid=waves*valid_per_wave,offered_noise=waves*(callers-valid_per_wave),
@@ -38,7 +38,7 @@ def run_sample(mode,workload,waves,*,callers=8,measure=False,observe=False):
         import psutil
         sampler=base.ProcessTreeSampler(psutil,.01);sampler.start()
     helper=base.CustodyFixtureTests()
-    settings=base.SQLQoSSettings(max_active=1,max_waiters=7,wait_ns=1_000_000_000) if mode in ('qos','reuse_qos') else None
+    settings=base.SQLQoSSettings(max_active=1,max_waiters=7,wait_ns=wait_ns) if mode in ('qos','reuse_qos') else None
     def http(name,operation):
         started=perf_counter() if measure else None
         try:

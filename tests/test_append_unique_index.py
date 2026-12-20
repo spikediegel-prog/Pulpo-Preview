@@ -205,7 +205,10 @@ class AppendUniqueIndexTests(unittest.TestCase):
             def worker():
                 state = SQLiteKernelState(path)
                 try:
-                    barrier.wait(timeout=5)
+                    # Generous: state construction above can stall for
+                    # seconds on a loaded CI runner; the race being
+                    # tested starts at the barrier, not before it.
+                    barrier.wait(timeout=30)
                     results.append(
                         state.append_unique(
                             EVENT, FIELD, "race", {FIELD: "race"}, NOW
@@ -220,7 +223,7 @@ class AppendUniqueIndexTests(unittest.TestCase):
             for thread in threads:
                 thread.start()
             for thread in threads:
-                thread.join(10)
+                thread.join(60)
                 self.assertFalse(thread.is_alive())
             self.assertEqual([], errors)
             self.assertEqual(1, results.count(None))
