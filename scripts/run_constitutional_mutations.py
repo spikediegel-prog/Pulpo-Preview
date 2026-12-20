@@ -263,6 +263,35 @@ MUTATIONS: tuple[Mutation, ...] = (
         ),
     ),
     Mutation(
+        # Codex P2 fix on canonical PR #372: the denial record time
+        # must resolve through the trusted clock (stamp 0 when
+        # unavailable), never the raw clock -- a raising clock must
+        # not propagate out of evaluate(), a None clock must not
+        # write an invalid timestamp. Reverting to the raw clock
+        # must be detected by the clock-posture tests.
+        "directive_denial_clock_unchecked",
+        "pulpo/kernel.py",
+        '        trusted_time = self._trusted_now()\n        record_time = 0 if trusted_time is None else trusted_time',
+        '        record_time = self._clock()',
+        (
+            "tests.test_projection_denial_audit.ProjectionDenialClockPostureTests.test_raising_and_none_clock_unknown_directive",
+            "tests.test_projection_denial_audit.ProjectionDenialClockPostureTests.test_unavailable_clock_sqlite_backend",
+        ),
+    ),
+    Mutation(
+        # Codex P1 fix on canonical PR #372: directive_denial is a
+        # refusal before any effect, so incident reports must
+        # derive a near-miss from it. Unclassifying it must be
+        # detected by the incident-channel refusal test.
+        "incident_channel_directive_denial_unclassified",
+        "pulpo/incident_channel.py",
+        '_AUDIT_NEAR_MISS_EVENTS = frozenset({"purchase_revalidation_failed", "permit_rejected", "approval_rejected", "directive_denial"})',
+        '_AUDIT_NEAR_MISS_EVENTS = frozenset({"purchase_revalidation_failed", "permit_rejected", "approval_rejected"})',
+        (
+            "tests.test_incident_channel.IncidentChannelAuditFeedTests.test_refusal_audit_events_are_near_misses",
+        ),
+    ),
+    Mutation(
         # Actuation lease port (canonical PR #383): the lease consume
         # path enforces the signed expiry at the kernel layer before
         # the store is consulted, exactly as the permit path does --
