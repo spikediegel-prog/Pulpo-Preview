@@ -1203,7 +1203,7 @@ echo "  [4i] deployment units + config + provenance in place (portal disabled, n
 #     into the TARGET user's authorized_keys at install time.
 if [ "$DEV" -eq 1 ]; then
 echo "  [4h] dev variant (--dev): dev bundle + dev Calamares step"
-DEV_PKGS="xrdp openssh-server tailscale git vim htop tmux nmap net-tools"
+DEV_PKGS="xrdp openssh-server tailscale git vim htop tmux nmap net-tools python3-pip python3-venv"
 DEV_MANIFEST="$ISO_ROOT/casper/filesystem.manifest"
 DEV_RESOLVED=$(_dev_bundle_resolve "$ROOTFS/var/lib/dpkg/status" $DEV_PKGS) \
   || { echo "dev bundle resolution failed against base dpkg status" >&2; exit 1; }
@@ -1240,7 +1240,7 @@ DEV_BUNDLE_COUNT=$(ls "$DEV_BUNDLE"/*.deb 2>/dev/null | wc -l)
 DEV_EXPECTED_COUNT=$(echo $DEV_BUNDLE_DEBS | wc -w)
 [ "$DEV_BUNDLE_COUNT" -eq "$DEV_EXPECTED_COUNT" ] \
   || { echo "dev bundle holds $DEV_BUNDLE_COUNT .debs, expected $DEV_EXPECTED_COUNT" >&2; exit 1; }
-echo "  [4h] dev bundle: $DEV_BUNDLE_COUNT .debs (xrdp + openssh-server + tailscale + git + vim + htop + tmux + nmap + net-tools closures)"
+echo "  [4h] dev bundle: $DEV_BUNDLE_COUNT .debs (xrdp + openssh-server + tailscale + git + vim + htop + tmux + nmap + net-tools + python3-pip + python3-venv closures)"
 # Install-consistency gate (build45+46 fresh-install failures):
 # bundled Depends met by base union bundle, no bundled
 # Breaks/Conflicts against the final state, no installed
