@@ -473,7 +473,7 @@ def _serve_command(args: argparse.Namespace) -> int:
     backend = SQLiteKernelState(state_path)
     try:
         kernel = GovernanceKernel(policy, kernel_secret, state=backend)
-        service = KernelService(kernel, service_secret)
+        service = KernelService(kernel, service_secret, artifact_roots=args.artifact_root)
         print("PULPO SERVE", flush=True)
         print(flush=True)
         print(f"Socket .................... {socket_path}", flush=True)
@@ -1244,6 +1244,13 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--service-secret-file",
         help="file holding the service secret (0600; required unless PULPO_SERVICE_SECRET is set)",
+    )
+    serve.add_argument(
+        "--artifact-root",
+        action="append",
+        default=[],
+        help="directory artifact observations are confined to (repeatable; "
+        "unset keeps the legacy unconfined shape)",
     )
     serve.add_argument(
         "--kernel-secret-file",

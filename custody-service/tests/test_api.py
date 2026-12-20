@@ -143,14 +143,14 @@ class CustodyServiceApiTests(unittest.TestCase):
             else Policy(frozenset({"purchase_domain"}), 3_000)
         )
 
-        def kernel_factory():
+        def kernel_factory(policy_override=None):
             state = SQLiteKernelState(self.path)
             try:
                 return GovernanceKernel(
-                    policy,
+                    policy if policy_override is None else policy_override,
                     secret=b"service-kernel-secret",
                     approval_verifier=verifier,
-                    policy_envelope=signed_policy_envelope(policy, verifier) if verifier is not None else None,
+                    policy_envelope=signed_policy_envelope(policy, verifier) if verifier is not None and policy_override is None else None,
                     clock=lambda: NOW,
                     state=state,
                 )

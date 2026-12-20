@@ -66,7 +66,8 @@ import socket
 import threading
 import time
 from hashlib import sha256
-from typing import Any, Callable
+from pathlib import Path
+from typing import Any, Callable, Iterable
 
 from .authority import ApprovalEnvelope
 from .directives import Directive, DirectiveAuthorityController, GovernedDirectiveProjection
@@ -371,6 +372,8 @@ class KernelService:
         *,
         clock: Callable[[], int] | None = None,
         max_request_ttl_ns: int = DEFAULT_MAX_REQUEST_TTL_NS,
+        artifact_roots: Iterable[str | Path] = (),
+        nonce_cache_limit: int = _NONCE_CACHE_LIMIT,
     ) -> None:
         if isinstance(secret, str):
             secret = secret.encode()
@@ -378,6 +381,17 @@ class KernelService:
             raise ValueError("service secret must be non-empty")
         if max_request_ttl_ns <= 0:
             raise ValueError("max_request_ttl_ns must be positive")
+        if nonce_cache_limit <= 0:
+            raise ValueError("nonce_cache_limit must be positive")
+        # Canonical #371 Codex fix: artifact observations are confined
+        # to operator-stated roots when roots are configured. Empty
+        # keeps the pre-existing Preview deployment shape (the CLI
+        # passes roots only when the operator states them); that
+        # boundary is named in the harvest PR, not hidden.
+        self._artifact_roots = tuple(
+            Path(root).expanduser().resolve() for root in artifact_roots
+        )
+        self._nonce_cache_limit = nonce_cache_limit
         self._kernel = kernel
         self._controller = DirectiveAuthorityController(kernel)
         self._projection = GovernedDirectiveProjection(kernel)
@@ -463,6 +477,11 @@ class KernelService:
                 self._prune_nonces(now_ns)
                 if nonce in self._seen_nonces:
                     raise ServiceRefusal("request_replayed")
+                if len(self._seen_nonces) >= self._nonce_cache_limit:
+                    # Canonical #371 Codex P1: a cache full of live
+                    # nonces refuses new requests; evicting a live
+                    # nonce would reopen replay inside its window.
+                    raise ServiceRefusal("request_nonce_cache_full")
                 self._seen_nonces[nonce] = expires
                 result = self._verbs[verb](args)
             return self._respond(nonce, True, result=result)
@@ -476,16 +495,12 @@ class KernelService:
             return self._respond(nonce, False, error="service_internal_error")
 
     def _prune_nonces(self, now_ns: int) -> None:
+        # Only expired nonces are ever removed (canonical #371 Codex
+        # P1): a nonce stays replay-proof for its entire validity
+        # window, and a full cache refuses instead of evicting.
         expired = [nonce for nonce, expiry in self._seen_nonces.items() if expiry <= now_ns]
         for nonce in expired:
             del self._seen_nonces[nonce]
-        if len(self._seen_nonces) > _NONCE_CACHE_LIMIT:
-            # Oldest-expiring first; a nonce dropped early can only be
-            # replayed inside its own freshness window, which the TTL
-            # cap keeps short.
-            by_expiry = sorted(self._seen_nonces.items(), key=lambda item: item[1])
-            for nonce, _ in by_expiry[: len(self._seen_nonces) - _NONCE_CACHE_LIMIT]:
-                del self._seen_nonces[nonce]
 
     def _respond(self, nonce: str | None, ok: bool, *, result: Any = None, error: str | None = None) -> bytes:
         body: dict[str, Any] = {"schema": RESPONSE_SCHEMA, "nonce": nonce, "ok": ok}
@@ -609,13 +624,21 @@ class KernelService:
     def _verb_record_target_completion(self, args: dict[str, Any]) -> Any:
         # The artifact path is observed in the service's own
         # filesystem domain, by the kernel verb itself; the client
-        # supplies the reference, never the observation.
+        # supplies the reference, never the observation. When the
+        # operator configured artifact roots, the resolved path must
+        # live under one (canonical #371 Codex fix).
+        artifact_path = _require_str(args, "artifact_path")
+        if self._artifact_roots:
+            resolved = Path(artifact_path).expanduser().resolve()
+            if not any(resolved.is_relative_to(root) for root in self._artifact_roots):
+                raise ServiceRefusal("artifact_path_outside_roots")
+            artifact_path = str(resolved)
         return self._kernel.record_target_completion(
             target_id=_require_str(args, "target_id"),
             version=_require_int(args, "version"),
             target_hash=_require_str(args, "target_hash"),
             intent_hash=_require_str(args, "intent_hash"),
-            artifact_path=_require_str(args, "artifact_path"),
+            artifact_path=artifact_path,
             timestamp_ns=_require_int(args, "timestamp_ns"),
         )
 
@@ -964,23 +987,31 @@ def _send_frame(sock: socket.socket, data: bytes) -> None:
     sock.sendall(len(data).to_bytes(8, "big") + data)
 
 
-def _recv_frame(sock: socket.socket) -> bytes:
-    header = b""
-    while len(header) < 8:
-        chunk = sock.recv(8 - len(header))
-        if not chunk:
-            raise ServiceRefusal("transport_closed")
-        header += chunk
-    length = int.from_bytes(header, "big")
-    if length > _MAX_FRAME_BYTES:
-        raise ServiceRefusal("frame_too_large")
+def _recv_exactly(sock: socket.socket, count: int, deadline: float | None) -> bytes:
     payload = b""
-    while len(payload) < length:
-        chunk = sock.recv(length - len(payload))
+    while len(payload) < count:
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ServiceRefusal("transport_read_timeout")
+            sock.settimeout(remaining)
+        chunk = sock.recv(count - len(payload))
         if not chunk:
             raise ServiceRefusal("transport_closed")
         payload += chunk
     return payload
+
+
+def _recv_frame(sock: socket.socket, deadline: float | None = None) -> bytes:
+    # ``deadline`` (a time.monotonic() instant) bounds the whole
+    # frame read, header and payload together (canonical #371 Codex
+    # P2): a drip-feeding client cannot hold the sequential server
+    # by resetting a per-recv timeout.
+    header = _recv_exactly(sock, 8, deadline)
+    length = int.from_bytes(header, "big")
+    if length > _MAX_FRAME_BYTES:
+        raise ServiceRefusal("frame_too_large")
+    return _recv_exactly(sock, length, deadline)
 
 
 class UnixSocketTransport:
@@ -996,7 +1027,7 @@ class UnixSocketTransport:
             return _recv_frame(sock)
 
 
-def serve_unix_socket(service: KernelService, path: str) -> None:
+def serve_unix_socket(service: KernelService, path: str, *, read_timeout_s: float = 30.0) -> None:
     """Serve ``service`` on a Unix domain socket until interrupted.
 
     One request per connection, handled sequentially: the kernel's
@@ -1012,7 +1043,10 @@ def serve_unix_socket(service: KernelService, path: str) -> None:
             connection, _ = server.accept()
             with connection:
                 try:
-                    request = _recv_frame(connection)
+                    connection.settimeout(read_timeout_s)
+                    request = _recv_frame(
+                        connection, deadline=time.monotonic() + read_timeout_s
+                    )
                     _send_frame(connection, service.handle(request))
                 except (ServiceRefusal, ConnectionError, OSError):
                     continue

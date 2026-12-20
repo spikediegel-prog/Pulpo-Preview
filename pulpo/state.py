@@ -8,6 +8,7 @@ not another router, policy engine, or evidence ledger.
 from __future__ import annotations
 
 from contextlib import closing
+import copy
 from dataclasses import dataclass
 from hashlib import sha256
 import hmac
@@ -1464,6 +1465,12 @@ class InMemoryKernelState:
         return None
 
     def append(self, event: str, payload: dict[str, Any], timestamp_ns: int) -> None:
+        # Writer-custody Phase 1 (canonical #355, Repro C): detach the
+        # caller's payload at write, matching the SQLite backend's
+        # serialize-at-write semantics. Embedding it by reference let
+        # a caller mutate the stored audit record in place after the
+        # call, with no state call at all.
+        payload = copy.deepcopy(payload)
         with self._audit_lock:
             previous = self._audit[-1]["hash"] if self._audit else "0" * 64
             record = _audit_record(previous, event, payload, timestamp_ns, signer=self.audit_signer)
@@ -1482,6 +1489,7 @@ class InMemoryKernelState:
     ) -> dict[str, Any] | None:
         if not event or not identity_field or payload.get(identity_field) != identity_value:
             raise ValueError("unique audit identity invalid")
+        payload = copy.deepcopy(payload)  # canonical #355 Repro C, as append()
         with self._audit_lock:
             # A guard runs under the same lock as the append, against
             # the chain as it stands now: a caller whose pre-check read

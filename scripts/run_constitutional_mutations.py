@@ -380,6 +380,42 @@ MUTATIONS: tuple[Mutation, ...] = (
             "tests.test_inmemory_ceremony_concurrency.SQLiteCeremonyRecordTests.test_payload_omitting_evidence_id_still_single_use",
         ),
     ),
+    Mutation(
+        # Harvest of canonical #355 Repro C: embedding the caller's
+        # payload by reference again must be detected.
+        "audit_payload_caller_reference",
+        "pulpo/state.py",
+        "        payload = copy.deepcopy(payload)\n        with self._audit_lock:",
+        "        with self._audit_lock:",
+        ("tests.test_token_generation_harvest.WriterCustodyTests.test_append_payload_detached",),
+    ),
+    Mutation(
+        # Harvest of canonical #355 Repro D: dropping the policy pin
+        # check must be detected.
+        "policy_pin_check_removed",
+        "pulpo/kernel.py",
+        "        if not hmac.compare_digest(policy_hash_for(self.policy), self._pinned_policy_hash):",
+        "        if False and not hmac.compare_digest(policy_hash_for(self.policy), self._pinned_policy_hash):",
+        ("tests.test_token_generation_harvest.WriterCustodyTests.test_policy_reassignment_fails_closed",),
+    ),
+    Mutation(
+        # Harvest of canonical #358: dropping the 24h TTL ceiling
+        # must be detected.
+        "permit_ttl_ceiling_removed",
+        "pulpo/kernel.py",
+        "        if self.permit_ttl_ns > MAX_PERMIT_TTL_NS:",
+        "        if False and self.permit_ttl_ns > MAX_PERMIT_TTL_NS:",
+        ("tests.test_token_generation_harvest.PermitTtlCeilingTests.test_ceiling_boundary",),
+    ),
+    Mutation(
+        # Harvest of canonical #371 Codex P1: serving past a full
+        # live-nonce cache (the eviction shape) must be detected.
+        "nonce_cache_full_refusal_removed",
+        "pulpo/service.py",
+        "                if len(self._seen_nonces) >= self._nonce_cache_limit:",
+        "                if False and len(self._seen_nonces) >= self._nonce_cache_limit:",
+        ("tests.test_token_generation_harvest.ServiceCodexFixTests.test_full_nonce_cache_refuses_instead_of_evicting",),
+    ),
 )
 
 
