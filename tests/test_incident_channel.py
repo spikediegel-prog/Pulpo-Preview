@@ -211,12 +211,25 @@ class IncidentChannelAuditFeedTests(unittest.TestCase):
         self.backend.append("approval_rejected", {"reason": "approval_expired"}, 300)
         self.backend.append("decision", {"outcome": "deny", "reason": "action_not_allowed",
                                          "intent_hash": "c" * 64}, 400)
+        # Canonical PR #372 Codex P1: a recorded projection denial is
+        # a refusal before any effect, so it derives a near-miss --
+        # a chain carrying one must not freeze to zero near-misses.
+        self.backend.append("directive_denial",
+                            {"schema": "pulpo.directive-denial.v0",
+                             "directive_id": "deploy-prod", "version": 1,
+                             "directive_hash": "d" * 64, "intent_hash": "e" * 64,
+                             "principal": "agent:builder", "action": "write",
+                             "resource": "repo:core", "cost": 3, "session_id": "s1",
+                             "reason": "directive_revoked",
+                             "authority_effect": "none"}, 500)
         report = freeze_incident_report(self.owner)
         self.assertEqual(0, report.incidents)
-        self.assertEqual(4, report.near_misses)
+        self.assertEqual(5, report.near_misses)
         self.assertEqual(
-            ["purchase_revalidation_failed", "permit_rejected", "approval_rejected", "decision"],
+            ["purchase_revalidation_failed", "permit_rejected", "approval_rejected",
+             "decision", "directive_denial"],
             [record.source_detail for record in report.records])
+        self.assertEqual("directive_revoked", report.records[4].reason)
         for record in report.records:
             self.assertEqual("near_miss", record.kind)
             self.assertEqual("not_applicable", record.resolution)

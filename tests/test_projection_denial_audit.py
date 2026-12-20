@@ -20,10 +20,15 @@ verb, appending exactly one ``directive_denial`` record per denied
 attempt, with the returned Decision unchanged in every field.
 
 Fork adaptations (vs upstream #372):
-- Upstream's budget-early-check test is NOT ported: Preview's
-  ``Directive`` carries no aggregate budget (upstream build item #1,
-  PR #369, is unported), so the projection has three denial paths
-  here, not four.
+- Upstream's budget-early-check path joined Preview when build
+  item #1 (PR #369) was ported 2026-12-14, so the projection now
+  routes all four denial paths through the verb.
+- Preview's first port (3df2ef6) was taken from upstream head
+  6eec5e1, before canonical's Codex fix round (merged head
+  db372c9): the incident-report near-miss classification landed
+  separately, and the denial clock posture (unavailable clock
+  stamps 0, Decision unchanged) is pinned by the clock tests
+  below.
 - Upstream's signer test is NOT ported: Preview has no ``AuditSigner``
   (``InMemoryKernelState`` takes no signer; audit records are
   hash-chained only). The denial record goes through the same
@@ -42,12 +47,14 @@ double, as in the facade fixtures.
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 
 from pulpo import GovernanceKernel, Intent, Policy
 from pulpo.directives import Directive, DirectiveAuthorityController, GovernedDirectiveProjection
 from pulpo.kernel import AgentGrant
-from pulpo.state import InMemoryKernelState
+from pulpo.state import InMemoryKernelState, SQLiteKernelState
 from tests.authority_support import HmacTestVerifier, signed_envelope, signed_policy_envelope, trust_for
 
 
@@ -253,14 +260,81 @@ class ProjectionDenialRecordTests(unittest.TestCase):
         self.assertTrue(fx.kernel.verify_audit())
 
     def test_denial_record_uses_the_kernel_clock(self):
-        # The record is appended through the kernel's own _append path,
-        # so its timestamp is the kernel clock, not caller time.
+        # The record time is resolved through the kernel's trusted
+        # clock, not caller time.
         fx = Fixture()
         d = directive()
         fx.projection.evaluate(Intent("agent:builder", "write", "repo:core", 3, "s1"), d)
         self.assertEqual(len(fx.denials()), 1)
         self.assertEqual(fx.denials()[0]["timestamp_ns"], NOW)
         self.assertTrue(fx.kernel.verify_audit())
+
+
+class ProjectionDenialClockPostureTests(unittest.TestCase):
+    """Codex P2 on canonical PR #372: an unavailable clock must not
+    change the fail-closed Decision or lose the denial record."""
+
+    def _broken_clock_fixture(self, clock, state=None):
+        fx = Fixture(state=state)
+        fx.kernel._clock = clock
+        return fx
+
+    def _assert_degraded(self, fx, decision, reason):
+        self.assertEqual(decision.outcome, "deny")
+        self.assertEqual(decision.reason, reason)
+        denials = [r for r in fx.kernel.audit if r["event"] == "directive_denial"]
+        self.assertEqual(len(denials), 1)
+        self.assertEqual(denials[0]["timestamp_ns"], 0)
+        self.assertTrue(fx.kernel.verify_audit())
+
+    def test_raising_and_none_clock_unknown_directive(self):
+        for clock in (lambda: (_ for _ in ()).throw(RuntimeError("clock down")),
+                      lambda: None):
+            with self.subTest(clock=clock):
+                fx = self._broken_clock_fixture(clock)
+                decision = fx.projection.evaluate(
+                    Intent("agent:builder", "write", "repo:core", 3, "s1"), directive())
+                self._assert_degraded(fx, decision, "directive_not_authorized")
+
+    def test_raising_and_none_clock_revoked_directive(self):
+        for clock in (lambda: (_ for _ in ()).throw(RuntimeError("clock down")),
+                      lambda: None):
+            with self.subTest(clock=clock):
+                fx = Fixture()
+                d = directive()
+                fx.activate(d)
+                fx.revoke(d)
+                fx.kernel._clock = clock
+                decision = fx.projection.evaluate(
+                    Intent("agent:builder", "write", "repo:core", 3, "s1"), d)
+                self._assert_degraded(fx, decision, "directive_revoked")
+
+    def test_raising_and_none_clock_parent_revoked(self):
+        for clock in (lambda: (_ for _ in ()).throw(RuntimeError("clock down")),
+                      lambda: None):
+            with self.subTest(clock=clock):
+                fx = Fixture()
+                parent = directive(directive_id="parent", version=1)
+                fx.activate(parent, approval_id="act-parent")
+                child = directive(directive_id="child", version=1,
+                                  parent_directive_hash=parent.directive_hash)
+                fx.activate(child, approval_id="act-child", parent=parent)
+                fx.revoke(parent, approval_id="rev-parent")
+                fx.kernel._clock = clock
+                decision = fx.projection.evaluate(
+                    Intent("agent:builder", "write", "repo:core", 3, "s1"), child)
+                self._assert_degraded(fx, decision, "directive_parent_revoked")
+
+    def test_unavailable_clock_sqlite_backend(self):
+        for clock in (lambda: (_ for _ in ()).throw(RuntimeError("clock down")),
+                      lambda: None):
+            with self.subTest(clock=clock):
+                with tempfile.TemporaryDirectory() as tmp:
+                    state = SQLiteKernelState(Path(tmp) / "kernel.db")
+                    fx = self._broken_clock_fixture(clock, state=state)
+                    decision = fx.projection.evaluate(
+                        Intent("agent:builder", "write", "repo:core", 3, "s1"), directive())
+                    self._assert_degraded(fx, decision, "directive_not_authorized")
 
 
 if __name__ == "__main__":
