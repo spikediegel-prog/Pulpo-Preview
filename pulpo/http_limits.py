@@ -20,6 +20,7 @@ from typing import Any, Awaitable, Callable
 MAX_HTTP_REQUEST_BODY_BYTES = 262_144
 MAX_HTTP_REQUEST_TARGET_BYTES = 8_192
 MAX_HTTP_HEADER_BYTES = 32_768
+MAX_HTTP_HEADERS = 100
 
 
 async def _reject(
@@ -50,13 +51,20 @@ class RequestBodyLimitMiddleware:
         max_bytes: int = MAX_HTTP_REQUEST_BODY_BYTES,
         max_target_bytes: int = MAX_HTTP_REQUEST_TARGET_BYTES,
         max_header_bytes: int = MAX_HTTP_HEADER_BYTES,
+        max_headers: int = MAX_HTTP_HEADERS,
     ) -> None:
-        if max_bytes <= 0 or max_target_bytes <= 0 or max_header_bytes <= 0:
+        if (
+            max_bytes <= 0
+            or max_target_bytes <= 0
+            or max_header_bytes <= 0
+            or max_headers <= 0
+        ):
             raise ValueError("request admission limits must be positive")
         self.app = app
         self.max_bytes = max_bytes
         self.max_target_bytes = max_target_bytes
         self.max_header_bytes = max_header_bytes
+        self.max_headers = max_headers
 
     async def __call__(self, scope, receive, send) -> None:
         if scope.get("type") != "http":
@@ -77,16 +85,29 @@ class RequestBodyLimitMiddleware:
 
         raw_headers = scope.get("headers", ())
         header_bytes = 0
+        header_count = 0
         headers: dict[bytes, bytes] = {}
         for key, value in raw_headers:
-            if not isinstance(key, bytes) or not isinstance(value, bytes):
+            header_count += 1
+            if not isinstance(key, bytes) or not isinstance(value, bytes) or not key:
                 await _reject(send, 400, b"invalid request headers")
                 return
-            header_bytes += len(key) + len(value)
+            # Count entries and per-header framing, not just payload bytes:
+            # empty headers otherwise bypass the byte cap entirely.
+            if header_count > self.max_headers:
+                await _reject(send, 431, b"too many request headers")
+                return
+            header_bytes += len(key) + len(value) + 4
             if header_bytes > self.max_header_bytes:
                 await _reject(send, 431, b"request headers too large")
                 return
-            headers[key.lower()] = value
+            lowered = key.lower()
+            if lowered == b"content-length" and lowered in headers:
+                # Duplicate Content-Length is a smuggling differential:
+                # last-wins here, first-wins or reject elsewhere.
+                await _reject(send, 400, b"duplicate content-length")
+                return
+            headers[lowered] = value
 
         content_length = headers.get(b"content-length")
         if content_length is not None:
