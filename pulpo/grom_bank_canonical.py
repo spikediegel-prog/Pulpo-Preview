@@ -41,6 +41,12 @@ SCHEMA_FLIP = "pulpo.grom-bank.flip.v1"
 SCHEMA_ATTESTATION = "pulpo.grom-bank.attestation.v1"
 SCHEMA_REVOCATION = "pulpo.grom-bank.revocation.v1"
 SCHEMA_STAGING = "pulpo.grom-bank.staging.v1"
+SCHEMA_DROP = "pulpo.grom-bank.drop.v1"
+# Drop-not-route-back (Mike/Austin, 2026-12-21): a dropped act is
+# recorded internally, silent externally. Refusal classes are a
+# closed set; free-text reasons never enter the drop record.
+REFUSAL_CLASSES = ("policy_changed", "no_accountable_home",
+                   "stale_generation", "revoked", "unknown")
 MAX_RECORD_BYTES = 96 * 1024
 MEDIA_SOURCES = ("cartridge", "local_file", "media")
 NETWORK_SOURCES = ("network", "https", "http")
@@ -206,9 +212,44 @@ class StagingRecord(_Record):
                 "recorded_ns": self.recorded_ns}
 
 
+@dataclass(frozen=True)
+class DropRecord(_Record):
+    """Internal evidence of a dropped act. Never routed back to the
+    proposer; a prior receipt cited from it inherits no authority.
+    Fresh proposal, fresh exact act, fresh approval, fresh permit,
+    or nothing."""
+    act_hash: str = ""
+    bank_hash: str = ""
+    refusal_class: str = "unknown"
+
+    def body(self) -> dict:
+        return {"schema": self.schema, "act_hash": self.act_hash,
+                "bank_hash": self.bank_hash,
+                "refusal_class": self.refusal_class,
+                "generation": self.generation,
+                "prev_record_hash": self.prev_record_hash,
+                "recorded_ns": self.recorded_ns}
+
+
 _SCHEMAS = {SCHEMA_MANIFEST: ManifestRecord, SCHEMA_FLIP: FlipRecord,
             SCHEMA_ATTESTATION: AttestationRecord,
-            SCHEMA_REVOCATION: RevocationRecord, SCHEMA_STAGING: StagingRecord}
+            SCHEMA_REVOCATION: RevocationRecord, SCHEMA_STAGING: StagingRecord,
+            SCHEMA_DROP: DropRecord}
+
+
+def refusal_surface(reason: str, *, channel: str) -> dict:
+    """Split refusal explanation at the seam (drop-not-route-back).
+
+    Enrolled operator channel gets the reason. Every other surface
+    -- proposer, unknown, unrecognized -- gets silence: an empty,
+    indistinguishable mapping, so bounces/reason codes cannot be
+    used as recon (who owns what, who is awake, where approval
+    lives). Silence is not a verdict; internally the drop record
+    and UNKNOWN state remain.
+    """
+    if channel == "enrolled_operator":
+        return {"status": "refused", "reason": str(reason)}
+    return {}
 
 
 def deserialize_record(raw: bytes) -> _Record:
@@ -473,6 +514,24 @@ class CanonicalGromBankGate:
                 subject_kind=subject_kind, subject_hash=subject_hash,
                 reason=reason, operator=operator))
 
+    def record_drop(self, *, act_hash: str, bank_hash: str,
+                    refusal_class: str,
+                    now_ns: Optional[int] = None) -> DropRecord:
+        """Chain the drop: act hash, bank, generation (authority's,
+        never caller-supplied), refusal class. Internal only; this
+        grants nothing and routes nothing back."""
+        now = now_ns if now_ns is not None else time.time_ns()
+        if not _is_sha(act_hash) or not _is_sha(bank_hash):
+            raise GromBankRefusal("unknown_drop_hash")
+        if refusal_class not in REFUSAL_CLASSES:
+            raise GromBankRefusal("unknown_refusal_class")
+        with self._lock:
+            return self._append(DropRecord(
+                schema=SCHEMA_DROP, generation=self._generation(),
+                prev_record_hash=self._prev(), recorded_ns=now,
+                act_hash=act_hash, bank_hash=bank_hash,
+                refusal_class=refusal_class))
+
     def check_subject(self, subject_kind: str,
                       subject_hash: Optional[str]) -> str:
         """CURRENT / REFUSED revoked / UNKNOWN unreadable-or-malformed."""
@@ -493,6 +552,8 @@ class CanonicalGromBankGate:
                 "manifests": len(self._manifests),
                 "attestations": len(self._attestations),
                 "revoked_subjects": len(self._revoked),
+                "drops": sum(1 for r in self._records
+                             if isinstance(r, DropRecord)),
                 "distribution_default": "media_only",
                 "network_fetch_verb": "none",
                 "authority_effect": "none",

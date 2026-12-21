@@ -190,8 +190,31 @@ def load_settings() -> dict:
     return merged
 
 
-def record_proposals(proposals: dict) -> dict | None:
-    """Persist gate proposals to disk with a receipt id (F3)."""
+def _live_bank_hash():
+    """Live policy identity when the real kernel is bridged;
+    None (UNKNOWN) otherwise -- never invented."""
+    bridge = globals().get("BRIDGE")
+    if getattr(bridge, "real", False) and getattr(bridge, "kernel", None):
+        return bridge.kernel.policy_hash
+    return None
+
+
+def _act_hash(changes: dict) -> str:
+    return hashlib.sha256(json.dumps(
+        changes, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def record_proposals(proposals: dict, *, bank_hash=None,
+                     generation=None) -> dict | None:
+    """Persist gate proposals with a receipt id (F3), bound to the
+    bank/policy identity and generation live at record time
+    (drop-not-route-back, 2026-12-21). A bank flip / generation
+    move kills a waiting proposal: it reads dropped, never
+    rescued, migrated, or grandfathered. Unbound proposals
+    (bank_hash/generation None -- no live identity available to
+    this observer) are recorded as such and drop the moment a
+    current identity is known and cannot match them."""
     if not proposals:
         return None
     try:
@@ -204,6 +227,9 @@ def record_proposals(proposals: dict) -> dict | None:
         "receipt_id": "prop-" + secrets.token_hex(8),
         "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "changes": proposals,
+        "act_hash": _act_hash(proposals),
+        "bank_hash": bank_hash,
+        "generation": generation,
         "status": "pending_gate_approval",
     }
     existing.append(entry)
@@ -211,12 +237,57 @@ def record_proposals(proposals: dict) -> dict | None:
     return entry
 
 
-def pending_proposals() -> list:
+def _proposal_live(entry, bank_hash, generation) -> bool:
+    if not isinstance(entry, dict)             or entry.get("status") != "pending_gate_approval":
+        return False
+    # Identity known now: bound identity must match exactly.
+    # Unbound or mismatched = dropped by the flip, not pending.
+    if bank_hash is not None and entry.get("bank_hash") != bank_hash:
+        return False
+    if generation is not None and entry.get("generation") != generation:
+        return False
+    return True
+
+
+def pending_proposals(*, bank_hash=None, generation=None) -> list:
     try:
         data = json.loads(PROPOSALS_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
     except (OSError, ValueError):
         return []
+    if not isinstance(data, list):
+        return []
+    return [e for e in data
+            if _proposal_live(e, bank_hash, generation)]
+
+
+def drop_stale_proposals(*, bank_hash=None, generation=None) -> list:
+    """Persist drops for waiting proposals killed by a bank flip /
+    generation move. Internal record only (act hash, bank,
+    generation, refusal class); nothing is routed back to the
+    proposer. Fresh proposal or nothing."""
+    try:
+        data = json.loads(PROPOSALS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    dropped = []
+    for entry in data:
+        if isinstance(entry, dict) \
+                and entry.get("status") == "pending_gate_approval" \
+                and not _proposal_live(entry, bank_hash, generation):
+            entry["status"] = "dropped"
+            entry["drop"] = {
+                "act_hash": entry.get("act_hash") or _act_hash(
+                    entry.get("changes") or {}),
+                "bank_hash": entry.get("bank_hash"),
+                "generation": entry.get("generation"),
+                "refusal_class": "policy_changed",
+            }
+            dropped.append(entry)
+    if dropped:
+        atomic_write_json(PROPOSALS_PATH, data[-200:])
+    return dropped
 
 
 def load_or_create_token() -> str:
@@ -1649,7 +1720,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/verify": lambda: BRIDGE.verify_status(),
             "/api/sideband": lambda: BRIDGE.sideband(),
             "/api/settings": lambda: {**load_settings(),
-                "_pending_gate_proposals": len(pending_proposals())},
+                "_pending_gate_proposals": len(pending_proposals(bank_hash=_live_bank_hash()))},
             "/api/settings/schema": lambda: {"schema": SETTINGS_SCHEMA},
             "/api/receipts": receipts,
             "/api/agents": lambda: BRIDGE.agents(),
@@ -1816,11 +1887,13 @@ class Handler(BaseHTTPRequestHandler):
             settings = load_settings()
             settings.update(applied)
             atomic_write_json(SETTINGS_PATH, settings)
-            receipt = record_proposals(proposals)
+            receipt = record_proposals(proposals,
+                                       bank_hash=_live_bank_hash())
+            drop_stale_proposals(bank_hash=_live_bank_hash())
             return self._json(200, {"saved": True, "settings": settings,
                 "gate_proposals": proposals,
                 "proposal_receipt": receipt,
-                "pending_gate_proposals": len(pending_proposals()),
+                "pending_gate_proposals": len(pending_proposals(bank_hash=_live_bank_hash())),
                 "note": ("Gate-flagged changes recorded as proposals. "
                          "Not applied without gate approval."
                          if proposals else "All changes applied.")})
