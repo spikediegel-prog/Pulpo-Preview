@@ -1387,7 +1387,7 @@ class ControlCenterTests(unittest.TestCase):
             self.center._resource_update(ResourceSample(time.time(), now, "fixture", "/fixture",
                                                        Metric(value), Metric(20), Metric(20)))
             self.assertEqual(expected, self.center.status_rows["System"].state)
-            for name in ("Connections", "Governance", "Evidence"):
+            for name in ("Connections", "Governance", "Evidence", "Resource floor"):
                 self.assertEqual("Unknown", self.center.status_rows[name].state)
         row = self.center.status_rows["Governance"]
         row.button.invoke()

@@ -261,17 +261,20 @@ class ControlCenter:
         self.attention = ttk.Label(heading, text="No enforcement assessment", style="Muted.TLabel")
         self.attention.grid(row=0, column=1, sticky="e")
         self.status_rows = {}
-        for name, detail in (
-            ("Connections", "Unknown. No live connection observer is configured. No reachability or connection count is inferred from resource readings."),
-            ("Governance", "Unknown. This UI has no authoritative deployment enforcement evidence. A reachable service, normal CPU or a successful local comparison proves no enforcement."),
-            ("Evidence", "Unknown. No canonical audit or deployment-report observer is configured. Activity contains local session messages; comparison results cover disposable fixtures only."),
-            ("System", "Unknown. Waiting for local resource observations. Resource thresholds are attention hints, not deployment health or authority verification."),
+        for name, detail, target in (
+            ("Connections", "Unknown. No live connection observer is configured. No reachability or connection count is inferred from resource readings.", "Connections"),
+            ("Governance", "Unknown. This UI has no authoritative deployment enforcement evidence. A reachable service, normal CPU or a successful local comparison proves no enforcement.", "Governance"),
+            ("Evidence", "Unknown. No canonical audit or deployment-report observer is configured. Activity contains local session messages; comparison results cover disposable fixtures only.", "Evidence"),
+            ("Resource floor", "Unknown. No verify-latency observer is configured, so the resource floor is unmeasured on this box. Absence of a reading is never a pass.", "System"),
+            ("System", "Unknown. Waiting for local resource observations. Resource thresholds are attention hints, not deployment health or authority verification.", "System"),
         ):
-            row = StatusRow(page, name, detail, lambda target=name: self.show(target))
+            row = StatusRow(page, name, detail, lambda target=target: self.show(target))
             self.status_rows[name] = row
         self.status_rows["Connections"].update("Unknown", "Unknown · No connection observer configured")
         self.status_rows["Governance"].update("Unknown", "Unknown · Enforcement not assessed")
         self.status_rows["Evidence"].update("Unknown", "Unknown · No canonical report observer")
+        from .resource_floor import ResourceFloor
+        self.status_rows["Resource floor"].update(*ResourceFloor().reading())
         self.text(page, "Red: action required · amber: review · green: scoped checks passed · gray: unknown.\n"
                   "Discrete states, not a health score. Connected does not mean enforcement verified.", "Muted.TLabel")
         self.onboarding = ttk.Frame(page)
