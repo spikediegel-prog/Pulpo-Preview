@@ -46,6 +46,14 @@ port = 8765
 # idp_audience = "api://pulpo"
 # jwks_path = "/etc/pulpo/idp-jwks.json"
 crl_refresh_seconds = 3600
+# One CRL distribution point per issuing CA in the pinned chain
+# (root + intermediate): http(s) CDP URLs or local paths. Refresh
+# verifies issuer/signature/freshness/monotonic CRL number before
+# pinning; failure retains the old pin, UNKNOWN after nextUpdate.
+# Revocation latency bound is crl_refresh_seconds once set; with
+# none, it is the pinned CRL nextUpdate.
+# crl_distribution_points = ["http://ca.example.local/crl/issuing.crl", "http://ca.example.local/crl/root.crl"]
+crl_distribution_points = []
 # ad_snapshot_path = "/etc/pulpo/ad-snapshot.json"
 ad_base_dn = ""
 

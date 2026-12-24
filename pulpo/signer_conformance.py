@@ -806,12 +806,15 @@ class _TestCa:
 
     def _make_crl(self, ca_cert, ca_key, revoked_serials=(),
                   last_update=NOW_DT - DAY,
-                  next_update=NOW_DT + 30 * DAY):
+                  next_update=NOW_DT + 30 * DAY, number=None):
         x509 = self.x509
         builder = (x509.CertificateRevocationListBuilder()
                    .issuer_name(ca_cert.subject)
                    .last_update(last_update)
                    .next_update(next_update))
+        if number is not None:
+            builder = builder.add_extension(
+                x509.CRLNumber(number), critical=False)
         for serial in revoked_serials:
             builder = builder.add_revoked_certificate(
                 x509.RevokedCertificateBuilder()
@@ -1807,6 +1810,88 @@ def _enrollment_store_cases() -> list:
             bounds=wider, validity=fixture.validity,
             generation=GENERATION, rotated_by="conformance-fixture"))
 
+
+    def enroll_cert(fixture, ca, crl):
+        fixture.store.enroll_x509(
+            signer_id="svc-cert-1",
+            leaf_certificate=ca.pem(ca.leaf),
+            trust_anchors=[ca.pem(ca.ca)],
+            expected_identities=[IDENTITY], bounds=BOUNDS,
+            validity=fixture.validity, generation=GENERATION,
+            revocation_mode="crl", crls=[ca.pem(crl)],
+            enrolled_by="conformance-fixture")
+
+    def cert_act_verdict(fixture, ca):
+        registry = fixture.store.registry()
+        signed = _signed_act(
+            signer_id="svc-cert-1",
+            adapter_kind="x509_certificate", key_id="svc-cert-1",
+            sign=lambda payload: ca.sign(payload))
+        return _from_verdict(registry.verify_act(
+            signed, current_generation=GENERATION, now_ns=NOW_NS))
+
+    def crl_refresh_revokes(fixture):
+        ca = _TestCa()
+        enroll_cert(fixture, ca, ca._make_crl(
+            ca.ca, ca.ca_key, number=1))
+        fixture.store.refresh_crl(
+            "svc-cert-1",
+            ca.pem(ca._make_crl(ca.ca, ca.ca_key, number=2,
+                                revoked_serials=(2000,))),
+            refreshed_by="conformance-fixture")
+        status, reason = cert_act_verdict(fixture, ca)
+        if reason != "certificate_revoked":
+            return UNKNOWN, f"reason {reason!r} masks revocation"
+        return status, reason
+
+    def crl_refresh_rollback(fixture):
+        ca = _TestCa()
+        crl_v1 = ca._make_crl(ca.ca, ca.ca_key, number=1)
+        enroll_cert(fixture, ca, crl_v1)
+        fixture.store.refresh_crl(
+            "svc-cert-1",
+            ca.pem(ca._make_crl(ca.ca, ca.ca_key, number=2,
+                                revoked_serials=(2000,))),
+            refreshed_by="conformance-fixture")
+        return _from_call(lambda: fixture.store.refresh_crl(
+            "svc-cert-1", ca.pem(crl_v1),
+            refreshed_by="conformance-fixture"))
+
+    def crl_refresh_wrong_issuer(fixture):
+        ca = _TestCa()
+        enroll_cert(fixture, ca, ca._make_crl(
+            ca.ca, ca.ca_key, number=1))
+        foreign = ca._make_crl(ca.other_ca, ca.other_ca_key,
+                               number=9)
+        return _from_call(lambda: fixture.store.refresh_crl(
+            "svc-cert-1", ca.pem(foreign),
+            refreshed_by="conformance-fixture"))
+
+    def crl_refresh_stale(fixture):
+        ca = _TestCa()
+        enroll_cert(fixture, ca, ca._make_crl(
+            ca.ca, ca.ca_key, number=1))
+        stale = ca._make_crl(
+            ca.ca, ca.ca_key, number=2, revoked_serials=(2000,),
+            last_update=NOW_DT - 60 * DAY,
+            next_update=NOW_DT - DAY)
+        return _from_call(lambda: fixture.store.refresh_crl(
+            "svc-cert-1", ca.pem(stale),
+            refreshed_by="conformance-fixture"))
+
+    def crl_refresh_idempotent(fixture):
+        ca = _TestCa()
+        crl_v1 = ca._make_crl(ca.ca, ca.ca_key, number=1)
+        enroll_cert(fixture, ca, crl_v1)
+        before = fixture.store.reading()["entry_count"]
+        result = fixture.store.refresh_crl(
+            "svc-cert-1", ca.pem(crl_v1),
+            refreshed_by="conformance-fixture")
+        if result["changed"] or fixture.store.reading()[
+                "entry_count"] != before:
+            return UNKNOWN, "no-change refresh appended state"
+        return cert_act_verdict(fixture, ca)
+
     def gate_blocks(verdict):
         def build(fixture):
             return _from_call(lambda: fixture.enroll())
@@ -1859,6 +1944,26 @@ def _enrollment_store_cases() -> list:
              "rotation to wider bounds refuses; rotation is "
              "same-or-narrower only",
              UNKNOWN, rotate_wider),
+        case("store.crl-refresh-revokes",
+             "CRL refresh revoking the enrolled leaf refuses the "
+             "next act as certificate_revoked (Lane 2a closure)",
+             REFUSED, crl_refresh_revokes),
+        case("store.crl-refresh-rollback",
+             "replaying an older CRL to un-revoke refuses; "
+             "monotonic CRL number per issuer",
+             REFUSED, crl_refresh_rollback),
+        case("store.crl-refresh-wrong-issuer",
+             "CRL from an issuer outside the pinned chain "
+             "refuses; previous pin retained",
+             REFUSED, crl_refresh_wrong_issuer),
+        case("store.crl-refresh-stale",
+             "stale CRL refresh reads UNKNOWN; freshness is "
+             "never extended by a failed refresh",
+             UNKNOWN, crl_refresh_stale),
+        case("store.crl-refresh-idempotent",
+             "no-change CRL refresh appends nothing and the "
+             "signer keeps verifying",
+             PASS, crl_refresh_idempotent),
         case("store.gate-blocks-fail",
              "enrollment gate: conformance class reading FAIL "
              "blocks enrollment",

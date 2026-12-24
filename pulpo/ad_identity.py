@@ -767,11 +767,47 @@ def refresh_crl_pin(fetch: Callable[[], bytes], *,
                             "fetched CRL signature invalid against "
                             "pinned CA; previous pin retained")
     next_update = crl.next_update_utc
+    this_update = crl.last_update_utc
+    if next_update is None or next_update <= this_update:
+        return _crl_unknown(
+            previous_pin, now,
+            "fetched CRL freshness window malformed; previous "
+            "pin retained")
+    if this_update > now + datetime.timedelta(seconds=300):
+        return _crl_unknown(
+            previous_pin, now,
+            "fetched CRL thisUpdate is in the future beyond clock "
+            "skew; previous pin retained")
     if next_update <= now:
         return _crl_unknown(
             previous_pin, now,
             f"fetched CRL already stale (next update "
             f"{next_update.isoformat()}); previous pin retained")
+    try:
+        number = int(crl.extensions.get_extension_for_class(
+            x509.CRLNumber).value.crl_number)
+    except Exception:
+        number = None
+    if previous_pin:
+        pinned_number = previous_pin.get("crl_number")
+        if pinned_number is not None and number is None:
+            return _crl_unknown(
+                previous_pin, now,
+                "fetched CRL carries no CRLNumber while the pin "
+                f"is number {pinned_number}; monotonic advance "
+                "unprovable, rollback cannot be excluded")
+        if pinned_number is not None and number < pinned_number:
+            return _crl_unknown(
+                previous_pin, now,
+                f"CRL rollback refused: fetched number {number} "
+                f"is older than pinned number {pinned_number}; "
+                "replaying an older CRL never un-revokes")
+        pinned_this = previous_pin.get("this_update") or ""
+        if pinned_this and this_update.isoformat() < pinned_this:
+            return _crl_unknown(
+                previous_pin, now,
+                "CRL rollback refused: fetched thisUpdate goes "
+                "backward against the pin; previous pin retained")
     from cryptography.hazmat.primitives import serialization
     pem = crl.public_bytes(serialization.Encoding.PEM)
     return {
@@ -779,7 +815,8 @@ def refresh_crl_pin(fetch: Callable[[], bytes], *,
         "pin": {
             "crl_pem": pem.decode(),
             "issuer": ca.subject.rfc4514_string(),
-            "this_update": crl.last_update_utc.isoformat(),
+            "crl_number": number,
+            "this_update": this_update.isoformat(),
             "next_update": next_update.isoformat(),
             "fetched_at": now.isoformat(),
         },

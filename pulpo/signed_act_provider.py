@@ -356,6 +356,18 @@ class SignedActProvider:
             "(subject + verb + target + amount); signer lane denies "
             "UNKNOWN until the signer presents one")
 
+    def drop_pending(self, reason: str = "revocation") -> int:
+        """Drop every queued act without return (drop-not-return).
+
+        Queued acts were already recorded in the replay ledger at
+        submit, so a dropped act cannot be resubmitted; the signer
+        presents a fresh act under the new generation or nothing.
+        Used when a CRL refresh revokes a chain certificate.
+        """
+        dropped = len(self._pending)
+        self._pending.clear()
+        return dropped
+
     def reading(self) -> dict:
         return {
             "schema": SCHEMA,

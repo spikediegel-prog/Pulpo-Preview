@@ -35,8 +35,11 @@ at the gate, stated not hidden.
 """
 from __future__ import annotations
 
+import datetime
 import json
 import os
+import threading
+import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -83,6 +86,7 @@ _SPEC = {
         "idp_audience": ("str", None),
         "jwks_path": ("path", None),
         "crl_refresh_seconds": ("int", 3600),
+        "crl_distribution_points": ("str_list", []),
         "ad_snapshot_path": ("path", None),
         "ad_base_dn": ("str", ""),
     },
@@ -195,6 +199,14 @@ def parse_config(data, *, source: str = "<dict>") -> DeploymentConfig:
                                  and key == "ad_base_dn"):
                     raise DeploymentError(
                         f"[{section}] {key} must not be empty")
+                if kind == "str_list":
+                    if not isinstance(value, list) or not all(
+                            isinstance(item, str) and item.strip()
+                            for item in value):
+                        raise DeploymentError(
+                            f"[{section}] {key} must be a list of "
+                            f"non-empty text entries, got {value!r}")
+                    value = list(value)
                 rng = _RANGES.get((section, key))
                 if rng and not (rng[0] <= value <= rng[1]):
                     raise DeploymentError(
@@ -217,6 +229,13 @@ def parse_config(data, *, source: str = "<dict>") -> DeploymentConfig:
                 "interface address when the portal lane is on; "
                 "wildcard binds refuse (never every interface, "
                 "never a production LAN)")
+    for point in values["identity"]["crl_distribution_points"]:
+        if "://" in point and not point.startswith(
+                ("http://", "https://", "file://")):
+            raise DeploymentError(
+                "[identity] crl_distribution_points entry "
+                f"{point!r} refused: http(s) CDP URLs, file:// "
+                "URLs, or local paths only")
     if values["control_center"]["bind"] in ("0.0.0.0", "::", "*"):
         raise DeploymentError(
             "[control_center] bind must be loopback or a named "
@@ -287,6 +306,15 @@ port = 8765
 # idp_audience = "api://pulpo"
 # jwks_path = "/etc/pulpo/idp-jwks.json"
 crl_refresh_seconds = 3600
+# CRL distribution points: one per issuing CA in the pinned chain
+# (root + intermediate). http(s) CDP URLs or local paths a sync job
+# drops CRL files at. Refresh verifies issuer/signature/freshness/
+# monotonic CRL number before pinning; failure retains the old pin
+# and reads UNKNOWN after its nextUpdate. Revocation latency bound
+# is crl_refresh_seconds once points are configured; with none, it
+# is the pinned CRL nextUpdate. See docs/DEPLOYMENT.md.
+# crl_distribution_points = ["http://ca.example.local/crl/issuing.crl", "http://ca.example.local/crl/root.crl"]
+crl_distribution_points = []
 # ad_snapshot_path = "/etc/pulpo/ad-snapshot.json"
 ad_base_dn = ""
 
@@ -350,9 +378,16 @@ def check_config(config: DeploymentConfig) -> dict:
             "IdP issuer set but jwks_path missing; IdP MFA "
             "verification reads UNKNOWN until pinned JWKS supplied")
     else:
+        points = ident["crl_distribution_points"]
         put("identity", PASS_WITH_BOUNDARIES,
             "IdP/AD seams configured as named; live proof is a "
-            "deployment ceremony, not a config check")
+            "deployment ceremony, not a config check; CRL refresh "
+            + (f"{len(points)} distribution point(s) every "
+               f"{ident['crl_refresh_seconds']}s"
+               if points else
+               "no distribution points configured -- revocation "
+               "latency bound is the pinned CRL nextUpdate until "
+               "crl_distribution_points are set"))
     if config.lane("signer"):
         put("signed_act", PASS_WITH_BOUNDARIES,
             "verify-only provider constructed from enrollment; "
@@ -394,6 +429,12 @@ class Deployment:
     signed_act_provider: Any = None
     lane_errors: dict = field(default_factory=dict)
     _providers: dict = field(default_factory=dict)
+    crl_refresh_state: dict = field(default_factory=lambda: {
+        "state": "not_run",
+        "detail": "no CRL refresh has run in this process"})
+    _crl_fetch: Any = None
+    _crl_thread: Any = None
+    _crl_stop: Any = None
 
     # -- construction -------------------------------------------------
     @classmethod
@@ -402,8 +443,10 @@ class Deployment:
               workspace_gate=None, workspace_provider=None,
               grom_bank_gate=None, grom_subject_provider=None,
               bytecode_program=None, ad_transport=None,
+              crl_fetch=None, crl_refresh_background: bool = True,
               clock=None) -> "Deployment":
         dep = cls(config=config)
+        dep._crl_fetch = crl_fetch
         dep._providers = {
             "signed_act_provider": signed_act_provider,
             "workspace_gate": workspace_gate,
@@ -506,6 +549,11 @@ class Deployment:
                     "denies UNKNOWN until wired")
         elif signed_act_provider is not None:
             dep.signed_act_provider = signed_act_provider
+        if crl_refresh_background and config.lane("signer") \
+                and config.get("identity",
+                               "crl_distribution_points") \
+                and dep.enrollment_store is not None:
+            dep.start_crl_refresh_thread()
         return dep
 
     @staticmethod
@@ -539,6 +587,262 @@ class Deployment:
                         and self.enrollment_store.reading()["signers"])
         except Exception:
             return False
+
+
+    # -- CRL refresh (deployment layer, never kernel hot path) -------
+    def _fetch_crl_source(self, source: str) -> bytes:
+        """Fetch one distribution point, size-capped. The CRL is
+        verified against the pinned issuer before anything pins;
+        transport trust is not revocation trust (CDPs are commonly
+        plain HTTP because the CRL itself is signed)."""
+        if self._crl_fetch is not None:
+            raw = self._crl_fetch(source)
+        elif source.startswith(("http://", "https://")):
+            import urllib.request
+            request = urllib.request.Request(
+                source, headers={"User-Agent": "Pulpo-CRL-refresh"})
+            with urllib.request.urlopen(request, timeout=10) as resp:
+                raw = resp.read(1_048_577)
+        else:
+            path = source[7:] if source.startswith("file://") \
+                else source
+            raw = Path(path).read_bytes()[:1_048_577]
+        if not isinstance(raw, (bytes, bytearray)) \
+                or len(raw) > 1_048_576:
+            raise DeploymentError(
+                f"CRL source {source} returned oversize/non-bytes "
+                "data; refused", verdict=UNKNOWN)
+        return bytes(raw)
+
+    def refresh_crls(self, *,
+                     refreshed_by: str = "deployment-crl-refresh"
+                     ) -> dict:
+        """One CRL refresh cycle over the configured distribution
+        points. Fetch/verify/pin per (signer, issuer); failure
+        retains the old pin and reads UNKNOWN -- freshness is never
+        extended silently. A refresh that newly revokes a chain
+        certificate drops queued signed acts and bumps the
+        revocation authority generation so pending acts/permits
+        bound to the old generation drop (drop-not-return).
+        Long-lived kernel wiring registries are snapshots: rebuild
+        wiring after a revoking refresh (the generation bump
+        refuses old-generation acts at the stale registry, and
+        provider intake verifies against a fresh registry)."""
+        from .ad_identity import refresh_crl_pin
+        from .signer_enrollment import EnrollmentStoreError
+        points = list(self.config.get(
+            "identity", "crl_distribution_points") or [])
+        interval = self.config.get("identity", "crl_refresh_seconds")
+        results = []
+        if self.enrollment_store is None:
+            state = {
+                "state": UNKNOWN, "verdict": UNKNOWN,
+                "detail": "enrollment store unavailable; CRL "
+                          "refresh cannot pin, revocation state "
+                          "UNKNOWN",
+                "distribution_points": points,
+                "refresh_interval_seconds": interval,
+                "results": [], "generation": None,
+                "dropped_pending": 0,
+            }
+            self.crl_refresh_state = state
+            return state
+        try:
+            targets = self.enrollment_store.crl_refresh_targets()
+        except Exception as exc:
+            targets = []
+            results.append({
+                "verdict": UNKNOWN,
+                "detail": f"CRL targets UNKNOWN: {exc}"})
+        if not points:
+            state = {
+                "state": "not_configured",
+                "verdict": PASS_WITH_BOUNDARIES,
+                "detail": ("no crl_distribution_points configured; "
+                           "revocation latency bound is the pinned "
+                           "CRL nextUpdate -- set distribution "
+                           "points to bound it by "
+                           "crl_refresh_seconds"),
+                "distribution_points": [],
+                "refresh_interval_seconds": interval,
+                "targets": len(targets),
+                "results": results, "generation": None,
+                "dropped_pending": 0,
+            }
+            self.crl_refresh_state = state
+            return state
+        covered = set()
+        bump_required = False
+        for source in points:
+            try:
+                raw = self._fetch_crl_source(source)
+            except Exception as exc:
+                results.append({
+                    "source": source, "verdict": UNKNOWN,
+                    "detail": f"CRL fetch failed "
+                              f"({type(exc).__name__}: {exc}); "
+                              "previous pins retained, freshness "
+                              "UNKNOWN after pinned nextUpdate"})
+                continue
+            try:
+                from cryptography import x509 as _x509
+                try:
+                    fetched = _x509.load_pem_x509_crl(raw)
+                except Exception:
+                    fetched = _x509.load_der_x509_crl(raw)
+                issuer = fetched.issuer.rfc4514_string()
+            except Exception:
+                results.append({
+                    "source": source, "verdict": UNKNOWN,
+                    "detail": "fetched CRL unparseable; previous "
+                              "pins retained"})
+                continue
+            matched = [t for t in targets if t["issuer"] == issuer]
+            if not matched:
+                results.append({
+                    "source": source, "issuer": issuer,
+                    "verdict": PASS_WITH_BOUNDARIES,
+                    "detail": "CRL issuer matches no enrolled "
+                              "signer chain; nothing pinned"})
+                continue
+            for target in matched:
+                covered.add((target["signer_id"], issuer))
+                previous_pin = None
+                if target["pinned_next_update"]:
+                    previous_pin = {
+                        "crl_number":
+                            target["pinned_crl_number"],
+                        "this_update":
+                            target["pinned_this_update"],
+                        "next_update":
+                            target["pinned_next_update"],
+                    }
+                checked = refresh_crl_pin(
+                    lambda raw=raw: raw,
+                    pinned_ca_pem=target["issuer_pem"].encode(),
+                    previous_pin=previous_pin,
+                    now=datetime.datetime.now(datetime.timezone.utc))
+                if checked["verdict"] != PASS:
+                    results.append({
+                        "source": source,
+                        "signer_id": target["signer_id"],
+                        "issuer": issuer, "verdict": UNKNOWN,
+                        "detail": "; ".join(
+                            checked.get("boundaries") or [])
+                        or "CRL verification UNKNOWN; previous "
+                           "pin retained"})
+                    continue
+                try:
+                    outcome = self.enrollment_store.refresh_crl(
+                        target["signer_id"],
+                        checked["pin"]["crl_pem"],
+                        refreshed_by=refreshed_by, source=source)
+                except EnrollmentStoreError as exc:
+                    results.append({
+                        "source": source,
+                        "signer_id": target["signer_id"],
+                        "issuer": issuer, "verdict": exc.verdict,
+                        "detail": exc.reason})
+                    continue
+                bump_required = bump_required or bool(
+                    outcome.get("generation_bump_required"))
+                results.append({
+                    "source": source,
+                    "signer_id": target["signer_id"],
+                    "issuer": issuer,
+                    "verdict": outcome["verdict"],
+                    "changed": outcome["changed"],
+                    "chain_revoked": outcome["chain_revoked"],
+                    "crl_number": outcome["crl_number"],
+                    "next_update": outcome["next_update"],
+                    "detail": outcome["detail"]})
+        for target in targets:
+            if (target["signer_id"], target["issuer"]) not in covered:
+                results.append({
+                    "signer_id": target["signer_id"],
+                    "issuer": target["issuer"], "verdict": UNKNOWN,
+                    "detail": "no distribution point supplied a "
+                              "CRL for this issuer; previous pin "
+                              "retained, revocation UNKNOWN after "
+                              f"pinned nextUpdate "
+                              f"{target['pinned_next_update']}"})
+        dropped = 0
+        generation = None
+        bump_detail = None
+        if bump_required:
+            provider = self.signed_act_provider
+            if provider is not None and hasattr(
+                    provider, "drop_pending"):
+                dropped = provider.drop_pending(
+                    "crl-refresh: certificate revoked")
+            if self.authority is not None:
+                generation = self.authority.bump(
+                    "crl-refresh: certificate revoked")
+            if generation is None:
+                bump_detail = (
+                    "revocation authority generation bump "
+                    "unavailable/UNKNOWN; queued acts dropped "
+                    "here, but pending permits bound to the old "
+                    "generation may not drop until the authority "
+                    "is reconciled -- stated, not hidden")
+                results.append({"verdict": UNKNOWN,
+                                "detail": bump_detail})
+        verdicts = [r["verdict"] for r in results]
+        if UNKNOWN in verdicts or FAIL in verdicts:
+            verdict = UNKNOWN
+        elif PASS_WITH_BOUNDARIES in verdicts or bump_required:
+            verdict = PASS_WITH_BOUNDARIES
+        else:
+            verdict = PASS
+        state = {
+            "state": "ran", "verdict": verdict,
+            "detail": ("revocation latency bound is "
+                       "crl_refresh_seconds plus fetch time; "
+                       "failure retains the old pin and reads "
+                       "UNKNOWN after its nextUpdate"),
+            "distribution_points": points,
+            "refresh_interval_seconds": interval,
+            "targets": len(targets),
+            "results": results,
+            "generation": generation,
+            "dropped_pending": dropped,
+            "last_run_at": datetime.datetime.now(
+                datetime.timezone.utc).isoformat(),
+        }
+        self.crl_refresh_state = state
+        return state
+
+    def start_crl_refresh_thread(self) -> bool:
+        """Background refresh loop at crl_refresh_seconds. Runs in
+        the deployment layer only; the kernel hot path never
+        fetches. First cycle runs immediately."""
+        if self._crl_thread is not None \
+                and self._crl_thread.is_alive():
+            return False
+        self._crl_stop = threading.Event()
+        interval = self.config.get(
+            "identity", "crl_refresh_seconds")
+
+        def loop():
+            while not self._crl_stop.is_set():
+                try:
+                    self.refresh_crls()
+                except Exception as exc:  # never kill the loop
+                    self.crl_refresh_state = {
+                        "state": UNKNOWN, "verdict": UNKNOWN,
+                        "detail": f"CRL refresh cycle failed: "
+                                  f"{exc}; previous pins retained",
+                        "results": []}
+                self._crl_stop.wait(interval)
+
+        self._crl_thread = threading.Thread(
+            target=loop, name="pulpo-crl-refresh", daemon=True)
+        self._crl_thread.start()
+        return True
+
+    def stop_crl_refresh_thread(self) -> None:
+        if self._crl_stop is not None:
+            self._crl_stop.set()
 
     # -- wiring ---------------------------------------------------------
     def wiring_config(self):
@@ -617,7 +921,8 @@ class Deployment:
             stores["stepup"] = {"verdict": UNKNOWN}
         verdicts = [lane["state"] for lane in lanes.values()]
         store_verdicts = [s["verdict"] for s in stores.values()]
-        if UNKNOWN in verdicts or UNKNOWN in store_verdicts:
+        if UNKNOWN in verdicts or UNKNOWN in store_verdicts \
+                or self.crl_refresh_state.get("verdict") == UNKNOWN:
             overall = UNKNOWN
         elif any(v == "wired" for v in verdicts):
             overall = PASS_WITH_BOUNDARIES
@@ -640,6 +945,7 @@ class Deployment:
                 else {"state": "absent",
                       "detail": "signer lane off or provider "
                                 "unavailable; lane denies UNKNOWN"}),
+            "crl_refresh": dict(self.crl_refresh_state),
             "portal": (self.portal.operator_status()
                        if self.portal else
                        {"enabled": False,
