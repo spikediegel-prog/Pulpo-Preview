@@ -633,6 +633,47 @@ def _signers_command(args) -> int:
                   "The CLI does not accept attestation files or "
                   "private material.")
             return 1
+        if args.signers_command == "refresh-crl":
+            data = Path(args.crl).read_bytes()
+            if len(data) > 1048576:
+                print("UNKNOWN: CRL file too large; previous pin "
+                      "retained")
+                return 1
+            result = store.refresh_crl(
+                args.signer_id, data,
+                refreshed_by=args.refreshed_by,
+                source=args.source or args.crl)
+            print(f"{result['verdict']}: CRL refresh "
+                  f"{result['signer_id']} issuer={result['issuer']} "
+                  f"number={result['crl_number']} "
+                  f"changed={result['changed']} "
+                  f"chain_revoked={result['chain_revoked']}")
+            print(result["detail"])
+            if result["generation_bump_required"]:
+                if args.revocation_db:
+                    from .revocation_wiring import (
+                        CanonicalRevocationAuthority)
+                    generation = CanonicalRevocationAuthority(
+                        args.revocation_db).bump(
+                        "crl-refresh: certificate revoked")
+                    if generation is None:
+                        print("UNKNOWN: revocation authority "
+                              "generation bump failed; pending "
+                              "acts/permits may not drop until "
+                              "reconciled")
+                        return 1
+                    print(f"revocation generation bumped to "
+                          f"{generation}; pending acts/permits "
+                          "bound to the old generation drop")
+                else:
+                    print("boundary: signer generation bumped in "
+                          "the enrollment ledger, but no "
+                          "--revocation-db was given, so the "
+                          "revocation authority generation was NOT "
+                          "bumped here; deployment refresh or "
+                          "--revocation-db must bump it so pending "
+                          "acts/permits drop")
+            return 0
         if args.signers_command == "revoke":
             record = store.revoke(
                 args.signer_id, revoked_by=args.revoked_by,
@@ -846,7 +887,8 @@ def _deploy_command(args) -> int:
             print(f"boundary: {report['boundary']}")
         return 0 if report["verdict"].startswith("PASS") else 1
     if args.deploy_command == "status":
-        health = Deployment.build(config).health()
+        health = Deployment.build(
+            config, crl_refresh_background=False).health()
         if args.json:
             print(json.dumps(health, indent=2))
         else:
@@ -860,6 +902,28 @@ def _deploy_command(args) -> int:
                 print(f"- store {store}: {state['verdict']}")
             print(f"boundary: {health['boundary']}")
         return 0 if health["verdict"].startswith("PASS") else 1
+    if args.deploy_command == "refresh-crl":
+        deployment = Deployment.build(
+            config, crl_refresh_background=False)
+        state = deployment.refresh_crls()
+        if args.json:
+            print(json.dumps(state, indent=2))
+        else:
+            print(f"{state['verdict']}: CRL refresh "
+                  f"({len(state.get('distribution_points') or [])} "
+                  "distribution point(s), interval "
+                  f"{state.get('refresh_interval_seconds')}s)")
+            for result in state.get("results") or []:
+                print(f"- {result['verdict']}: "
+                      f"{result.get('signer_id', '-')} "
+                      f"{result.get('issuer', '-')} -- "
+                      f"{result.get('detail', '')}")
+            if state.get("generation") is not None:
+                print(f"revocation generation bumped to "
+                      f"{state['generation']}; dropped pending "
+                      f"{state.get('dropped_pending', 0)}")
+            print(f"boundary: {state.get('detail', '')}")
+        return 0 if state["verdict"].startswith("PASS") else 1
     raise ValueError(f"unknown deploy command: {args.deploy_command}")
 
 
@@ -1108,6 +1172,26 @@ def build_parser() -> argparse.ArgumentParser:
         "ceremony; this explains the path")
     enroll_webauthn.add_argument("--store")
     enroll_webauthn.set_defaults(func=_signers_command)
+    refresh_crl = signers_sub.add_parser(
+        "refresh-crl",
+        help="pin a newer CRL for an enrolled x509 signer "
+        "(monotonic per issuer, narrow-only; revoked serials latch)")
+    refresh_crl.add_argument("--store",
+                             help="enrollment store directory")
+    refresh_crl.add_argument("signer_id")
+    refresh_crl.add_argument("--crl", required=True,
+                             help="CRL PEM/DER file from the CA "
+                             "distribution point")
+    refresh_crl.add_argument("--refreshed-by", required=True,
+                             help="named human/operator refreshing")
+    refresh_crl.add_argument("--source",
+                             help="distribution point label recorded "
+                             "in the ledger (default: CRL path)")
+    refresh_crl.add_argument(
+        "--revocation-db",
+        help="revocation authority DB to bump when the refresh "
+        "newly revokes a chain certificate")
+    refresh_crl.set_defaults(func=_signers_command)
     revoke = signers_sub.add_parser(
         "revoke", help="revoke an enrolled signer (append-only)")
     revoke.add_argument("--store", help="enrollment store directory")
@@ -1192,7 +1276,9 @@ def build_parser() -> argparse.ArgumentParser:
                       "verdicts, read-only"),
             ("status", "assembled deployment health: lanes, "
                        "stores, portal, generation"),
-            ("example", "print the example deployment config")):
+            ("example", "print the example deployment config"),
+            ("refresh-crl", "run one CRL refresh cycle over the "
+                            "configured distribution points")):
         cmd = deploy_sub.add_parser(name, help=help_text)
         cmd.add_argument("--config",
                          help="deployment config TOML path "

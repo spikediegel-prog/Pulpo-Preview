@@ -1713,6 +1713,7 @@ class X509CertificateAdapter:
                  trust_anchors, expected_identities,
                  intermediates=(), revocation_mode: str = "crl_or_ocsp",
                  crls=(), ocsp_checker=None,
+                 revoked_serials_by_issuer=None,
                  required_eku=("clientAuth", "codeSigning"),
                  signature_scheme: Optional[str] = None,
                  allow_cn_identity: bool = False,
@@ -1750,6 +1751,15 @@ class X509CertificateAdapter:
         self.revocation_mode = revocation_mode
         self._crls = [_load_x509_crl(c) for c in (crls or ())]
         self._ocsp_checker = ocsp_checker
+        # Narrow-only revocation latch: serials a verified CRL once
+        # listed stay refused even if a later CRL drops them (e.g.
+        # after cert expiry). Keyed by issuer RFC4514 name. Only the
+        # enrollment store's CRL refresh populates this; it can only
+        # refuse, never grant.
+        self._revoked_serials_by_issuer = {
+            str(issuer): frozenset(int(serial) for serial in serials)
+            for issuer, serials in
+            (revoked_serials_by_issuer or {}).items()}
         self.allow_cn_identity = allow_cn_identity
         self.allow_self_signed_leaf = allow_self_signed_leaf
         self._clock = clock
@@ -2056,6 +2066,10 @@ class X509CertificateAdapter:
             pairs = [(path[0], path[0])]
         unknown = False
         for cert, issuer in pairs:
+            latched = self._revoked_serials_by_issuer.get(
+                issuer.subject.rfc4514_string(), frozenset())
+            if cert.serial_number in latched:
+                return False
             results = []
             if self.revocation_mode in ("crl", "crl_or_ocsp"):
                 results.append(self._crl_result(cert, issuer, now))
@@ -2144,25 +2158,38 @@ class X509CertificateAdapter:
         return False, "certificate revoked"
 
     def verify(self, payload: bytes, signature: str) -> Optional[bool]:
+        return self.verify_detailed(payload, signature)[0]
+
+    def verify_detailed(self, payload: bytes, signature: str):
+        """(result, reason): True/False/None plus the exact refusal
+        name. A revoked certificate reads certificate_revoked, never
+        invalid_signature (Lane 2a deny-reason finding)."""
         sig = _hex_sig(signature)
         if sig is None:
-            return False
+            return False, "invalid_signature"
         now = self._now()
+        leaf = self._leaf
+        if now >= leaf.not_valid_after_utc:
+            return False, "certificate_expired"
+        if now < leaf.not_valid_before_utc:
+            return False, "certificate_not_yet_valid"
         if not self._leaf_usable(now):
-            return False
+            return False, "certificate_not_usable"
         if not self._payload_signature_ok(payload, sig):
-            return False
+            return False, "invalid_signature"
         paths = self._paths(now)
         if not paths:
-            return False
+            return False, "chain_untrusted"
         unknown = False
         for path in paths:
             result = self._revocation_result(path, now)
             if result is True:
-                return True
+                return True, "valid"
             if result is None:
                 unknown = True
-        return None if unknown else False
+        if unknown:
+            return None, "revocation_unknown"
+        return False, "certificate_revoked"
 
 
 # --- Registry: the four checks ------------------------------------------
@@ -2253,11 +2280,19 @@ class SignerRegistry:
         if outside is not None:
             return verdict(REFUSED, outside)
         # 1. signature valid over exact payload
-        result = reg.adapter.verify(signed.payload(), signed.signature)
+        detailed = getattr(reg.adapter, "verify_detailed", None)
+        if callable(detailed):
+            result, reason = detailed(
+                signed.payload(), signed.signature)
+        else:
+            result = reg.adapter.verify(
+                signed.payload(), signed.signature)
+            reason = ("adapter_unavailable" if result is None
+                      else "invalid_signature")
         if result is None:
-            return verdict(UNKNOWN, "adapter_unavailable")
+            return verdict(UNKNOWN, reason or "adapter_unavailable")
         if not result:
-            return verdict(REFUSED, "invalid_signature")
+            return verdict(REFUSED, reason or "invalid_signature")
         v = verdict(OK, "valid")
         if reg.mock:
             v.evidence["mock"] = True

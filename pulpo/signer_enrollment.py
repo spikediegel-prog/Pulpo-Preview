@@ -47,6 +47,7 @@ from typing import Optional
 from .signer_adapters import (
     Bounds, EnrolledWebAuthnCredential, LocalEd25519Adapter,
     SignerRegistry, WebAuthnPolicy, X509CertificateAdapter,
+    _load_x509_cert, _load_x509_crl, _signature_hash_allowed,
 )
 
 SCHEMA = "pulpo.signer-enrollment.v1"
@@ -64,8 +65,14 @@ GAP_NOTE = (
     "gate decide; local file store 0600/0700, tamper-evident against "
     "pinned manifest, not HSM-backed or tamper-proof; callback/KMS/"
     "PKCS#11/workload kinds are deployment-constructed and refuse "
-    "durable enrollment; no live CA/OCSP/FIDO ceremony proof"
+    "durable enrollment; CRL refresh is narrow-only (monotonic per "
+    "issuer, revoked serials latch and never resurrect); durable "
+    "OCSP enrollment still refused UNKNOWN; no live CA/OCSP/FIDO "
+    "ceremony proof"
 )
+
+CRL_CLOCK_SKEW_SECONDS = 300
+MAX_CRL_REVOKED_SERIALS = 100000
 
 
 class EnrollmentStoreError(ValueError):
@@ -117,6 +124,80 @@ def _pem_text(value, what: str) -> str:
     if len(text.encode()) > MAX_CONFIG_BYTES:
         raise EnrollmentStoreError(f"{what} too large")
     return text
+
+
+def _crl_number(crl):
+    """CRLNumber extension value, or None when the CA omitted it."""
+    try:
+        from cryptography import x509
+        ext = crl.extensions.get_extension_for_class(x509.CRLNumber)
+        return int(ext.value.crl_number)
+    except Exception:
+        return None
+
+
+def _crl_revoked_serials(crl) -> list:
+    serials = sorted(int(entry.serial_number) for entry in crl)
+    if len(serials) > MAX_CRL_REVOKED_SERIALS:
+        raise _unknown("CRL lists too many revoked serials; "
+                       "refusing rather than truncating revocation")
+    return serials
+
+
+def _crl_hash(crl) -> str:
+    from cryptography.hazmat.primitives import serialization
+    return hashlib.sha256(
+        crl.public_bytes(serialization.Encoding.DER)).hexdigest()
+
+
+def _parse_crl_value(value):
+    try:
+        return _load_x509_crl(_pem_text(value, "CRL").encode())
+    except EnrollmentStoreError:
+        raise
+    except Exception as exc:
+        raise _unknown(f"CRL unparseable: {exc}; previous pin "
+                       "retained") from exc
+
+
+def _parse_cert_value(value, what):
+    try:
+        return _load_x509_cert(_pem_text(value, what).encode())
+    except EnrollmentStoreError:
+        raise
+    except Exception as exc:
+        raise _unknown(f"{what} unparseable: {exc}") from exc
+
+
+def _normalize_latch(value) -> dict:
+    """Revoked-serial latch: {issuer RFC4514: [serial, ...]}.
+
+    Narrow-only state. A serial a verified CRL once listed stays
+    refused for this enrollment even if a later CRL drops it (the
+    usual case is cert expiry pruning); only operator rotate /
+    re-enroll with a fresh certificate clears it.
+    """
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise _unknown("crl_revoked_serials malformed")
+    latch = {}
+    total = 0
+    for issuer, serials in value.items():
+        if not isinstance(issuer, str) or not issuer \
+                or not isinstance(serials, (list, tuple)):
+            raise _unknown("crl_revoked_serials malformed")
+        cleaned = []
+        for serial in serials:
+            if isinstance(serial, bool) \
+                    or not isinstance(serial, int) or serial < 0:
+                raise _unknown("crl_revoked_serials malformed")
+            cleaned.append(serial)
+        total += len(cleaned)
+        if total > MAX_CRL_REVOKED_SERIALS:
+            raise _unknown("crl_revoked_serials too large")
+        latch[issuer] = sorted(set(cleaned))
+    return latch
 
 
 def _refuse_private_material(value, path: str = "config") -> None:
@@ -249,11 +330,21 @@ class _ValidityAdapter:
         return {**base, "enrollment_validity": dict(self._validity)}
 
     def verify(self, payload: bytes, signature: str):
+        return self.verify_detailed(payload, signature)[0]
+
+    def verify_detailed(self, payload: bytes, signature: str):
         now = self._clock()
-        if now < self._validity["not_before_ns"] \
-                or now >= self._validity["not_after_ns"]:
-            return False
-        return self._inner.verify(payload, signature)
+        if now < self._validity["not_before_ns"]:
+            return False, "enrollment_not_yet_valid"
+        if now >= self._validity["not_after_ns"]:
+            return False, "enrollment_expired"
+        detailed = getattr(self._inner, "verify_detailed", None)
+        if callable(detailed):
+            return detailed(payload, signature)
+        result = self._inner.verify(payload, signature)
+        return result, ("valid" if result else
+                        "adapter_unavailable" if result is None
+                        else "invalid_signature")
 
 
 class SignerEnrollmentStore:
@@ -394,7 +485,8 @@ class SignerEnrollmentStore:
                     or entry.get("seq") != index \
                     or entry.get("prev_hash") != prev \
                     or entry.get("type") not in (
-                        "enroll", "revoke", "rotate", "counter_update"):
+                        "enroll", "revoke", "rotate", "counter_update",
+                        "crl_refresh"):
                 raise _unknown(
                     f"enrollment ledger chain broken at entry {index}")
             body = {k: v for k, v in entry.items() if k != "entry_hash"}
@@ -462,6 +554,60 @@ class SignerEnrollmentStore:
                 "at_ns": entry.get("at_ns"),
             }
             records[record["signer_id"]] = record
+        elif kind == "crl_refresh":
+            signer_id = payload.get("signer_id")
+            record = records.get(signer_id)
+            if record is None or record["status"] != "active" \
+                    or record["kind"] != "x509_certificate":
+                raise _unknown(
+                    f"CRL refresh for unknown/inactive signer: "
+                    f"{signer_id}")
+            crl = _parse_crl_value(payload.get("crl_pem"))
+            info = self._validate_crl_refresh(
+                record, crl, at_ns=entry.get("at_ns"))
+            if info["identical"]:
+                return
+            config = record["config"]
+            latch = _normalize_latch(
+                config.get("crl_revoked_serials"))
+            before = self._chain_revoked(config, latch)
+            issuer = info["issuer"]
+            latch[issuer] = sorted(
+                set(latch.get(issuer, []))
+                | set(info["revoked_serials"]))
+            config["crl_revoked_serials"] = latch
+            crl_pem = _pem_text(payload.get("crl_pem"), "CRL")
+            replaced = False
+            pins = []
+            for pinned_pem in config.get("crls_pem") or []:
+                pinned = _parse_crl_value(pinned_pem)
+                if pinned.issuer.rfc4514_string() == issuer \
+                        and not replaced:
+                    pins.append(crl_pem)
+                    replaced = True
+                else:
+                    pins.append(pinned_pem)
+            if not replaced:
+                pins.append(crl_pem)
+            config["crls_pem"] = pins
+            record["crl_last_refresh"] = {
+                "issuer": issuer,
+                "crl_number": info["crl_number"],
+                "next_update": info["next_update"],
+                "source": payload.get("source"),
+                "refreshed_by": payload.get("refreshed_by"),
+                "at_ns": entry.get("at_ns"),
+            }
+            if self._chain_revoked(config, latch) and not before:
+                # Revocation-state change. The enrollment
+                # generation deliberately does NOT move: rotation
+                # (the remedy) checks generation never goes
+                # backward, and conflating the two counters would
+                # block it. Deployment bumps the revocation
+                # authority generation so acts/permits bound to
+                # the old generation drop (drop-not-return).
+                record["crl_revoked_at_ns"] = entry.get("at_ns")
+                record["_crl_newly_revoked_seq"] = entry.get("seq")
         elif kind == "counter_update":
             signer_id = payload.get("signer_id")
             record = records.get(signer_id)
@@ -573,6 +719,23 @@ class SignerEnrollmentStore:
                 "claims a fingerprint the pinned key/certificate "
                 "does not derive")
         normalized = copy.deepcopy(record)
+        if kind == "x509_certificate":
+            latch = _normalize_latch(
+                config.get("crl_revoked_serials"))
+            seen_issuers = set()
+            for pinned_pem in config.get("crls_pem") or []:
+                pinned = _parse_crl_value(pinned_pem)
+                issuer = pinned.issuer.rfc4514_string()
+                if issuer in seen_issuers:
+                    raise _unknown(
+                        "duplicate pinned CRLs for issuer "
+                        f"{issuer} refused: one pin per issuer, "
+                        "refresh advances it monotonically")
+                seen_issuers.add(issuer)
+                latch[issuer] = sorted(
+                    set(latch.get(issuer, []))
+                    | set(_crl_revoked_serials(pinned)))
+            normalized["config"]["crl_revoked_serials"] = latch
         normalized["bounds"] = _bounds_to_dict(bounds)
         normalized["validity"] = validity
         normalized["status"] = "active"
@@ -633,6 +796,8 @@ class SignerEnrollmentStore:
                                            "crl_or_ocsp"),
                 crls=[_pem_text(c, "CRL").encode()
                       for c in config.get("crls_pem") or []],
+                revoked_serials_by_issuer=_normalize_latch(
+                    config.get("crl_revoked_serials")),
                 required_eku=tuple(config.get("required_eku")
                                    or ("clientAuth", "codeSigning")),
                 signature_scheme=config.get("signature_scheme"),
@@ -870,6 +1035,316 @@ class SignerEnrollmentStore:
             "record": _record_payload(record)})
         return self.reading()["signers"][signer_id]
 
+
+    # -- CRL refresh (narrow-only) --------------------------------------
+    @staticmethod
+    def _x509_chain(config: dict) -> list:
+        chain = [_parse_cert_value(config.get("leaf_pem"),
+                                   "leaf certificate")]
+        chain += [_parse_cert_value(c, "intermediate")
+                  for c in config.get("intermediates_pem") or []]
+        chain += [_parse_cert_value(a, "trust anchor")
+                  for a in config.get("trust_anchors_pem") or []]
+        return chain
+
+    def _crl_issuer_candidates(self, config: dict) -> dict:
+        """{issuer RFC4514: issuer cert} for every CA in the pinned
+        chain that issues another chain cert (root -> intermediate,
+        intermediate -> leaf, or root -> leaf). Each is refreshable
+        independently."""
+        chain = self._x509_chain(config)
+        issued_by = {cert.issuer.rfc4514_string() for cert in chain}
+        candidates = {}
+        for cert in chain[1:]:
+            subject = cert.subject.rfc4514_string()
+            if subject in issued_by:
+                candidates[subject] = cert
+        leaf = chain[0]
+        if config.get("allow_self_signed_leaf") \
+                and leaf.subject == leaf.issuer:
+            candidates[leaf.subject.rfc4514_string()] = leaf
+        return candidates
+
+    def _chain_revoked(self, config: dict, latch: dict) -> bool:
+        for cert in self._x509_chain(config):
+            issuer = cert.issuer.rfc4514_string()
+            if cert.serial_number in latch.get(issuer, []):
+                return True
+        return False
+
+    def _validate_crl_refresh(self, record: dict, crl, *,
+                              at_ns) -> dict:
+        """Verify a candidate CRL against the pinned chain.
+
+        Issuer must be a CA in the pinned chain, signature must
+        verify under that issuer, freshness must hold at refresh
+        time, and the CRL must strictly advance the pinned CRL for
+        that issuer (CRL number monotonic; thisUpdate never goes
+        backward). Rollback -- replaying an older CRL to un-revoke
+        -- refuses. Failures retain the old pin; nothing here widens.
+        """
+        config = record["config"]
+        if config.get("revocation_mode") not in ("crl", "crl_or_ocsp"):
+            raise EnrollmentStoreError(
+                "CRL refresh refused: signer revocation_mode is "
+                f"{config.get('revocation_mode')!r}; changing "
+                "revocation mode is a re-enrollment, not a refresh")
+        issuer = crl.issuer.rfc4514_string()
+        candidates = self._crl_issuer_candidates(config)
+        issuer_cert = candidates.get(issuer)
+        if issuer_cert is None:
+            raise EnrollmentStoreError(
+                f"CRL issuer {issuer} is not an issuer in the "
+                "pinned chain; substituted CRL refused, previous "
+                "pin retained")
+        try:
+            from cryptography import x509 as _x509_ext
+            crl.extensions.get_extension_for_class(
+                _x509_ext.DeltaCRLIndicator)
+            raise _unknown(
+                "delta CRL refused: publish a full CRL for this "
+                "issuer; previous pin retained, revocation state "
+                "UNKNOWN after pinned nextUpdate")
+        except EnrollmentStoreError:
+            raise
+        except Exception:
+            pass
+        try:
+            from cryptography import x509 as _x509_ext
+            idp = crl.extensions.get_extension_for_class(
+                _x509_ext.IssuingDistributionPoint).value
+            if idp.only_contains_user_certs \
+                    or idp.only_contains_ca_certs \
+                    or idp.only_some_reasons is not None \
+                    or idp.indirect_crl:
+                raise _unknown(
+                    "scoped CRL refused (IssuingDistributionPoint "
+                    "limits coverage); publish a full CRL for this "
+                    "issuer, previous pin retained")
+        except EnrollmentStoreError:
+            raise
+        except Exception:
+            pass
+        if not _signature_hash_allowed(getattr(
+                crl.signature_hash_algorithm, "name", None)):
+            raise EnrollmentStoreError(
+                "CRL signature hash refused (SHA-1/MD5 never); "
+                "previous pin retained")
+        try:
+            from cryptography import x509 as _x509
+            key_usage = issuer_cert.extensions.get_extension_for_class(
+                _x509.KeyUsage).value
+        except Exception:
+            key_usage = None
+        if key_usage is not None and not key_usage.crl_sign:
+            raise EnrollmentStoreError(
+                f"pinned issuer {issuer} is not authorized to sign "
+                "CRLs (KeyUsage crl_sign absent); refresh refused")
+        try:
+            signature_ok = crl.is_signature_valid(
+                issuer_cert.public_key())
+        except Exception:
+            signature_ok = False
+        if not signature_ok:
+            raise EnrollmentStoreError(
+                "CRL signature invalid against the pinned issuer; "
+                "substituted CRL refused, previous pin retained")
+        if not isinstance(at_ns, int) or isinstance(at_ns, bool):
+            raise _unknown("CRL refresh time malformed")
+        at = datetime.datetime.fromtimestamp(
+            at_ns / 1_000_000_000, tz=datetime.timezone.utc)
+        this_update = crl.last_update_utc
+        next_update = crl.next_update_utc
+        if next_update is None or next_update <= this_update:
+            raise _unknown(
+                "CRL freshness window malformed (nextUpdate does "
+                "not follow thisUpdate); previous pin retained, "
+                "revocation state UNKNOWN after pinned nextUpdate")
+        if this_update > at + datetime.timedelta(
+                seconds=CRL_CLOCK_SKEW_SECONDS):
+            raise _unknown(
+                f"CRL thisUpdate {this_update.isoformat()} is in "
+                "the future beyond clock skew; previous pin "
+                "retained, revocation state UNKNOWN")
+        if next_update <= at:
+            raise _unknown(
+                f"CRL already stale (nextUpdate "
+                f"{next_update.isoformat()}); previous pin "
+                "retained and its staleness stands -- freshness is "
+                "never extended by a failed refresh")
+        pinned = None
+        for pinned_pem in config.get("crls_pem") or []:
+            candidate = _parse_crl_value(pinned_pem)
+            if candidate.issuer.rfc4514_string() == issuer:
+                pinned = candidate
+                break
+        number = _crl_number(crl)
+        identical = pinned is not None \
+            and _crl_hash(pinned) == _crl_hash(crl)
+        if pinned is not None and not identical:
+            pinned_number = _crl_number(pinned)
+            if pinned_number is not None and number is None:
+                raise _unknown(
+                    "CRL carries no CRLNumber while the pinned CRL "
+                    f"is number {pinned_number}; monotonic advance "
+                    "unprovable, rollback cannot be excluded -- "
+                    "previous pin retained, revocation UNKNOWN")
+            if pinned_number is not None and number < pinned_number:
+                raise EnrollmentStoreError(
+                    f"CRL rollback refused: number {number} is "
+                    f"older than pinned number {pinned_number} for "
+                    f"{issuer}; replaying an older CRL never "
+                    "un-revokes, previous pin retained")
+            if pinned_number is not None and number == pinned_number:
+                raise EnrollmentStoreError(
+                    f"CRL substitution refused: number {number} "
+                    "already pinned for this issuer with different "
+                    "content; previous pin retained")
+            if this_update < pinned.last_update_utc:
+                raise EnrollmentStoreError(
+                    "CRL rollback refused: thisUpdate goes backward "
+                    f"({this_update.isoformat()} < pinned "
+                    f"{pinned.last_update_utc.isoformat()}); "
+                    "previous pin retained")
+            if pinned_number is None \
+                    and this_update == pinned.last_update_utc:
+                raise EnrollmentStoreError(
+                    "CRL substitution refused: same thisUpdate as "
+                    "the pinned CRL with different content and no "
+                    "CRLNumber to order them; previous pin retained")
+        return {
+            "issuer": issuer,
+            "crl_number": number,
+            "this_update": this_update.isoformat(),
+            "next_update": next_update.isoformat(),
+            "revoked_serials": _crl_revoked_serials(crl),
+            "identical": identical,
+        }
+
+    def refresh_crl(self, signer_id: str, crl, *, refreshed_by: str,
+                    source: Optional[str] = None) -> dict:
+        """Pin a newer CRL for an enrolled x509 signer.
+
+        Append-only ledger event, narrow-only: refresh can add
+        revocations and shorten freshness; it never widens bounds
+        and never resurrects a latched serial. A refresh that newly
+        revokes a chain cert bumps the signer generation; the
+        deployment layer bumps the revocation authority so pending
+        acts/permits bound to the old generation drop.
+        """
+        refreshed_by = _require_text(refreshed_by, "refreshed_by")
+        if source is not None:
+            source = _require_text(source, "CRL source", 512)
+        _refuse_private_material({"crl": crl})
+        self._ensure_loaded()
+        record = self._records.get(signer_id)
+        if record is None:
+            raise _unknown(f"CRL refresh for unknown signer: "
+                           f"{signer_id}")
+        if record["kind"] != "x509_certificate":
+            raise EnrollmentStoreError(
+                f"CRL refresh refused: signer {signer_id} is "
+                f"{record['kind']}, not x509_certificate")
+        if record["status"] != "active":
+            raise EnrollmentStoreError(
+                f"CRL refresh refused: signer {signer_id} is "
+                f"{record['status']}; rotate/re-enroll a fresh "
+                "certificate instead")
+        parsed = _parse_crl_value(crl)
+        info = self._validate_crl_refresh(
+            record, parsed, at_ns=self._now_ns())
+        latch = _normalize_latch(
+            record["config"].get("crl_revoked_serials"))
+        if info["identical"]:
+            return {
+                "verdict": "PASS", "changed": False,
+                "signer_id": signer_id, "issuer": info["issuer"],
+                "crl_number": info["crl_number"],
+                "next_update": info["next_update"],
+                "chain_revoked": self._chain_revoked(
+                    record["config"], latch),
+                "generation": record["generation"],
+                "generation_bump_required": False,
+                "detail": ("CRL already pinned for this issuer; "
+                           "no-change refresh is idempotent, no "
+                           "ledger entry appended"),
+            }
+        entry = self._append("crl_refresh", refreshed_by, {
+            "signer_id": signer_id,
+            "refreshed_by": refreshed_by,
+            "source": source,
+            "issuer": info["issuer"],
+            "crl_pem": _pem_text(crl, "CRL"),
+            "crl_number": info["crl_number"],
+            "this_update": info["this_update"],
+            "next_update": info["next_update"],
+        })
+        updated = self._records[signer_id]
+        latch = _normalize_latch(
+            updated["config"].get("crl_revoked_serials"))
+        chain_revoked = self._chain_revoked(
+            updated["config"], latch)
+        bump_required = updated.get(
+            "_crl_newly_revoked_seq") == entry["seq"]
+        return {
+            "verdict": "PASS_WITH_BOUNDARIES" if chain_revoked
+            else "PASS",
+            "changed": True,
+            "signer_id": signer_id, "issuer": info["issuer"],
+            "crl_number": info["crl_number"],
+            "next_update": info["next_update"],
+            "revoked_serials": info["revoked_serials"],
+            "chain_revoked": chain_revoked,
+            "generation": updated["generation"],
+            "generation_bump_required": bump_required,
+            "detail": (
+                "certificate revoked by refreshed CRL; signer "
+                "refuses certificate_revoked and the serial latches "
+                "-- a later CRL dropping it does not resurrect; "
+                "rotate/re-enroll a fresh certificate"
+                if chain_revoked else
+                "CRL pin advanced; bounds unchanged, refresh "
+                "narrows only"),
+        }
+
+    def crl_refresh_targets(self) -> list:
+        """Public-material targets for deployment CRL refresh: one
+        per (active x509 signer, chain issuer)."""
+        self._ensure_loaded()
+        targets = []
+        for signer_id, record in sorted(self._records.items()):
+            if record["status"] != "active" \
+                    or record["kind"] != "x509_certificate":
+                continue
+            config = record["config"]
+            if config.get("revocation_mode") not in (
+                    "crl", "crl_or_ocsp"):
+                continue
+            pinned = {}
+            for pinned_pem in config.get("crls_pem") or []:
+                parsed = _parse_crl_value(pinned_pem)
+                pinned[parsed.issuer.rfc4514_string()] = parsed
+            for issuer, issuer_cert in sorted(
+                    self._crl_issuer_candidates(config).items()):
+                pin = pinned.get(issuer)
+                from cryptography.hazmat.primitives import (
+                    serialization)
+                targets.append({
+                    "signer_id": signer_id,
+                    "issuer": issuer,
+                    "issuer_pem": issuer_cert.public_bytes(
+                        serialization.Encoding.PEM).decode(),
+                    "pinned_crl_number":
+                        _crl_number(pin) if pin else None,
+                    "pinned_this_update":
+                        pin.last_update_utc.isoformat()
+                        if pin else None,
+                    "pinned_next_update":
+                        pin.next_update_utc.isoformat()
+                        if pin and pin.next_update_utc else None,
+                })
+        return targets
+
     def record_counter(self, credential_id: str, sign_count: int) -> None:
         self._ensure_loaded()
         for record in self._records.values():
@@ -920,6 +1395,44 @@ class SignerEnrollmentStore:
         any_boundary = False
         for signer_id, record in sorted(self._records.items()):
             boundaries = list(record.get("boundaries") or [])
+            crl_reading = None
+            if record["kind"] == "x509_certificate":
+                config = record["config"]
+                latch = _normalize_latch(
+                    config.get("crl_revoked_serials"))
+                chain_revoked = self._chain_revoked(config, latch)
+                if chain_revoked:
+                    boundaries.append(
+                        "certificate-revoked-by-crl: a verified CRL "
+                        "revoked a chain certificate; the serial "
+                        "latches and a later CRL dropping it does "
+                        "not resurrect -- rotate/re-enroll")
+                now = datetime.datetime.fromtimestamp(
+                    self._now_ns() / 1_000_000_000,
+                    tz=datetime.timezone.utc)
+                pins = []
+                for pinned_pem in config.get("crls_pem") or []:
+                    pinned = _parse_crl_value(pinned_pem)
+                    next_update = pinned.next_update_utc
+                    pins.append({
+                        "issuer":
+                            pinned.issuer.rfc4514_string(),
+                        "crl_number": _crl_number(pinned),
+                        "this_update":
+                            pinned.last_update_utc.isoformat(),
+                        "next_update": next_update.isoformat()
+                        if next_update else None,
+                        "stale": bool(next_update)
+                        and now >= next_update,
+                    })
+                crl_reading = {
+                    "revocation_mode":
+                        config.get("revocation_mode"),
+                    "pins": pins,
+                    "latched_revoked_serials": latch,
+                    "chain_revoked": chain_revoked,
+                    "last_refresh": record.get("crl_last_refresh"),
+                }
             any_boundary = any_boundary or bool(boundaries)
             signers[signer_id] = {
                 "signer_id": signer_id,
@@ -937,6 +1450,8 @@ class SignerEnrollmentStore:
                 "status": record["status"],
                 "revoked": record.get("revoked"),
                 "boundaries": boundaries,
+                **({"crl": crl_reading}
+                   if crl_reading is not None else {}),
             }
         verdict = "PASS_WITH_BOUNDARIES" if any_boundary else "PASS"
         if not signers:
