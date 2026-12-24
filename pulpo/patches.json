@@ -3,8 +3,8 @@
   "baseline_main": "aaa1ee8b",
   "baseline_main_date": "2026-12-04",
   "ledger_started": "2026-12-06",
-  "last_verified": "2026-12-18",
-  "last_verified_note": "Update pass 2026-12-18, ~19:59 MST \u2014 #455 arrived, open total 55",
+  "last_verified": "2026-12-23",
+  "last_verified_note": "Update pass 2026-12-23, ~18:59 MST \u2014 five arrivals, open total 60",
   "counts": {
     "bucket_a": {
       "total": 69,
@@ -12,17 +12,17 @@
       "open": 5
     },
     "bucket_b": {
-      "total": 86,
+      "total": 89,
       "merged": 42,
-      "open": 44
+      "open": 47
     },
     "bucket_c": {
       "entries": 11,
       "merged_side": 6,
       "open": 5
     },
-    "grand_total": 155,
-    "open_prs_total": 55
+    "grand_total": 158,
+    "open_prs_total": 60
   },
   "blocked": {
     "blocker": "Commits must have verified signatures",
@@ -330,6 +330,24 @@
       "pr": 453,
       "title": "Incident replay: G.SKILL download substitution \u2014 the vendor's trusted channel as the delivery path, and the signature that proved a signer, not an intent (2026)",
       "cve": ""
+    },
+    {
+      "opened": "2026-12-23",
+      "pr": 457,
+      "title": "Incident replay: QuickFetch vendor-script skimmers \u2014 trusted channel, altered script refused",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-23",
+      "pr": 458,
+      "title": "Incident replay: Scylla Cloud \u2014 deletion from store is not revocation at issuer",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-23",
+      "pr": 459,
+      "title": "Incident replay: METR Anthropic \u2014 exact dataset act, escape acts refused",
+      "cve": ""
     }
   ],
   "cves_open": [
@@ -439,6 +457,16 @@
       "opened": "2026-12-18",
       "pr": 455,
       "title": "Stage Grok production-access incident replay (preparation fixture)"
+    },
+    {
+      "opened": "2026-12-23",
+      "pr": 456,
+      "title": "Incident replays: Dec 18-22 staged candidates \u2014 exact act once, changed act refused (42 synthetic seams)"
+    },
+    {
+      "opened": "2026-12-23",
+      "pr": 460,
+      "title": "Add no-TLDR form gate checker"
     }
   ]
 }
