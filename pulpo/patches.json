@@ -3,8 +3,8 @@
   "baseline_main": "aaa1ee8b",
   "baseline_main_date": "2026-12-04",
   "ledger_started": "2026-12-06",
-  "last_verified": "2026-12-23",
-  "last_verified_note": "Update pass 2026-12-23, ~18:59 MST \u2014 five arrivals, open total 60",
+  "last_verified": "2026-12-24",
+  "last_verified_note": "Update pass 2026-12-24, ~22:03 MST \u2014 seven arrivals, open total 67",
   "counts": {
     "bucket_a": {
       "total": 69,
@@ -12,17 +12,17 @@
       "open": 5
     },
     "bucket_b": {
-      "total": 89,
+      "total": 96,
       "merged": 42,
-      "open": 47
+      "open": 54
     },
     "bucket_c": {
-      "entries": 11,
+      "entries": 13,
       "merged_side": 6,
-      "open": 5
+      "open": 7
     },
-    "grand_total": 158,
-    "open_prs_total": 60
+    "grand_total": 165,
+    "open_prs_total": 67
   },
   "blocked": {
     "blocker": "Commits must have verified signatures",
@@ -348,6 +348,48 @@
       "pr": 459,
       "title": "Incident replay: METR Anthropic \u2014 exact dataset act, escape acts refused",
       "cve": ""
+    },
+    {
+      "opened": "2026-12-24",
+      "pr": 461,
+      "title": "Incident replay: Thinking Machines Inkling \u2014 narrow tools, escape acts refused",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-24",
+      "pr": 462,
+      "title": "Incident replay: Censys PentestCode \u2014 trusted download, substituted artifact refused",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-24",
+      "pr": 463,
+      "title": "Incident replay: Windows SMB AES-GMAC nonce reuse \u2014 forged signature refused",
+      "cve": "CVE-2026-126983"
+    },
+    {
+      "opened": "2026-12-24",
+      "pr": 464,
+      "title": "Incident replay: Adoptium Temurin CI bot trust \u2014 channel identity is not authorization",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-24",
+      "pr": 465,
+      "title": "Incident replay: Evidian FIDO2 enrollment \u2014 unauthenticated registrant refused",
+      "cve": "CVE-2026-146670"
+    },
+    {
+      "opened": "2026-12-24",
+      "pr": 466,
+      "title": "Incident replay: AdalFlow PyPI registry trust \u2014 version is not authorization",
+      "cve": ""
+    },
+    {
+      "opened": "2026-12-24",
+      "pr": 467,
+      "title": "Incident replay: Debian anacron hidden job \u2014 log-suppression and digest swap refused",
+      "cve": ""
     }
   ],
   "cves_open": [
@@ -380,6 +422,18 @@
       "name": "Metabase RCE",
       "where": "#384, body",
       "note": "Added by C5; the flaw exploited against one BabidiGhost victim, not the campaign's own CVE"
+    },
+    {
+      "cve": "CVE-2026-126983",
+      "name": "Windows SMB AES-GMAC nonce reuse",
+      "where": "#463, body",
+      "note": "Added 2026-12-24; ADV260003 Recorded via secondary corroboration"
+    },
+    {
+      "cve": "CVE-2026-146670",
+      "name": "Evidian FIDO2 enrollment",
+      "where": "#465, body",
+      "note": "Added 2026-12-24; CERT-FR Recorded, exploitation discrepancy unresolved"
     }
   ],
   "advisories_open": [
