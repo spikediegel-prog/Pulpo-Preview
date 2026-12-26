@@ -79,3 +79,58 @@ class AuditFramesTests(unittest.TestCase):
         conn.close()
         with self.assertRaises(ValueError):
             export_audit_frames(self.db, self.frames)
+
+
+class CheckpointTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.db = Path(self.dir.name) / "state.db"
+        self.frames = Path(self.dir.name) / "audit.frames"
+        self.checkpoint = Path(self.dir.name) / "checkpoint.json"
+        self.head = make_db(self.db, 50)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_routine_segment_only(self):
+        from pulpo.audit_frames import (
+            append_audit_frames, export_with_checkpoint,
+            verify_from_checkpoint)
+        export_with_checkpoint(self.db, self.frames, self.checkpoint)
+        # grow chain to 60 in a fresh db file, same first 50
+        db2 = Path(self.dir.name) / "state2.db"
+        head60 = make_db(db2, 60)
+        appended = append_audit_frames(db2, self.frames,
+                                       self.checkpoint)
+        self.assertEqual(appended, {"appended": 10, "head": head60})
+        result = verify_from_checkpoint(self.frames, self.checkpoint)
+        self.assertEqual(result["verdict"], "PASS_WITH_BOUNDARIES")
+        self.assertEqual(result["records_checked"], 10)
+        self.assertEqual(result["head"], head60)
+        self.assertEqual(verify_audit_frames(self.frames)
+                         ["records_checked"], 60)
+
+    def test_checkpoint_tamper_fails(self):
+        from pulpo.audit_frames import (
+            export_with_checkpoint, verify_from_checkpoint)
+        export_with_checkpoint(self.db, self.frames, self.checkpoint)
+        data = json.loads(self.checkpoint.read_text())
+        data["head"] = "f" * 64
+        self.checkpoint.write_text(json.dumps(data))
+        self.assertEqual(
+            verify_from_checkpoint(self.frames, self.checkpoint)
+            ["verdict"], "FAIL")
+
+    def test_shrink_unknown(self):
+        from pulpo.audit_frames import (
+            export_with_checkpoint, verify_from_checkpoint)
+        export_with_checkpoint(self.db, self.frames, self.checkpoint)
+        self.frames.write_bytes(self.frames.read_bytes()[:-100])
+        self.assertEqual(
+            verify_from_checkpoint(self.frames, self.checkpoint)
+            ["verdict"], "UNKNOWN")
+
+    def test_reading_unknown_without_observer(self):
+        from pulpo.audit_frames import audit_frames_reading
+        state, _ = audit_frames_reading("", "")
+        self.assertEqual(state, "Unknown")

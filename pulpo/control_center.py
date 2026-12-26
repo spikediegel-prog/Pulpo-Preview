@@ -272,7 +272,8 @@ class ControlCenter:
             self.status_rows[name] = row
         self.status_rows["Connections"].update("Unknown", "Unknown · No connection observer configured")
         self.status_rows["Governance"].update("Unknown", "Unknown · Enforcement not assessed")
-        self.status_rows["Evidence"].update("Unknown", "Unknown · No canonical report observer")
+        from .audit_frames import audit_frames_reading
+        self.status_rows["Evidence"].update(*audit_frames_reading())
         from .resource_floor import ResourceFloor
         self.status_rows["Resource floor"].update(*ResourceFloor().reading())
         self.text(page, "Red: action required · amber: review · green: scoped checks passed · gray: unknown.\n"
