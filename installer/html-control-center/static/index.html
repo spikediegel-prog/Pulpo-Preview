@@ -846,7 +846,7 @@ function renderSettings(set){
           min="${esc(e.min)}" max="${esc(e.max)}" value="${esc(v)}">`;
         else ctl=`<input data-setkey="${esc(e.key)}" data-type="text" value="${esc(v)}">`;
         return `<div class="set-item${esc(e.gate?" gated":"")}">${mark}<div class="set-main">
-          <label>${esc(e.label)}</label>${esc(e.help?`<div class="note" style="margin:0">${e.help}</div>`:"")}</div>
+          <label>${esc(e.label)}</label>${e.help?`<div class="note" style="margin:0">${esc(e.help)}</div>`:""}</div>
           <div class="set-ctl">${ctl}</div></div>`;
       }).join("")).join("");
   });
