@@ -1715,6 +1715,9 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path in ("/", "/index.html"):
             page = (APP_DIR / "static" / "index.html").read_bytes()
             return self._send(200, page, "text/html; charset=utf-8")
+        if parsed.path == "/splash":
+            page = (APP_DIR / "static" / "splash.html").read_bytes()
+            return self._send(200, page, "text/html; charset=utf-8")
         # Captive-portal front door: probes + read-only page only.
         # No signer data, no config, no enrollment on this surface.
         if PORTAL is not None:
