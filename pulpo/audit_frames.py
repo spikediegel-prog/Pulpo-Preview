@@ -203,19 +203,29 @@ def audit_frames_reading(frames_path=None, checkpoint_path=None):
         "PULPO_AUDIT_CHECKPOINT")
     if not frames_path or not checkpoint_path:
         return ("Unknown",
-                "Unknown · No audit-frame observer configured")
+                "Unknown · Record checking is not set up on "
+                "this machine yet")
     result = verify_from_checkpoint(frames_path, checkpoint_path)
     if result["verdict"] == "PASS_WITH_BOUNDARIES":
+        total = (result.get("checkpoint_records", 0)
+                 + result["records_checked"])
+        if total == 0:
+            # An empty chain verifies trivially; calling that
+            # Recorded would dress absence up as a pass.
+            return ("Unknown",
+                    "Unknown · No audit records on this "
+                    "machine yet")
         return ("Recorded",
-                f"Recorded · Audit frames routine verify held · "
-                f"{result['records_checked']} segment records, "
-                f"pre-checkpoint not rechecked")
+                f"Recorded · {total} records on file, "
+                f"{result['records_checked']} checked since "
+                f"the last seal; older records not rechecked "
+                f"this time")
     if result["verdict"] == "FAIL":
         return ("Attention",
-                f"! Audit frames verify failed · "
+                f"! Record check failed · "
                 f"{result.get('boundary', 'unknown')}")
     return ("Unknown",
-            f"Unknown · Audit frames {result.get('boundary', '')}")
+            f"Unknown · {result.get('boundary', '')}")
 
 
 def append_audit_frames(sqlite_path, frames_path,
