@@ -49,9 +49,8 @@ from threading import Event, Lock, Thread
 from types import MappingProxyType
 from typing import Callable, Iterable, Mapping
 
-from .sideband import Observation
+from .sideband import Observation, take_token, validate_observation
 
-_SCALAR_TYPES = (str, int, float, bool, type(None))
 
 _RING_CAP = 1024
 _SLOT_SIZE = 512
@@ -285,45 +284,11 @@ class ProcessSidebandBus:
                 return True
             return self._send_locked([observation], count_published=True) == 1
 
-    @staticmethod
-    def _validate(topic: object, source: object, fields: object) -> Observation:
-        if not isinstance(topic, str) or not topic:
-            raise ValueError("topic must be a non-empty string")
-        if not isinstance(source, str) or not source:
-            raise ValueError("source must be a non-empty string")
-        if not isinstance(fields, Mapping):
-            raise TypeError("fields must be a mapping of scalar telemetry")
-        clean: dict[str, object] = {}
-        for key, value in fields.items():
-            if not isinstance(key, str) or not key:
-                raise ValueError("field names must be non-empty strings")
-            if type(value) not in _SCALAR_TYPES:
-                raise TypeError("sideband fields are scalar telemetry only")
-            clean[key] = value
-        return Observation(
-            topic=topic, source=source, timestamp_ns=time.time_ns(),
-            fields=MappingProxyType(clean),
-        )
+    _validate = staticmethod(validate_observation)
 
     def _take_token_locked(self, topic: str) -> bool:
         rate = self._topic_rate_limit.get(topic, self._default_rate_limit)
-        if rate <= 0:
-            return True
-        now = time.time_ns()
-        bucket = self._buckets.get(topic)
-        if bucket is None:
-            bucket = [float(self._rate_burst), float(now)]
-            self._buckets[topic] = bucket
-        tokens = min(
-            float(self._rate_burst),
-            bucket[0] + (now - bucket[1]) * rate / 1e9,
-        )
-        bucket[1] = float(now)
-        if tokens < 1.0:
-            bucket[0] = tokens
-            return False
-        bucket[0] = tokens - 1.0
-        return True
+        return take_token(self._buckets, topic, rate, self._rate_burst)
 
     def _send_locked(
         self, observations: list[Observation], *, count_published: bool

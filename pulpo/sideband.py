@@ -55,6 +55,47 @@ class Observation:
     fields: Mapping[str, object]
 
 
+def validate_observation(topic: object, source: object, fields: object) -> Observation:
+    """Shared scalar-telemetry validation for both sideband buses."""
+    if not isinstance(topic, str) or not topic:
+        raise ValueError("topic must be a non-empty string")
+    if not isinstance(source, str) or not source:
+        raise ValueError("source must be a non-empty string")
+    if not isinstance(fields, Mapping):
+        raise TypeError("fields must be a mapping of scalar telemetry")
+    clean: dict[str, object] = {}
+    for key, value in fields.items():
+        if not isinstance(key, str) or not key:
+            raise ValueError("field names must be non-empty strings")
+        if type(value) not in _SCALAR_TYPES:
+            raise TypeError("sideband fields are scalar telemetry only")
+        clean[key] = value
+    return Observation(
+        topic=topic,
+        source=source,
+        timestamp_ns=time.time_ns(),
+        fields=MappingProxyType(clean),
+    )
+
+
+def take_token(buckets: dict, topic: str, rate: float, burst: int) -> bool:
+    """Shared per-topic token bucket. Caller holds the bus lock."""
+    if rate <= 0:
+        return True
+    now = time.time_ns()
+    bucket = buckets.get(topic)
+    if bucket is None:
+        bucket = [float(burst), float(now)]
+        buckets[topic] = bucket
+    tokens = min(float(burst), bucket[0] + (now - bucket[1]) * rate / 1e9)
+    bucket[1] = float(now)
+    if tokens < 1.0:
+        bucket[0] = tokens
+        return False
+    bucket[0] = tokens - 1.0
+    return True
+
+
 class SidebandBus:
     """Bounded, lossy, non-blocking observation bus.
 
@@ -205,23 +246,7 @@ class SidebandBus:
 
     def _take_token_locked(self, topic: str) -> bool:
         rate = self._topic_rate_limit.get(topic, self._default_rate_limit)
-        if rate <= 0:
-            return True
-        now = time.time_ns()
-        bucket = self._buckets.get(topic)
-        if bucket is None:
-            bucket = [float(self._rate_burst), float(now)]
-            self._buckets[topic] = bucket
-        tokens = min(
-            float(self._rate_burst),
-            bucket[0] + (now - bucket[1]) * rate / 1e9,
-        )
-        bucket[1] = float(now)
-        if tokens < 1.0:
-            bucket[0] = tokens
-            return False
-        bucket[0] = tokens - 1.0
-        return True
+        return take_token(self._buckets, topic, rate, self._rate_burst)
 
     def _flush_loop(self) -> None:
         while True:
@@ -258,27 +283,7 @@ class SidebandBus:
             self._pending_since.clear()
         self._wake.set()
 
-    @staticmethod
-    def _validate(topic: object, source: object, fields: object) -> Observation:
-        if not isinstance(topic, str) or not topic:
-            raise ValueError("topic must be a non-empty string")
-        if not isinstance(source, str) or not source:
-            raise ValueError("source must be a non-empty string")
-        if not isinstance(fields, Mapping):
-            raise TypeError("fields must be a mapping of scalar telemetry")
-        clean: dict[str, object] = {}
-        for key, value in fields.items():
-            if not isinstance(key, str) or not key:
-                raise ValueError("field names must be non-empty strings")
-            if type(value) not in _SCALAR_TYPES:
-                raise TypeError("sideband fields are scalar telemetry only")
-            clean[key] = value
-        return Observation(
-            topic=topic,
-            source=source,
-            timestamp_ns=time.time_ns(),
-            fields=MappingProxyType(clean),
-        )
+    _validate = staticmethod(validate_observation)
 
     # -- subscribing ----------------------------------------------------
 
