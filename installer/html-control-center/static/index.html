@@ -183,18 +183,18 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
     <div class="tagline">Give AI intelligence. Never give it authority.</div>
   </div>
   <div class="posture">
-    <div>Agent <b id="agentver">—</b> · uptime <b id="uptime">—</b></div>
-    <div id="postureline">observer — decides nothing</div>
-    <div id="current-operator">Operator: not confirmed this session</div>
+    <div>This machine <b id="agentver">—</b> · uptime <b id="uptime">—</b></div>
+    <div id="postureline">watching only — this screen cannot approve anything</div>
+    <div id="current-operator">Not signed in as an operator yet</div>
   </div>
 </header>
 <nav id="mainnav">
   <button data-view="overview" class="active">Overview</button>
-  <button data-view="gate">Gate</button>
-  <button data-view="agents">Agents</button>
-  <button data-view="evidence">Evidence</button>
-  <button data-view="policy">Policy</button>
-  <button data-view="sideband">Sideband</button>
+  <button data-view="gate">Ask first</button>
+  <button data-view="agents">AI programs</button>
+  <button data-view="evidence">Records</button>
+  <button data-view="policy">Rules</button>
+  <button data-view="sideband">Sensors</button>
   <button data-view="spyglass">Spyglass</button>
   <button data-view="sextant">Sextant</button>
   <button data-view="signers">Signers</button>
@@ -203,12 +203,12 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
 </nav>
 <main>
   <div id="tokenbar">
-    <strong>Token required.</strong>
-    <span class="note">Paste the token from
-    <span style="font-family:'IBM Plex Mono',monospace">~/.config/pulpo-control-center-html/token</span>.
+    <strong>This screen is locked.</strong>
+    <span class="note">Paste the key from
+    <span style="font-family:'IBM Plex Mono',monospace">/var/lib/pulpo/control-center/token</span>.
     It stays in this tab.</span>
     <div class="row" style="margin-top:10px">
-      <input id="tokeninput" type="password" placeholder="token" autocomplete="off">
+      <input id="tokeninput" type="password" placeholder="key" autocomplete="off">
       <button id="tokensave" style="flex:0 0 auto;margin-top:0">Connect</button>
     </div>
   </div>
@@ -216,42 +216,40 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
   <div class="view active" id="view-overview">
   <section class="verdict">
     <div>
-      <div class="big" id="verdictbig">Checking…</div>
-      <div class="note" id="verdictnote">Audit chain check, measured live on this machine.</div>
+      <div class="big" id="verdictbig">Not connected yet</div>
+      <div class="note" id="verdictnote">Connect above to see the live state. Then this checks, on this machine, that no record was changed.</div>
     </div>
     <div style="margin-left:auto;text-align:right">
-      <div class="metric" style="border:none"><span class="k">Verified / second&nbsp;</span>
+      <div class="metric" style="border:none"><span class="k">Records checked / second&nbsp;</span>
         <span class="v" id="vps">—</span></div>
-      <div class="metric" style="border:none"><span class="k">Should be (bench)&nbsp;</span>
-        <span class="v">283,433 <small>/s @500k</small></span></div>
     </div>
   </section>
 
   <div class="grid">
     <div class="card-row-2">
     <section class="card">
-      <h2>System status <span class="pill pass" id="kernelpill">kernel</span></h2>
-      <div class="metric"><span class="k">Governance kernel</span><span class="v" id="kernel">—</span></div>
+      <h2>System status <span class="pill pass" id="kernelpill">live</span></h2>
+      <div class="metric"><span class="k">Decision engine</span><span class="v" id="kernel">—</span></div>
       <div class="metric"><span class="k">Load average</span><span class="v load-vals"><span class="load-val" title="Load average, last 1m"><span role="img" aria-label="Last 1m"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><span class="per">1m</span><span id="load-1m">—</span></span><span class="load-val" title="Load average, last 5m"><span role="img" aria-label="Last 5m"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l-3 2"/></svg></span><span class="per">5m</span><span id="load-5m">—</span></span><span class="load-val" title="Load average, last 15m"><span role="img" aria-label="Last 15m"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 12l3-3"/></svg></span><span class="per">15m</span><span id="load-15m">—</span></span></span></div>
       <p class="note load-legend" id="loadlegend">Tasks running or waiting, last 1 / 5 / 15 minutes. Read against the core count: at the count, fully busy; below, headroom; above, work queuing. 1m above 15m means load rising; below, settling.</p>
-      <div class="metric"><span class="k">Chain head</span><span class="v" id="chainhead">—</span></div>
-      <div class="metric"><span class="k">Records verified</span><span class="v" id="records">—</span></div>
-      <div class="metric"><span class="k">Mean verify time</span><span class="v" id="meantime">—</span></div>
+      <div class="metric"><span class="k">Latest record</span><span class="v" id="chainhead">—</span></div>
+      <div class="metric"><span class="k">Records checked</span><span class="v" id="records">—</span></div>
+      <div class="metric"><span class="k">Average check time</span><span class="v" id="meantime">—</span></div>
       <p class="note" id="verifycond"></p>
     </section>
 
     <section class="card">
-      <h2>Ask the gate</h2>
-      <p class="note" style="margin-top:0">Ask for a decision. The kernel answers. Nothing runs.</p>
+      <h2>Ask before it runs</h2>
+      <p class="note" style="margin-top:0">Ask whether this would be allowed. Nothing runs.</p>
       <div class="row">
-        <div><label>Principal</label><input id="ev-principal" value="agent"></div>
-        <div><label>Action</label><input id="ev-action" value="deploy"></div>
+        <div><label>Who is asking</label><input id="ev-principal" value="agent"></div>
+        <div><label>What it wants to do</label><input id="ev-action" value="deploy"></div>
       </div>
       <div class="row">
-        <div><label>Resource</label><input id="ev-resource" value="repo:prod/database"></div>
-        <div><label>Cost</label><input id="ev-cost" type="number" value="50"></div>
+        <div><label>What it wants to touch</label><input id="ev-resource" value="repo:prod/database"></div>
+        <div><label>Limit</label><input id="ev-cost" type="number" value="50"></div>
       </div>
-      <button id="ev-go">Evaluate</button>
+      <button id="ev-go">Ask</button>
       <p class="note" id="ev-result" style="font-family:'IBM Plex Mono',monospace"></p>
     </section>
     </div>
@@ -259,19 +257,19 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
 
 
     <section class="card expandable">
-      <h2>Permit activity <span class="pill pass">real kernel</span></h2>
+      <h2>Allowed and stopped <span class="pill pass">real decisions</span></h2>
       <table><thead><tr><th>Who</th><th>Action</th><th>Decision</th><th>Why</th></tr></thead>
       <tbody id="activity"></tbody></table>
-      <p class="note">Decisions come from the real kernel. This page executes nothing.</p>
+      <p class="note">These are real decisions from this machine. This page runs nothing.</p>
     </section>
 
     <section class="card expandable">
-      <h2>Sideband telemetry <span class="pill demo">demo data</span></h2>
-      <div class="metric"><span class="k">Published</span><span class="v" id="sb-pub">—</span></div>
-      <div class="metric"><span class="k">Coalesced (newest kept)</span><span class="v" id="sb-coal">—</span></div>
-      <div class="metric"><span class="k">Rate-dropped (over limit)</span><span class="v" id="sb-rate">—</span></div>
-      <div class="metric"><span class="k">Dropped (queue full)</span><span class="v" id="sb-drop">—</span></div>
-      <table style="margin-top:12px"><thead><tr><th>Node</th><th>State</th><th>Capabilities</th><th>Load</th></tr></thead>
+      <h2>What the sensors see <span class="pill demo">demo data</span></h2>
+      <div class="metric"><span class="k">Sent</span><span class="v" id="sb-pub">—</span></div>
+      <div class="metric"><span class="k">Merged updates (newest kept)</span><span class="v" id="sb-coal">—</span></div>
+      <div class="metric"><span class="k">Skipped to keep up</span><span class="v" id="sb-rate">—</span></div>
+      <div class="metric"><span class="k">Turned away (line full)</span><span class="v" id="sb-drop">—</span></div>
+      <table style="margin-top:12px"><thead><tr><th>Machine</th><th>State</th><th>Can do</th><th>Load</th></tr></thead>
       <tbody id="neighbors"></tbody></table>
       <p class="note" id="sbnote"></p>
     </section>
@@ -279,7 +277,7 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
 
 
     <section class="card expandable">
-      <h2>Evidence receipts</h2>
+      <h2>Proof — what happened</h2>
       <div id="receipts"></div>
     </section>
 
@@ -288,7 +286,7 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
 
   <div class="view" id="view-gate">
     <section class="card">
-      <h2>Gate — permit decisions <span class="pill pass">real kernel</span></h2>
+      <h2>Gate — permit decisions <span class="pill pass">real decisions</span></h2>
       <p class="note" style="margin-top:0" id="gate-summary">—</p>
       <div class="filters">
         <div><label>Verdict</label><select id="f-verdict">
@@ -303,17 +301,17 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
       <p class="note" id="gate-note"></p>
     </section>
     <section class="card" style="margin-top:18px">
-      <h2>Ask the gate</h2>
+      <h2>Ask before it runs</h2>
       <p class="note" style="margin-top:0">Ask for a decision. Nothing runs. The decision appears in the stream above.</p>
       <div class="row">
-        <div><label>Principal</label><input id="ev2-principal" value="agent"></div>
-        <div><label>Action</label><input id="ev2-action" value="deploy"></div>
+        <div><label>Who is asking</label><input id="ev2-principal" value="agent"></div>
+        <div><label>What it wants to do</label><input id="ev2-action" value="deploy"></div>
       </div>
       <div class="row">
-        <div><label>Resource</label><input id="ev2-resource" value="repo:prod/database"></div>
-        <div><label>Cost</label><input id="ev2-cost" type="number" value="50"></div>
+        <div><label>What it wants to touch</label><input id="ev2-resource" value="repo:prod/database"></div>
+        <div><label>Limit</label><input id="ev2-cost" type="number" value="50"></div>
       </div>
-      <button id="ev2-go">Evaluate</button>
+      <button id="ev2-go">Ask</button>
       <p class="note" id="ev2-result" style="font-family:'IBM Plex Mono',monospace"></p>
     </section>
   </div>
@@ -332,8 +330,8 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
     <section class="card">
       <h2>Evidence — audit chain <span class="pill pass" id="ev-pill">real engine</span></h2>
       <div class="metric"><span class="k">Integrity verdict</span><span class="v" id="ev-verdict">—</span></div>
-      <div class="metric"><span class="k">Chain head</span><span class="v hash" id="ev-head">—</span></div>
-      <div class="metric"><span class="k">Kernel audit records (this session)</span><span class="v" id="ev-kernel-records">—</span></div>
+      <div class="metric"><span class="k">Latest record</span><span class="v hash" id="ev-head">—</span></div>
+      <div class="metric"><span class="k">Decision records (this session)</span><span class="v" id="ev-kernel-records">—</span></div>
       <table style="margin-top:12px"><thead><tr><th>Integrity check</th><th>Expected</th>
         <th>Actual</th><th>Result</th></tr></thead><tbody id="ev-checks"></tbody></table>
       <p class="note" id="ev-cond"></p>
@@ -346,7 +344,7 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
       <p class="note" id="ev-result" style="font-family:'IBM Plex Mono',monospace"></p>
     </section>
     <section class="card" style="margin-top:18px">
-      <h2>Evidence receipts</h2>
+      <h2>Proof — what happened</h2>
       <div id="receipts2"></div>
     </section>
   </div>
@@ -355,7 +353,7 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
     <section class="verdict">
       <div>
         <div class="big" id="pol-verdict">Checking…</div>
-        <div class="note">Read live from the kernel: what agents may do, what needs a human signature, and whose signature counts.</div>
+        <div class="note">Read live from this machine: what AI programs may do, what needs a person to sign, and whose signature counts.</div>
       </div>
       <div style="margin-left:auto;text-align:right">
         <div class="metric" style="border:none"><span class="k">Policy version&nbsp;</span>
@@ -367,7 +365,7 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
     <div class="grid">
       <div class="card-row">
       <section class="card">
-        <h2>Policy head <span class="pill pass">real kernel</span></h2>
+        <h2>Policy head <span class="pill pass">real decisions</span></h2>
         <div class="metric"><span class="k">Policy hash</span><span class="v hash" id="pol-hash">—</span></div>
         <div class="metric"><span class="k">Previous policy hash</span><span class="v hash" id="pol-prev">—</span></div>
         <div class="metric"><span class="k">Permit lifetime (one-use)</span><span class="v" id="pol-ttl">—</span></div>
@@ -406,11 +404,11 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
   <div class="view" id="view-sideband">
     <section class="verdict">
       <div>
-        <div class="big" id="sb-verdict">Sideband</div>
-        <div class="note">Telemetry runs beside the main path, never on it. It cannot issue, widen, or spend a permit.</div>
+        <div class="big" id="sb-verdict">What the sensors see</div>
+        <div class="note">Sensors watch from the side. They never decide, and they cannot approve anything.</div>
       </div>
       <div style="margin-left:auto;text-align:right">
-        <div class="metric" style="border:none"><span class="k">Rate-dropped (over limit)&nbsp;</span>
+        <div class="metric" style="border:none"><span class="k">Skipped to keep up&nbsp;</span>
           <span class="v" id="sb2-rate">—</span></div>
         <div class="metric" style="border:none"><span class="k">Should be under flood&nbsp;</span>
           <span class="v">counted, never silent</span></div>
@@ -424,15 +422,15 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
         <p class="note" id="sb2-note"></p>
       </section>
       <section class="card">
-        <h2>Flood receipt <span class="pill bound">PASS_WITH_BOUNDARIES</span></h2>
+        <h2>Flood test result <span class="pill bound">PASS_WITH_BOUNDARIES</span></h2>
         <div id="sb-flood"></div>
       </section>
       </div>
       <section class="card">
-        <h2>Neighbors — hellos <span class="pill demo">demo data</span></h2>
-        <table><thead><tr><th>Node</th><th>State</th><th>Capabilities</th><th>Load</th><th>Last hello</th></tr></thead>
+        <h2>Nearby machines — hellos <span class="pill demo">demo data</span></h2>
+        <table><thead><tr><th>Machine</th><th>State</th><th>Can do</th><th>Load</th><th>Last hello</th></tr></thead>
         <tbody id="sb-neighbors"></tbody></table>
-        <p class="note">Nodes announce capabilities and state: up, degrading, or down. Lookup prefers healthy, lightly loaded nodes. It grants nothing.</p>
+        <p class="note">Nearby machines say what they can do and how they are: up, struggling, or down. This grants nothing.</p>
       </section>
       <section class="card">
         <h2>Sensors <span class="pill demo">prototype readings</span></h2>
@@ -448,7 +446,7 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
     <section class="verdict">
       <div>
         <div class="big" id="spy-verdict">Spyglass</div>
-        <div class="note">Signed manifest versus observed output. A precheck, never release authorization.</div>
+        <div class="note">What was promised versus what was seen. A check only — it never approves a release.</div>
       </div>
       <div style="margin-left:auto;text-align:right">
         <div class="metric" style="border:none"><span class="k">Last result here&nbsp;</span>
@@ -479,7 +477,7 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
     <section class="verdict">
       <div>
         <div class="big" id="sex-verdict">Sextant</div>
-        <div class="note">The drift and accuracy monitor. A separate product — recorded signals only, never authority.</div>
+        <div class="note">Watches for drift and mistakes over time. A separate product — it records, it never decides.</div>
       </div>
       <div style="margin-left:auto;text-align:right">
         <div class="metric" style="border:none"><span class="k">Monitors&nbsp;</span>
@@ -680,7 +678,7 @@ table.signer-table th:nth-child(5),table.signer-table td:nth-child(5){
 </main>
 <footer>
   <div>The GPU does the dreaming. The CPU holds the permit book.</div>
-  <div class="mono">loopback-only · token-authenticated · observer + narrow signer enrollment · fail-closed</div>
+  <div class="mono">this machine only · key required · watching only, plus signing-key enrollment · when in doubt, it says no</div>
 </footer>
 <script>
 const $=id=>document.getElementById(id);
@@ -705,8 +703,8 @@ async function refresh(){
     $("agentver").textContent=st.version;
     $("uptime").textContent=st.uptime_seconds+"s";
     $("postureline").textContent=st.posture;
-    $("kernel").textContent=st.kernel==="real"?"connected (real)":"UNAVAILABLE";
-    $("kernelpill").textContent=st.kernel;
+    $("kernel").textContent=st.kernel==="real"?"connected":"not available";
+    $("kernelpill").textContent=st.kernel==="real"?"live":"not available";
     $("kernelpill").className="pill "+(st.kernel==="real"?"pass":"fail");
     ["1m","5m","15m"].forEach((p,i)=>{$("load-"+p).textContent=st.loadavg[i];});
     if(st.cpu_count)$("loadlegend").textContent="Tasks running or waiting, last 1 / 5 / 15 minutes, on "+st.cpu_count+" cores. At "+st.cpu_count+".0, fully busy; below, headroom; above, work queuing. 1m above 15m means load rising; below, settling.";
@@ -847,8 +845,8 @@ let currentOperator=sessionStorage.getItem("pulpo-current-operator")||"";
 let currentSigner=sessionStorage.getItem("pulpo-current-signer")||"";
 function renderCurrentOperator(){
   $("current-operator").textContent=currentOperator?
-    "Operator: "+currentOperator+(currentSigner?" · signer: "+currentSigner:""):
-    "Operator: not confirmed this session";
+    "Signed in: "+currentOperator+(currentSigner?" · signing key: "+currentSigner:""):
+    "Not signed in as an operator yet";
 }
 function setCurrentOperator(name){
   if(name){currentOperator=name;
@@ -1322,9 +1320,9 @@ async function refreshSurfaces(){
     // Sideband surface
     $("sb2-rate").textContent=fmt(sb.bus.rate_dropped);
     $("sb-counters").innerHTML=[
-      ["Published",sb.bus.published],["Coalesced (newest kept)",sb.bus.coalesced],
-      ["Rate-dropped (over limit)",sb.bus.rate_dropped],
-      ["Dropped (queue full)",sb.bus.dropped],["Rejected (invalid)",sb.bus.rejected],
+      ["Sent",sb.bus.published],["Merged updates (newest kept)",sb.bus.coalesced],
+      ["Skipped to keep up",sb.bus.rate_dropped],
+      ["Turned away (line full)",sb.bus.dropped],["Refused (bad reading)",sb.bus.rejected],
       ["Subscriber errors",sb.bus.subscriber_errors],["Queued",sb.bus.queued],
       ["Waiting to coalesce",sb.bus.pending_coalesce],["Retained (ring buffer)",sb.bus.retained]
     ].map(([k,v])=>`<div class="metric"><span class="k">${esc(k)}</span><span class="v">${esc(fmt(v))}</span></div>`).join("");
@@ -1336,9 +1334,9 @@ async function refreshSurfaces(){
     $("sb-flood").innerHTML=[
       ["No-flood baseline",fr.baseline_seconds+"s"],
       ["Raw flood",fr.raw_flood_seconds+"s"],
-      ["Coalesced flood, before fix",fr.coalesced_before_seconds+"s"],
-      ["Coalesced flood, after fix",fr.coalesced_after_seconds+"s"],
-      ["Rate-dropped, counted",fmt(fr.rate_dropped||0)]
+      ["Merged flood, before fix",fr.coalesced_before_seconds+"s"],
+      ["Merged flood, after fix",fr.coalesced_after_seconds+"s"],
+      ["Skipped to keep up, counted",fmt(fr.rate_dropped||0)]
     ].map(([k,v])=>`<div class="metric"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`).join("")
       +`<p class="note">${esc(fr.detail||"")} <span class="hash">${esc(fr.date||"")}</span></p>`;
     // Sensors panel (on Sideband: observation lives on the sideband)
