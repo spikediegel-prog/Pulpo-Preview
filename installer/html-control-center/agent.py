@@ -48,6 +48,13 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 APP_DIR = Path(__file__).resolve().parent
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+try:
+    from oidc import OidcClient, OidcConfig, OidcError, SESSION_COOKIE
+except Exception:  # sign-in module absent: token-only, fail closed
+    OidcClient = OidcConfig = OidcError = None
+    SESSION_COOKIE = "pulpo_cc_session"
 CONFIG_DIR = Path(os.environ.get(
     "PULPO_CC_HOME", Path.home() / ".config" / "pulpo-control-center-html"))
 SETTINGS_PATH = CONFIG_DIR / "settings.json"
@@ -1555,6 +1562,7 @@ BRIDGE: PulpoBridge
 TOKEN: str
 SIGNERS: SignerService
 PORTAL = None
+OIDC = None  # OidcClient when enterprise sign-in is configured
 
 
 
@@ -1620,13 +1628,35 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, code, data):
         self._send(code, json.dumps(data).encode())
 
+    def _session(self):
+        if OIDC is None:
+            return None
+        for part in (self.headers.get("Cookie", "")).split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == SESSION_COOKIE:
+                return OIDC.session(value)
+        return None
+
     def _authed(self) -> bool:
+        if self._session() is not None:
+            return True
+        if OIDC is not None and not OIDC.config.allow_token:
+            return False  # enterprise sign-in on: token is break-glass only
         supplied = self.headers.get("X-Pulpo-Token", "")
         try:
             return secrets.compare_digest(
                 supplied.encode("ascii"), TOKEN.encode("ascii"))
         except (UnicodeEncodeError, AttributeError):
             return False
+
+    def _redirect(self, location, cookie=None):
+        self.send_response(302)
+        self.send_header("Location", location)
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
 
 
     def _origin_ok(self) -> bool:
@@ -1709,11 +1739,51 @@ class Handler(BaseHTTPRequestHandler):
                                   "text/html; charset=utf-8")
             if parsed.path == "/portal/status":
                 return self._json(200, PORTAL.public_status() if PORTAL else {"portal_enabled": False})
+        if parsed.path == "/auth/login":
+            if OIDC is None:
+                return self._json(404, {"error": "oidc_not_configured"})
+            try:
+                return self._redirect(OIDC.login_url())
+            except Exception:
+                return self._json(503, {"error": "sign_in_unavailable",
+                    "detail": "identity provider unreachable"})
+        if parsed.path == "/auth/callback":
+            if OIDC is None:
+                return self._json(404, {"error": "oidc_not_configured"})
+            try:
+                session_id = OIDC.handle_callback(parse_qs(parsed.query))
+            except OidcError as exc:
+                return self._json(401, {"error": "sign_in_refused",
+                                        "detail": str(exc)})
+            except Exception:
+                return self._json(503, {"error": "sign_in_unavailable"})
+            secure = "; Secure" if OIDC.config.redirect_uri.startswith(
+                "https://") else ""
+            return self._redirect("/", cookie=(
+                f"{SESSION_COOKIE}={session_id}; HttpOnly; "
+                f"SameSite=Lax; Path=/{secure}"))
+        if parsed.path == "/auth/logout":
+            if OIDC is not None:
+                for part in (self.headers.get("Cookie", "")).split(";"):
+                    name, _, value = part.strip().partition("=")
+                    if name == SESSION_COOKIE:
+                        OIDC.logout(value)
+            return self._redirect("/", cookie=(
+                f"{SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; "
+                "Max-Age=0"))
+        if parsed.path == "/api/session":
+            session = self._session()
+            return self._json(200, {
+                "oidc_configured": OIDC is not None,
+                "signed_in": session is not None,
+                "name": session["name"] if session else "",
+                "role": session["role"] if session else "",
+            })
         if not parsed.path.startswith("/api/"):
             return self._json(404, {"error": "not_found"})
         if not self._authed():
             return self._json(401, {"error": "unauthorized",
-                                    "detail": "token required"})
+                                    "detail": "sign-in required"})
         routes = {
             "/api/status": lambda: BRIDGE.status(),
             "/api/activity": lambda: {"activity": BRIDGE.activity()},
@@ -1790,6 +1860,10 @@ class Handler(BaseHTTPRequestHandler):
                 parsed.path in enroll_paths and session_token):
             return self._json(401, {"error": "unauthorized",
                                     "detail": "token required"})
+        session = self._session()
+        if session is not None and session["role"] == "observer":
+            return self._json(403, {"error": "observer_read_only",
+                "detail": "your role can watch, not change"})
         if not self._origin_ok():
             return self._json(403, {"error": "origin_mismatch",
                 "detail": "cross-origin POST refused"})
@@ -1999,7 +2073,7 @@ def receipts() -> dict:
 
 
 def main() -> int:
-    global BRIDGE, TOKEN, SIGNERS, PORTAL
+    global BRIDGE, TOKEN, SIGNERS, PORTAL, OIDC
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--bind", default="127.0.0.1",
@@ -2058,7 +2132,12 @@ def main() -> int:
     server = ThreadingHTTPServer((args.bind, args.port), Handler)
     print(f"Pulpo Control Center agent on http://{args.bind}:{args.port}/")
     print(f"Kernel: {'real' if BRIDGE.real else 'UNAVAILABLE — ' + str(BRIDGE.import_error)}")
-    print(f"Token file: {TOKEN_PATH} (0600). Paste its contents into the page once.")
+    if OidcConfig is not None and OidcConfig().configured:
+        OIDC = OidcClient(OidcConfig())
+        print(f"Enterprise sign-in: OIDC via {OIDC.config.issuer} "
+              f"(token break-glass {'on' if OIDC.config.allow_token else 'off'})")
+    else:
+        print(f"Token file: {TOKEN_PATH} (0600). Paste its contents into the page once.")
     print("Give AI intelligence. Never give it authority.")
     try:
         server.serve_forever()
