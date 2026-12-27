@@ -237,14 +237,29 @@ html[data-theme="light"] .demo{background:rgba(121,81,176,.12);border-color:rgba
 </nav>
 <main>
   <div id="tokenbar">
-    <strong>This screen is locked.</strong>
-    <span class="note">Paste the key from
-    <span style="font-family:'IBM Plex Mono',monospace">/var/lib/pulpo/control-center/token</span>.
-    It stays in this tab.</span>
-    <div class="row" style="margin-top:10px">
-      <input id="tokeninput" type="password" placeholder="key" autocomplete="off">
-      <button id="tokensave" style="flex:0 0 auto;margin-top:0">Connect</button>
+    <div id="signinbox" style="display:none">
+      <strong>Sign in to see this screen.</strong>
+      <span class="note">Use your work account. Your company checks who
+      you are; Pulpo never sees your password.</span>
+      <div class="row" style="margin-top:10px">
+        <button id="signinbtn" style="flex:0 0 auto;margin-top:0">Sign in with your work account</button>
+      </div>
     </div>
+    <div id="keybox">
+      <strong>This screen is locked.</strong>
+      <span class="note">Paste the key from
+      <span style="font-family:'IBM Plex Mono',monospace">/var/lib/pulpo/control-center/token</span>.
+      It stays in this tab.</span>
+      <div class="row" style="margin-top:10px">
+        <input id="tokeninput" type="password" placeholder="key" autocomplete="off">
+        <button id="tokensave" style="flex:0 0 auto;margin-top:0">Connect</button>
+      </div>
+    </div>
+  </div>
+  <div id="sessionbar" class="note" style="display:none;margin-bottom:10px">
+    Signed in as <strong id="sessionname"></strong>
+    (<span id="sessionrole"></span>) ·
+    <a href="/auth/logout" style="color:var(--purple)">Sign out</a>
   </div>
 
   <div class="view active" id="view-overview">
@@ -782,6 +797,24 @@ async function refresh(){
 }
 $("tokensave").onclick=()=>{token=$("tokeninput").value.trim();
   sessionStorage.setItem("pulpo-token",token);refresh();};
+$("signinbtn").onclick=()=>{location.href="/auth/login";};
+async function checkSession(){
+  try{
+    const r=await fetch("/api/session"); if(!r.ok)return;
+    const s=await r.json();
+    if(s.oidc_configured){
+      $("signinbox").style.display="block";
+      $("keybox").style.display="none";
+    }
+    if(s.signed_in){
+      $("sessionname").textContent=s.name||"operator";
+      $("sessionrole").textContent=s.role;
+      $("sessionbar").style.display="block";
+      $("tokenbar").style.display="none";
+    }
+  }catch(e){/* older agent without /api/session: token flow stands */}
+}
+checkSession();
 $("ev-go").onclick=async()=>{
   const r=await api("/api/evaluate",{method:"POST",body:JSON.stringify({
     principal:$("ev-principal").value,action:$("ev-action").value,
