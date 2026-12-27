@@ -863,6 +863,7 @@ $("set-save").onclick=async()=>{
   });
   const r=await api("/api/settings",{method:"POST",body:JSON.stringify(payload)});
   if(r.errors){ $("set-result").textContent="Not saved: "+r.errors.join("; "); return; }
+  if(r.error){ $("set-result").textContent="Not saved: "+(r.detail||r.error)+". Your entries stay in the form."; return; }
   const n=Object.keys(r.gate_proposals||{}).length;
   $("set-result").textContent=n
     ?`Saved. ${n} change(s) with a shield need gate approval — recorded as proposals, not applied yet. They are marked under their fields.`
