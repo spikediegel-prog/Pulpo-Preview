@@ -16,7 +16,8 @@ Configuration (environment):
   PULPO_CC_OIDC_CLIENT_ID
   PULPO_CC_OIDC_CLIENT_SECRET (confidential client; PKCE still used)
   PULPO_CC_OIDC_REDIRECT_URI  e.g. https://pulpo.example.com/auth/callback
-  PULPO_CC_OIDC_ROLE_GROUPS   JSON: {"operator": ["group-id"], "admin": [...]}
+  PULPO_CC_OIDC_ROLE_GROUPS   JSON {"operator": ["group-id"], "admin": [...]}
+                              or systemd-safe: operator:group1,group2;admin:group3
   PULPO_CC_OIDC_GROUPS_CLAIM  default "groups"
   PULPO_CC_OIDC_ALLOW_TOKEN   "1" keeps the install token as break-glass
                               alongside OIDC; default off when OIDC is on.
@@ -52,6 +53,33 @@ class OidcError(Exception):
     """Sign-in refused; reason is safe to show, detail stays server-side."""
 
 
+def _parse_role_groups(raw: str) -> dict:
+    """JSON mapping, or systemd-safe 'operator:g1,g2;admin:g3'.
+
+    systemd Environment= lines mangle unquoted JSON, which silently
+    demoted every signed-in user to observer; the simple form survives
+    systemd, env files, and shells unchanged. Malformed input yields
+    no role groups (observer), never a guessed role.
+    """
+    raw = (raw or "").strip()
+    if not raw:
+        return {}
+    if raw.startswith("{"):
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    out = {}
+    for part in raw.split(";"):
+        role, sep, groups = part.partition(":")
+        role = role.strip()
+        if not sep or role not in ("admin", "operator"):
+            continue
+        out[role] = [g.strip() for g in groups.split(",") if g.strip()]
+    return out
+
+
 class OidcConfig:
     def __init__(self, env=None):
         env = os.environ if env is None else env
@@ -61,11 +89,8 @@ class OidcConfig:
         self.redirect_uri = env.get("PULPO_CC_OIDC_REDIRECT_URI", "")
         self.groups_claim = env.get("PULPO_CC_OIDC_GROUPS_CLAIM", "groups")
         self.allow_token = env.get("PULPO_CC_OIDC_ALLOW_TOKEN", "") == "1"
-        try:
-            self.role_groups = json.loads(
-                env.get("PULPO_CC_OIDC_ROLE_GROUPS", "{}"))
-        except ValueError:
-            self.role_groups = {}
+        self.role_groups = _parse_role_groups(
+            env.get("PULPO_CC_OIDC_ROLE_GROUPS", ""))
 
     @property
     def configured(self) -> bool:

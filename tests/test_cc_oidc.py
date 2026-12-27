@@ -124,6 +124,21 @@ class OidcPrototypeTests(unittest.TestCase):
         client.logout(sid)
         self.assertIsNone(client.session(sid))
 
+class RoleGroupsParsingTests(unittest.TestCase):
+    def test_systemd_safe_form(self):
+        cfg = OidcConfig(env={
+            "PULPO_CC_OIDC_ROLE_GROUPS": "operator:pulpo-operators,ops;admin:pulpo-admins"})
+        self.assertEqual(cfg.role_for({"groups": ["pulpo-operators"]}), "operator")
+        self.assertEqual(cfg.role_for({"groups": ["pulpo-admins"]}), "admin")
+        self.assertEqual(cfg.role_for({"groups": ["other"]}), "observer")
+
+    def test_json_form_still_works_and_garbage_is_observer(self):
+        cfg = OidcConfig(env={
+            "PULPO_CC_OIDC_ROLE_GROUPS": '{"operator": ["g1"]}'})
+        self.assertEqual(cfg.role_for({"groups": ["g1"]}), "operator")
+        cfg = OidcConfig(env={"PULPO_CC_OIDC_ROLE_GROUPS": "{mangled"})
+        self.assertEqual(cfg.role_for({"groups": ["g1"]}), "observer")
+
 
 if __name__ == "__main__":
     unittest.main()
