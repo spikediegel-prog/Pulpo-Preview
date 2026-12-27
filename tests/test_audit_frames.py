@@ -134,3 +134,24 @@ class CheckpointTests(unittest.TestCase):
         from pulpo.audit_frames import audit_frames_reading
         state, _ = audit_frames_reading("", "")
         self.assertEqual(state, "Unknown")
+
+    def test_reading_unknown_on_empty_chain(self):
+        # Beta 2026-12-26: kernel audit table empty, export made a
+        # 0-record checkpoint, and the row would have read Recorded.
+        # Absence is Unknown, never a pass.
+        import sqlite3
+        from pulpo.audit_frames import (
+            audit_frames_reading, export_with_checkpoint)
+        empty_db = Path(self.dir.name) / "empty.db"
+        conn = sqlite3.connect(empty_db)
+        conn.execute(
+            "CREATE TABLE audit (sequence INTEGER, event TEXT,"
+            " payload_json TEXT, previous_hash TEXT,"
+            " timestamp_ns INTEGER, hash TEXT)")
+        conn.commit()
+        conn.close()
+        export_with_checkpoint(empty_db, self.frames, self.checkpoint)
+        state, detail = audit_frames_reading(
+            str(self.frames), str(self.checkpoint))
+        self.assertEqual(state, "Unknown")
+        self.assertIn("No audit records", detail)
