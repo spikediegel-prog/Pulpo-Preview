@@ -955,7 +955,7 @@ class PulpoBridge:
             "uptime_seconds": round(time.time() - self._started),
             "kernel": "real" if self.real else "unavailable",
             "import_error": ("kernel unavailable" if self.import_error else None),
-            "posture": "observer + operator signer enrollment — no private key, no execution, no canonical writer",
+            "posture": "watching only, plus signing-key enrollment — no private key, runs nothing, cannot change the record book",
             "loadavg": [round(x, 2) for x in os.getloadavg()],
             "cpu_count": os.cpu_count(),
         }
