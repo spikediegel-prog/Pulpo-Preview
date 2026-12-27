@@ -317,7 +317,7 @@ class TestAccountsManagement(CcBase):
         self.assertIn('data-view="accounts"', page)
         self.assertIn('id="view-accounts"', page)
         self.assertIn('id="current-operator"', page)
-        self.assertIn("Operator: not confirmed this session", page)
+        self.assertIn("Not signed in as an operator yet", page)
         self.assertIn("/api/accounts/roster", page)
         self.assertIn('"view-accounts"', page)
         self.assertIn('"accounts:roster"', page)
