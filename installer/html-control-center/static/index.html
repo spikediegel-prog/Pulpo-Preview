@@ -845,8 +845,11 @@ function renderSettings(set){
         else if(e.type==="int") ctl=`<input data-setkey="${esc(e.key)}" data-type="int" type="number"
           min="${esc(e.min)}" max="${esc(e.max)}" value="${esc(v)}">`;
         else ctl=`<input data-setkey="${esc(e.key)}" data-type="text" value="${esc(v)}">`;
+        const proposed=(set._proposed||{})[e.key];
+        const pend=proposed!==undefined&&proposed!==v
+          ?`<div class="note" style="margin:0;color:var(--amber)">Waiting for gate approval: ${esc(proposed)} — not applied yet. The field shows the current value.</div>`:"";
         return `<div class="set-item${esc(e.gate?" gated":"")}">${mark}<div class="set-main">
-          <label>${esc(e.label)}</label>${e.help?`<div class="note" style="margin:0">${esc(e.help)}</div>`:""}</div>
+          <label>${esc(e.label)}</label>${e.help?`<div class="note" style="margin:0">${esc(e.help)}</div>`:""}${pend}</div>
           <div class="set-ctl">${ctl}</div></div>`;
       }).join("")).join("");
   });
@@ -860,8 +863,9 @@ $("set-save").onclick=async()=>{
   const r=await api("/api/settings",{method:"POST",body:JSON.stringify(payload)});
   if(r.errors){ $("set-result").textContent="Not saved: "+r.errors.join("; "); return; }
   const n=Object.keys(r.gate_proposals||{}).length;
-  $("set-result").textContent="Saved."+
-    (n?` ${esc(n)} gate-flagged change(s) recorded as proposals, not applied. Gate approval required.`:"");
+  $("set-result").textContent=n
+    ?`Saved. ${n} change(s) with a shield need gate approval — recorded as proposals, not applied yet. They are marked under their fields.`
+    :"Saved. All changes applied.";
   document.activeElement.blur(); refresh();
 };
 

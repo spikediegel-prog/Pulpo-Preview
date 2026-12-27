@@ -1793,7 +1793,9 @@ class Handler(BaseHTTPRequestHandler):
             "/api/verify": lambda: BRIDGE.verify_status(),
             "/api/sideband": lambda: BRIDGE.sideband(),
             "/api/settings": lambda: {**load_settings(),
-                "_pending_gate_proposals": len(pending_proposals(bank_hash=_live_bank_hash()))},
+                "_pending_gate_proposals": len(pending_proposals(bank_hash=_live_bank_hash())),
+                "_proposed": {k: v for e in pending_proposals(bank_hash=_live_bank_hash())
+                              for k, v in e.get("changes", {}).items()}},
             "/api/settings/schema": lambda: {"schema": SETTINGS_SCHEMA},
             "/api/receipts": receipts,
             "/api/agents": lambda: BRIDGE.agents(),
