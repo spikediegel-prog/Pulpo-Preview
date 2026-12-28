@@ -768,6 +768,7 @@ async function refresh(){
     ["1m","5m","15m"].forEach((p,i)=>{$("load-"+p).textContent=st.loadavg[i];});
     if(st.cpu_count)$("loadlegend").textContent="Tasks running or waiting, last 1 / 5 / 15 minutes, on "+st.cpu_count+" cores. At "+st.cpu_count+".0, fully busy; below, headroom; above, work queuing. 1m above 15m means load rising; below, settling.";
     $("verdictbig").textContent=ver.verdict;
+    $("verdictnote").textContent="Checked on this machine: no record was changed.";
     $("verdictbig").style.color=ver.verdict==="PASS"?"var(--green)":
       ver.verdict==="FAIL"?"var(--red)":"var(--amber)";
     $("vps").textContent=ver.verified_per_second?fmt(ver.verified_per_second):"—";
@@ -862,6 +863,7 @@ $("set-save").onclick=async()=>{
   });
   const r=await api("/api/settings",{method:"POST",body:JSON.stringify(payload)});
   if(r.errors){ $("set-result").textContent="Not saved: "+r.errors.join("; "); return; }
+  if(r.error){ $("set-result").textContent="Not saved: "+(r.detail||r.error)+". Your entries stay in the form."; return; }
   const n=Object.keys(r.gate_proposals||{}).length;
   $("set-result").textContent=n
     ?`Saved. ${n} change(s) with a shield need gate approval — recorded as proposals, not applied yet. They are marked under their fields.`
