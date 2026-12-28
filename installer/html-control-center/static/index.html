@@ -555,15 +555,9 @@ html[data-theme="light"] .demo{background:rgba(121,81,176,.12);border-color:rgba
         <p class="note">Limits from the Autonomous drift evaluator. A breach makes a head SUSPECT. Persistence or a failed health check makes it UNTRUSTED.</p>
       </section>
       </div>
-      <section class="card expandable">
-        <h2>O2 sensor readings <span class="pill demo">demo readings · not live</span></h2>
-        <table><thead><tr><th>Sensor</th><th>O2 %</th><th>Drift %/h</th><th>Neighbor deviation</th><th>Calibration age</th><th>Trust</th></tr></thead>
-        <tbody id="o2-readings"></tbody></table>
-        <p class="note" id="o2-note"></p>
-      </section>
       <section class="card expandable wide">
-        <h2>O2 drift monitor <span class="pill demo">real evaluator · demo heads</span></h2>
-        <table><thead><tr><th>Head</th><th>O2 %</th><th>Drift %/h</th><th>Vs neighbors</th><th>Trust</th><th>Why</th></tr></thead>
+        <h2>Drift monitor <span class="pill demo">real evaluator · demo heads</span></h2>
+        <table><thead><tr><th>Head</th><th>Drift %/h</th><th>Vs neighbors</th><th>Trust</th><th>Why</th></tr></thead>
         <tbody id="mon-heads"></tbody></table>
         <p class="note" id="mon-note"></p>
       </section>
@@ -1433,19 +1427,12 @@ async function refreshSurfaces(){
       note:"Unavailable — Sextant is not installed. No readings are invented.",
       accuracy_note:"Unavailable — Sextant is not installed."};
     $("mon-mode").textContent=mon.mode||"unavailable";
-    $("o2-readings").innerHTML=(mon.o2_readings||[]).map(r=>
-      `<tr><td>${esc(r.sensor_id)}</td><td>${esc(r.o2_pct)}</td><td>${esc(r.drift_pct_per_hour)}</td>
-       <td>${esc(r.neighbor_deviation_pct??"—")}%</td>
-       <td>${esc(r.calibration_age_days)}d / ${esc(r.calibration_max_age_days)}d max</td>
-       <td class="${esc(r.trust.toLowerCase())}">${esc(r.trust)}</td></tr>`).join("")
-      ||'<tr><td colspan="6">UNAVAILABLE — Sextant not installed. No readings are invented.</td></tr>';
-    $("o2-note").textContent=mon.o2_note||"Demo readings only. No live mine sensors feed this page.";
     $("mon-heads").innerHTML=(mon.heads||[]).map(h=>
-      `<tr><td>${esc(h.sensor_id)}</td><td>${esc(h.raw_o2_pct)}</td><td>${esc(h.drift_pct_per_hour)}</td>
+      `<tr><td>${esc(h.sensor_id)}</td><td>${esc(h.drift_pct_per_hour)}</td>
        <td>${esc(h.neighbor_deviation_pct??"—")}</td>
        <td class="${esc(h.decision.toLowerCase())}">${esc(h.decision)}</td>
        <td>${esc(h.reasons.join(", ")||"in tolerance")}${esc(h.vote_counts_as_unknown?" · counts UNKNOWN":"")}</td></tr>`).join("")
-      ||'<tr><td colspan="6">UNAVAILABLE — Sextant not installed.</td></tr>';
+      ||'<tr><td colspan="5">UNAVAILABLE — Sextant not installed.</td></tr>';
     $("mon-note").textContent=mon.note||mon.detail||"";
     $("mon-accuracy").innerHTML=(mon.accuracy||[]).map(a=>
       `<tr><td>${esc(a.sensor_id)}</td><td>${esc(a.error_vs_neighbors_pct)}%</td><td>${esc(a.span_check)}</td>
@@ -1460,8 +1447,6 @@ async function refreshSurfaces(){
       ["Neighbor deviation limit",(lim.max_neighbor_deviation_pct??"—")+"%"],
       ["Max reading age",(lim.max_reading_age_seconds??"—")+"s"],
       ["Calibration max age",(lim.calibration_max_age_days??"—")+" days"],
-      ["Low O2 alarm",(lim.low_o2_alarm_pct??"—")+"%"],
-      ["Normal baseline",(lim.normal_baseline_pct??"—")+"%"],
     ].map(([k,v])=>`<div class="metric"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`).join("");
     // Spyglass surface
     $("spy-verdict").textContent=spy.verdict||"UNKNOWN";
