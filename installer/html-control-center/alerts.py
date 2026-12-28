@@ -8,6 +8,10 @@ fire. This module prices the *rate* and watches the watcher:
 - approver broken: nothing decided while the queue grows, or
   decisions so fast and one-sided they read as rubber-stamping
 
+In production the approver is the customer's enterprise pool
+(operator/admin groups from their IdP), never the vendor. Alerts
+name the pool, not a person.
+
 Alerts are observation only. They never grant, deny, or alter a
 permit; policy decides what a raised alert does to price or lane.
 Absence of data is UNKNOWN, never a quiet PASS.
@@ -85,7 +89,9 @@ def evaluate(proposals, *, now=None):
             "plain": "Proposals are waiting and no approver decision "
                      f"is recorded in the last "
                      f"{APPROVER_SILENT_MINUTES} minutes. The "
-                     "approver may be broken, absent, or overloaded."})
+                     "approver pool (your operator/admin groups) may be "
+                     "broken, absent, or overloaded. Escalate to "
+                     "the admin group."})
 
     latencies = []
     for p in decided:
