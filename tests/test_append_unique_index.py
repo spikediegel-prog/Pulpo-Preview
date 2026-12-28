@@ -203,8 +203,12 @@ class AppendUniqueIndexTests(unittest.TestCase):
             results, errors = [], []
 
             def worker():
-                state = SQLiteKernelState(path)
+                # Construction inside the try: a cold-open failure
+                # must be recorded as itself, not masked as the
+                # other threads' BrokenBarrierError.
+                state = None
                 try:
+                    state = SQLiteKernelState(path)
                     # Generous: state construction above can stall for
                     # seconds on a loaded CI runner; the race being
                     # tested starts at the barrier, not before it.
@@ -217,7 +221,8 @@ class AppendUniqueIndexTests(unittest.TestCase):
                 except Exception as exc:  # noqa: BLE001
                     errors.append(exc)
                 finally:
-                    state.close()
+                    if state is not None:
+                        state.close()
 
             threads = [threading.Thread(target=worker) for _ in range(4)]
             for thread in threads:

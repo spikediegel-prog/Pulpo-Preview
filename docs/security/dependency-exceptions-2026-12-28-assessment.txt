@@ -1,0 +1,108 @@
+Dependency exception assessment — eight new Grype IDs, 2026-12-28
+
+Summary first: Preview Dependency Scanning is red again (five checks:
+preview-dependency-admission plus Container dependencies for authority,
+custody, cloudsql-probe, kms-probe) not because the bounded exception
+expired — all 27 entries expire 2027-01-13 and no renewal is owed — but
+because eight High/Critical IDs entered the Grype database after the
+2026-12-14 green (PR #236) and are outside the record: 11 unadmitted
+ID/package pairs, identical across the four images. Python dependencies
+are clean. One ID is fixed upstream and is remediated, not excepted.
+Seven have no Debian fix and are assessed below; they join the bounded
+exception only by Mike Diegel's acceptance on merge, same expiry
+2027-01-13. Acceptance is not remediation, severity reduction, or scan
+clearance; scans still run in full and report everything.
+
+How the findings were named: local replication 2026-12-27 with grype
+0.121.0 (the CI-pinned version) against the pinned base
+python:3.11.18-slim-trixie@sha256:61e01f72... with the Dockerfile
+transforms simulated; the checker admitted the 87 recorded pairs and
+named exactly these 11 unadmitted pairs. Boundary: the replication used
+a grype DB built 2026-12-27; the exact CI artifact confirmation is owed
+from the CI run on this change. If CI names anything beyond these eight
+IDs, the gate fails closed and the record must be re-accepted with the
+new findings named.
+
+CVE-2026-150246 — shadow-utils --prefix argument confusion in the
+account management utilities (usermod and friends), local privilege
+escalation via an attacker-controlled argument plus a symlink race.
+REMEDIATED, not excepted. Fixed in 1:4.17.5-0+deb13u1 (advisory
+2026-12-15); the pinned base ships passwd/login.defs 1:4.17.4-2. Each
+Dockerfile therefore upgrades exactly passwd and login.defs to the
+pinned 1:4.17.5-0+deb13u1 from trixie-security at build, same shape as
+the glibc deb13u6 pin. Reachability was already thin — no service code
+invokes usermod/useradd/groupadd at runtime (grep of authority-service,
+custody-service, pulpo Python; groupadd/useradd run only at image
+build), images run uid 999 with SUID/SGID stripped — but a fix exists,
+so it is taken, not excepted. If apt resolution moves any other
+admitted package version, the checker fails closed on version mismatch.
+
+CVE-2026-151128 — Perl Module::Load load_remote/autoload_remote code
+injection through attacker-chosen package, module or import names
+(string eval). Critical, Debian not-fixed. Verdict: not reached.
+Nothing in the images invokes Perl: grep of authority-service/src,
+custody-service and pulpo Python finds no perl, Module::Load or CPAN
+reference, and the services use no subprocess at all. Only perl-base is
+installed (no perl-modules); /usr/bin/perl is mode 0755, not setuid,
+and images run uid 999. The advisory needs a Perl process calling
+load_remote with attacker-controlled names; no such process exists.
+Proposed for the bounded exception at perl-base 5.40.1-6+deb13u1.
+
+CVE-2026-151129 — Perl Module::Load loads files outside @INC via
+module names with repeated leading separators (incomplete fix of
+CVE-2011-10043). Critical, Debian not-fixed. Verdict: not reached,
+same evidence as CVE-2026-151128: no Perl invocation anywhere in the
+service code, perl-base only, uid 999, no SUID/SGID. Proposed for the
+bounded exception at perl-base 5.40.1-6+deb13u1.
+
+CVE-2026-119586 — SQLite shell .recover command injection: a crafted
+database schema emits attacker-planted dot-commands (.shell/.system)
+when .recover output is piped into sqlite3. Debian wont-fix. Verdict:
+not reached. The sqlite3 CLI is not in the images — only libsqlite3-0,
+pulled in by Python — and no service code invokes a shell or .recover
+(grep of authority-service/src, custody-service, pulpo: no FTS5, MATCH
+or recover usage; the services use no subprocess). Production state is
+Postgres. Proposed for the bounded exception at libsqlite3-0
+3.46.1-7+deb13u2.
+
+CVE-2026-154739 — SQLite FTS5 heap overflow via FTS5 tables with
+pgsz=65536 and a NEAR query (fts5ExprNearIsMatch). Debian wont-fix.
+Verdict: not reached. No FTS5 tables or MATCH queries anywhere in the
+services (grep evidence above); production state is Postgres, so
+libsqlite3 is not the state path. Same boundary as the admitted
+CVE-2026-119373 FTS5 entry. Proposed at libsqlite3-0 3.46.1-7+deb13u2.
+
+CVE-2026-154740 — SQLite FTS5 heap overflow in fts5MergePrefixLists
+via crafted FTS5 indexes and a prefix MATCH query. Debian wont-fix.
+Verdict: not reached, same evidence as CVE-2026-154739. Proposed at
+libsqlite3-0 3.46.1-7+deb13u2.
+
+CVE-2026-159452 — SQLite FTS5 heap overflow in
+fts5PoslistFilterCallback via malformed FTS5 index position lists and
+a column-filtered MATCH query. Debian wont-fix. Verdict: not reached,
+same evidence as CVE-2026-154739. Proposed at libsqlite3-0
+3.46.1-7+deb13u2.
+
+CVE-2026-120664 — OpenSSL X.509 path-validation CPU denial of service
+via an invalid RFC 3779 IPAddrBlocks extension, only when the
+application's verify callback accepts verification errors (a
+configuration the advisory itself says is not recommended for
+production). Debian wont-fix. Verdict: not reached. No service code
+installs a verify callback or accepts verification errors; TLS
+contexts are ssl.create_default_context with default verification
+(grep of authority-service/src, custody-service, pulpo: no
+verify_callback, set_verify or VERIFY_ usage). Proposed for the
+bounded exception at libssl3t64/openssl/openssl-provider-legacy
+3.5.9-1~deb13u1.
+
+Residual Unknown, same as the 2026-11-26 and 2026-12-13 assessments: a
+missing Python reference cannot prove a native dependency never calls
+the vulnerable function. The verdicts above are "not reached on
+available evidence", not proof of absence below the Python layer.
+
+Expiry: unchanged, 2027-01-13 for every entry, old and new. No renewal
+decision is owed. The record never auto-renews.
+
+Boundaries: no local Docker here, so rebuilt images were not scanned
+locally. The gate goes green only when CI rescans the rebuilt images
+and the checker admits every blocking finding against this record.

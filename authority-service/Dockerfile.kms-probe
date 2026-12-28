@@ -4,10 +4,15 @@ FROM python:3.11.18-slim-trixie@sha256:61e01f72680f86a5279ad510818ab7b2ee9f04982
 # base digest and the current python:3.11.18-slim-trixie tag both still
 # ship deb13u5, so upgrade the two glibc packages explicitly from
 # trixie-security. Exact version pins keep the change bounded.
+# shadow-utils 1:4.17.5-0+deb13u1 fixes CVE-2026-150246 (--prefix
+# argument confusion in the account utilities); the pinned base ships
+# 1:4.17.4-2, so upgrade passwd and login.defs explicitly the same way.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
       libc6=2.41-12+deb13u6 \
       libc-bin=2.41-12+deb13u6 \
+      passwd=1:4.17.5-0+deb13u1 \
+      login.defs=1:4.17.5-0+deb13u1 \
     && rm -rf /var/lib/apt/lists/*
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
