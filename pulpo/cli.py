@@ -927,9 +927,171 @@ def _deploy_command(args) -> int:
     raise ValueError(f"unknown deploy command: {args.deploy_command}")
 
 
+EXIT_PASS = 0
+EXIT_FAIL = 1
+EXIT_UNKNOWN = 3
+
+
+def _verdict_exit(verdict: str) -> int:
+    """Exit-code contract for scripting/monitoring: 0 PASS or
+    PASS_WITH_BOUNDARIES, 1 FAIL, 3 UNKNOWN (never a silent pass)."""
+    if verdict.startswith("PASS"):
+        return EXIT_PASS
+    if verdict == "FAIL":
+        return EXIT_FAIL
+    return EXIT_UNKNOWN
+
+
+def _cc_home() -> Path:
+    return Path(os.environ.get(
+        "PULPO_CC_HOME",
+        Path.home() / ".config" / "pulpo-control-center-html"))
+
+
+def _evidence_paths(args) -> tuple[Path, Path]:
+    frames = Path(args.frames or os.environ.get(
+        "PULPO_AUDIT_FRAMES", "/var/lib/pulpo/evidence/audit.frames"))
+    checkpoint = Path(args.checkpoint or os.environ.get(
+        "PULPO_AUDIT_CHECKPOINT",
+        "/var/lib/pulpo/evidence/audit.checkpoint"))
+    return frames, checkpoint
+
+
+def _evidence_reading(args) -> dict:
+    from .audit_frames import verify_from_checkpoint
+
+    frames, checkpoint = _evidence_paths(args)
+    if not frames.exists() or not checkpoint.exists():
+        return {"verdict": "UNKNOWN", "records_checked": 0,
+                "boundary": "record checking is not set up on "
+                            "this machine yet"}
+    result = verify_from_checkpoint(str(frames), str(checkpoint))
+    total = (result.get("checkpoint_records", 0)
+             + result.get("records_checked", 0))
+    if result["verdict"].startswith("PASS") and total == 0:
+        # An empty chain verifies trivially; absence is UNKNOWN,
+        # never a pass.
+        return {"verdict": "UNKNOWN", "records_checked": 0,
+                "head": result.get("head"),
+                "boundary": "no audit records on this machine yet"}
+    result["records_total"] = total
+    return result
+
+
+def _status_command(args: argparse.Namespace) -> int:
+    """One-shot plain-words health. Read-only; grants nothing."""
+    evidence = _evidence_reading(args)
+    proposals_path = _cc_home() / "gate-proposals.json"
+    try:
+        entries = json.loads(proposals_path.read_text(encoding="utf-8"))
+        waiting = sum(1 for e in entries if isinstance(e, dict)
+                      and e.get("status") == "pending_gate_approval")
+    except (OSError, ValueError):
+        waiting = None
+    verdict = evidence.get("verdict", "UNKNOWN")
+    if args.json:
+        print(json.dumps({
+            "verdict": verdict,
+            "evidence": evidence,
+            "waiting_proposals": waiting,
+        }, indent=2, sort_keys=True))
+    else:
+        print(f"Pulpo status: {verdict}")
+        print(f"  evidence records checked: "
+              f"{evidence.get('records_checked', 'unknown')}")
+        print(f"  evidence head: {evidence.get('head', 'unknown')}")
+        if evidence.get("boundary"):
+            print(f"  boundary: {evidence['boundary']}")
+        print("  waiting gate proposals: "
+              + ("unknown (no proposals file readable)"
+                 if waiting is None else str(waiting)))
+        print("  watching only: this command changes nothing")
+    return _verdict_exit(verdict)
+
+
+def _proposals_command(args: argparse.Namespace) -> int:
+    """List waiting gate proposals. Read-only: approval is a governed
+    act with signer + step-up, never a CLI shortcut."""
+    path = Path(args.file) if args.file else _cc_home() / "gate-proposals.json"
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        entries = []
+    waiting = [e for e in entries if isinstance(e, dict)
+               and e.get("status") == "pending_gate_approval"]
+    if args.json:
+        print(json.dumps(waiting, indent=2, sort_keys=True))
+    elif not waiting:
+        print("No waiting gate proposals.")
+    else:
+        for e in waiting:
+            changes = ", ".join(
+                f"{k}={v!r}" for k, v in e.get("changes", {}).items())
+            print(f"{e.get('receipt_id', '?')}  "
+                  f"recorded {e.get('recorded_at', '?')}  {changes}")
+        print("Approval needs the gate (signer + step-up); "
+              "this list grants nothing.")
+    return EXIT_PASS
+
+
+def _evidence_command(args: argparse.Namespace) -> int:
+    reading = _evidence_reading(args)
+    verdict = reading.get("verdict", "UNKNOWN")
+    if args.json:
+        print(json.dumps(reading, indent=2, sort_keys=True))
+    else:
+        print(f"Evidence: {verdict}")
+        print(f"  records checked: {reading.get('records_checked', 'unknown')}")
+        print(f"  head: {reading.get('head', 'unknown')}")
+        if reading.get("boundary"):
+            print(f"  boundary: {reading['boundary']}")
+    return _verdict_exit(verdict)
+
+
 def build_parser() -> argparse.ArgumentParser:
+    from . import __version__
+
     parser = argparse.ArgumentParser(prog="pulpo")
+    parser.add_argument("--version", action="version",
+                        version=f"pulpo {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    status = subparsers.add_parser(
+        "status",
+        help="one-shot plain-words health (read-only; exit 0 pass, "
+             "1 fail, 3 unknown)",
+    )
+    status.add_argument("--frames", help="evidence frames path "
+                        "(default: $PULPO_AUDIT_FRAMES or "
+                        "/var/lib/pulpo/evidence/audit.frames)")
+    status.add_argument("--checkpoint", help="evidence checkpoint path")
+    status.add_argument("--json", action="store_true")
+    status.set_defaults(func=_status_command)
+
+    proposals = subparsers.add_parser(
+        "proposals",
+        help="waiting gate proposals (read-only; approval is governed)",
+    )
+    proposals_sub = proposals.add_subparsers(
+        dest="proposals_command", required=True)
+    proposals_list = proposals_sub.add_parser(
+        "list", help="list proposals waiting for gate approval")
+    proposals_list.add_argument("--file", help="gate-proposals.json path "
+                                "(default: $PULPO_CC_HOME/gate-proposals.json)")
+    proposals_list.add_argument("--json", action="store_true")
+    proposals_list.set_defaults(func=_proposals_command)
+
+    evidence = subparsers.add_parser(
+        "evidence", help="evidence chain checks (read-only)")
+    evidence_sub = evidence.add_subparsers(
+        dest="evidence_command", required=True)
+    evidence_verify = evidence_sub.add_parser(
+        "verify", help="verify the evidence chain on this machine")
+    evidence_verify.add_argument("--frames", help="evidence frames path")
+    evidence_verify.add_argument("--checkpoint",
+                                 help="evidence checkpoint path")
+    evidence_verify.add_argument("--json", action="store_true")
+    evidence_verify.set_defaults(func=_evidence_command)
 
     verify = subparsers.add_parser(
         "verify",
