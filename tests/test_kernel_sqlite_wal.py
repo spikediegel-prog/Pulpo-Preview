@@ -45,6 +45,43 @@ class KernelSQLiteWalTests(unittest.TestCase):
         self.assertEqual("wal", self._journal_mode(reopened))
         self.assertEqual(5, len(reopened.audit))
 
+    def test_concurrent_cold_opens_of_one_fresh_file_all_succeed(self):
+        # Regression: journal_mode=WAL returns SQLITE_BUSY
+        # immediately (busy_timeout does not apply) while a peer
+        # holds its migration transaction, so simultaneous
+        # cold-opens of one brand-new file intermittently failed
+        # the whole open with "database is locked" (~5/150 rounds
+        # at 8 threads before the bounded retry). Every opener
+        # must succeed and land in WAL.
+        for round_no in range(25):
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "cold.sqlite3"
+                start = threading.Barrier(8)
+                errors = []
+
+                def worker():
+                    try:
+                        start.wait(timeout=30)
+                        state = SQLiteKernelState(path)
+                        try:
+                            mode = state._connection.execute(
+                                "PRAGMA journal_mode"
+                            ).fetchone()[0]
+                            if mode != "wal":
+                                errors.append(f"journal_mode={mode!r}")
+                        finally:
+                            state.close()
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(exc)
+
+                threads = [threading.Thread(target=worker) for _ in range(8)]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(60)
+                    self.assertFalse(thread.is_alive())
+                self.assertEqual([], errors, f"round {round_no}")
+
     def test_memory_state_constructs_without_wal(self):
         # `:memory:` has no file to journal; the pragma answers
         # "memory" and construction must not fail on it.
