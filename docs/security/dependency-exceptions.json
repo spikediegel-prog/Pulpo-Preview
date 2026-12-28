@@ -1,6 +1,6 @@
 {
   "schema": "pulpo.dependency-exceptions.v1",
-  "decision": "Bounded, explicit, auditable exception. Risk accepted through 2026-12-25 by Mike Diegel (2026-11-26 record, 24 IDs); renewal through 2027-01-13 and three additional IDs (CVE-2026-146837, CVE-2026-146838, CVE-2026-148636) PROPOSED 2026-12-13, pending Mike Diegel acceptance on merge \u2014 the proposed expiry is approximately 30 days from the expected merge and is his decision to move. CVE-2026-136270 is not excepted: it is fixed by the glibc 2.41-12+deb13u6 upgrade step in the four Dockerfiles. CVE-2026-84243 package versions move deb13u5 to deb13u6 with that upgrade; that is a new acceptance, not a renewal. This acceptance does not constitute remediation, severity reduction, or scan clearance. The scans still run in full and still report everything; the gate passes only when every blocking finding is listed here, unexpired, and version-matched. Any new ID, expired entry, or package version change fails the gate. No VEX statement, no severity reduction, no suppression file, no continue-on-error.",
+  "decision": "Bounded, explicit, auditable exception. Risk accepted through 2026-12-25 by Mike Diegel (2026-11-26 record, 24 IDs); renewal through 2027-01-13 and three additional IDs (CVE-2026-146837, CVE-2026-146838, CVE-2026-148636) PROPOSED 2026-12-13, pending Mike Diegel acceptance on merge \u2014 the proposed expiry is approximately 30 days from the expected merge and is his decision to move. CVE-2026-136270 is not excepted: it is fixed by the glibc 2.41-12+deb13u6 upgrade step in the four Dockerfiles. CVE-2026-84243 package versions move deb13u5 to deb13u6 with that upgrade; that is a new acceptance, not a renewal. This acceptance does not constitute remediation, severity reduction, or scan clearance. The scans still run in full and still report everything; the gate passes only when every blocking finding is listed here, unexpired, and version-matched. Any new ID, expired entry, or package version change fails the gate. No VEX statement, no severity reduction, no suppression file, no continue-on-error. Seven additional IDs (CVE-2026-119586, CVE-2026-120664, CVE-2026-151128, CVE-2026-151129, CVE-2026-154739, CVE-2026-154740, CVE-2026-159452) PROPOSED 2026-12-28, pending Mike Diegel acceptance on merge, same expiry 2027-01-13; no renewal is owed or proposed. CVE-2026-150246 is not excepted: it is fixed by the shadow-utils 1:4.17.5-0+deb13u1 upgrade step (passwd and login.defs) in the four Dockerfiles.",
   "expires": "2027-01-13",
   "verified_against": {
     "grype": "0.121.0",
@@ -206,6 +206,50 @@
       "review": "Remove when an upstream fix lands. Re-assess if the services start using the vulnerable function (QUIC, CMS, FTS5, session changesets, DANE, AES-GCM-SIV, gettext with non-C locales). Never auto-renews."
     },
     {
+      "id": "CVE-2026-119586",
+      "scanner": "grype",
+      "severity": "High",
+      "packages": [
+        {
+          "name": "libsqlite3-0",
+          "version": "3.46.1-7+deb13u2"
+        }
+      ],
+      "fix_available": false,
+      "exposure": "SQLite shell .recover command injection via crafted schema dot-commands. The sqlite3 CLI is not in the images (only libsqlite3-0, pulled by Python) and no service code invokes a shell or .recover; grep of authority-service/src, custody-service and pulpo finds no FTS5, MATCH or recover usage. Production state is Postgres.",
+      "evidence": "docs/security/dependency-exceptions-2026-12-28-assessment.txt",
+      "expires": "2027-01-13",
+      "accepted_by": "Mike Diegel (spikediegel-prog), pending acceptance on merge",
+      "accepted_on": "2026-12-28",
+      "review": "Remove when an upstream fix lands. Re-assess if the services start using the vulnerable function (Perl Module::Load, SQLite FTS5 or the sqlite3 shell .recover command, OpenSSL verify callbacks that accept verification errors). Never auto-renews."
+    },
+    {
+      "id": "CVE-2026-120664",
+      "scanner": "grype",
+      "severity": "High",
+      "packages": [
+        {
+          "name": "libssl3t64",
+          "version": "3.5.9-1~deb13u1"
+        },
+        {
+          "name": "openssl",
+          "version": "3.5.9-1~deb13u1"
+        },
+        {
+          "name": "openssl-provider-legacy",
+          "version": "3.5.9-1~deb13u1"
+        }
+      ],
+      "fix_available": false,
+      "exposure": "OpenSSL X.509 path-validation CPU DoS via invalid RFC 3779 IPAddrBlocks, only when the application verify callback accepts verification errors. No service code installs a verify callback or accepts verification errors; TLS contexts are create_default_context with default verification (grep of authority-service/src, custody-service, pulpo).",
+      "evidence": "docs/security/dependency-exceptions-2026-12-28-assessment.txt",
+      "expires": "2027-01-13",
+      "accepted_by": "Mike Diegel (spikediegel-prog), pending acceptance on merge",
+      "accepted_on": "2026-12-28",
+      "review": "Remove when an upstream fix lands. Re-assess if the services start using the vulnerable function (Perl Module::Load, SQLite FTS5 or the sqlite3 shell .recover command, OpenSSL verify callbacks that accept verification errors). Never auto-renews."
+    },
+    {
       "id": "CVE-2026-121482",
       "scanner": "grype",
       "severity": "High",
@@ -318,6 +362,96 @@
       "accepted_by": "Mike Diegel (spikediegel-prog) \u2014 PROPOSED, pending acceptance on merge",
       "accepted_on": "2026-12-13",
       "review": "Remove when an upstream fix lands. Re-assess if the services start using the vulnerable function (catopen/gettext message catalogs, non-C locales, Perl CPAN::Meta::YAML). Never auto-renews."
+    },
+    {
+      "id": "CVE-2026-151128",
+      "scanner": "grype",
+      "severity": "Critical",
+      "packages": [
+        {
+          "name": "perl-base",
+          "version": "5.40.1-6+deb13u1"
+        }
+      ],
+      "fix_available": false,
+      "exposure": "Perl Module::Load load_remote/autoload_remote code injection via attacker-chosen package/module/import names. Nothing in the images invokes Perl: grep of authority-service/src, custody-service and pulpo Python finds no perl or Module::Load reference, no subprocess use in the services, and only perl-base is installed. /usr/bin/perl is not setuid; images run uid 999.",
+      "evidence": "docs/security/dependency-exceptions-2026-12-28-assessment.txt",
+      "expires": "2027-01-13",
+      "accepted_by": "Mike Diegel (spikediegel-prog), pending acceptance on merge",
+      "accepted_on": "2026-12-28",
+      "review": "Remove when an upstream fix lands. Re-assess if the services start using the vulnerable function (Perl Module::Load, SQLite FTS5 or the sqlite3 shell .recover command, OpenSSL verify callbacks that accept verification errors). Never auto-renews."
+    },
+    {
+      "id": "CVE-2026-151129",
+      "scanner": "grype",
+      "severity": "Critical",
+      "packages": [
+        {
+          "name": "perl-base",
+          "version": "5.40.1-6+deb13u1"
+        }
+      ],
+      "fix_available": false,
+      "exposure": "Perl Module::Load loads files outside @INC via module names with repeated leading separators. Same reachability as CVE-2026-151128: no service code invokes Perl or Module::Load (grep evidence in the assessment), only perl-base installed, uid 999, no SUID/SGID.",
+      "evidence": "docs/security/dependency-exceptions-2026-12-28-assessment.txt",
+      "expires": "2027-01-13",
+      "accepted_by": "Mike Diegel (spikediegel-prog), pending acceptance on merge",
+      "accepted_on": "2026-12-28",
+      "review": "Remove when an upstream fix lands. Re-assess if the services start using the vulnerable function (Perl Module::Load, SQLite FTS5 or the sqlite3 shell .recover command, OpenSSL verify callbacks that accept verification errors). Never auto-renews."
+    },
+    {
+      "id": "CVE-2026-154739",
+      "scanner": "grype",
+      "severity": "High",
+      "packages": [
+        {
+          "name": "libsqlite3-0",
+          "version": "3.46.1-7+deb13u2"
+        }
+      ],
+      "fix_available": false,
+      "exposure": "SQLite FTS5 heap overflow via FTS5 tables with pgsz=65536 and a NEAR query. No FTS5 tables or MATCH queries anywhere in the services (grep of authority-service/src, custody-service, pulpo); production state is Postgres, so libsqlite3 is not the state path.",
+      "evidence": "docs/security/dependency-exceptions-2026-12-28-assessment.txt",
+      "expires": "2027-01-13",
+      "accepted_by": "Mike Diegel (spikediegel-prog), pending acceptance on merge",
+      "accepted_on": "2026-12-28",
+      "review": "Remove when an upstream fix lands. Re-assess if the services start using the vulnerable function (Perl Module::Load, SQLite FTS5 or the sqlite3 shell .recover command, OpenSSL verify callbacks that accept verification errors). Never auto-renews."
+    },
+    {
+      "id": "CVE-2026-154740",
+      "scanner": "grype",
+      "severity": "High",
+      "packages": [
+        {
+          "name": "libsqlite3-0",
+          "version": "3.46.1-7+deb13u2"
+        }
+      ],
+      "fix_available": false,
+      "exposure": "SQLite FTS5 heap overflow in fts5MergePrefixLists via crafted FTS5 indexes and a prefix MATCH query. No FTS5 tables or MATCH queries anywhere in the services (grep evidence in the assessment); production state is Postgres.",
+      "evidence": "docs/security/dependency-exceptions-2026-12-28-assessment.txt",
+      "expires": "2027-01-13",
+      "accepted_by": "Mike Diegel (spikediegel-prog), pending acceptance on merge",
+      "accepted_on": "2026-12-28",
+      "review": "Remove when an upstream fix lands. Re-assess if the services start using the vulnerable function (Perl Module::Load, SQLite FTS5 or the sqlite3 shell .recover command, OpenSSL verify callbacks that accept verification errors). Never auto-renews."
+    },
+    {
+      "id": "CVE-2026-159452",
+      "scanner": "grype",
+      "severity": "High",
+      "packages": [
+        {
+          "name": "libsqlite3-0",
+          "version": "3.46.1-7+deb13u2"
+        }
+      ],
+      "fix_available": false,
+      "exposure": "SQLite FTS5 heap overflow in fts5PoslistFilterCallback via malformed FTS5 index position lists and a column-filtered MATCH query. No FTS5 tables or MATCH queries anywhere in the services (grep evidence in the assessment); production state is Postgres.",
+      "evidence": "docs/security/dependency-exceptions-2026-12-28-assessment.txt",
+      "expires": "2027-01-13",
+      "accepted_by": "Mike Diegel (spikediegel-prog), pending acceptance on merge",
+      "accepted_on": "2026-12-28",
+      "review": "Remove when an upstream fix lands. Re-assess if the services start using the vulnerable function (Perl Module::Load, SQLite FTS5 or the sqlite3 shell .recover command, OpenSSL verify callbacks that accept verification errors). Never auto-renews."
     },
     {
       "id": "CVE-2026-54369",
