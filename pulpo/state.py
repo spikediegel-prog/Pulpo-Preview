@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import sqlite3
 from threading import RLock
+import time
 from typing import Any, Callable, Collection, Iterator, Mapping, Protocol
 
 from .audit_parallel import audit_row_has_valid_types
@@ -2002,6 +2003,13 @@ class SQLiteKernelState:
 
     def _initialize(self, *, index_audit_events: bool, migrate_schema: bool = True,
                     expected_recovery_checkpoint: str | None = None) -> None:
+        # Explicit, not inherited from the connect() default: the
+        # migration's BEGIN IMMEDIATE below must wait out a peer
+        # cold-opening the same fresh file instead of failing the
+        # open. 5000ms matches the timeout=5.0 the commerce,
+        # custody, and proposal stores already pass explicitly.
+        # Connection-local; safe on read-only opens.
+        self._connection.execute("PRAGMA busy_timeout = 5000")
         self._connection.execute("PRAGMA foreign_keys = ON")
         self._connection.execute("PRAGMA synchronous = FULL")
         # executescript commits an existing transaction before running. Execute
@@ -2032,7 +2040,26 @@ class SQLiteKernelState:
         # FULL. This aligns the kernel store with the commerce,
         # custody, proposal, and PSAT stores, which already run WAL.
         if not self._read_only:
-            self._connection.execute("PRAGMA journal_mode=WAL")
+            # Bounded retry, because busy_timeout does not apply
+            # here: SQLite returns SQLITE_BUSY immediately for a
+            # journal-mode change while a peer connection holds a
+            # write transaction (verified: 0.0s at busy_timeout
+            # 0 and 5000 alike), so concurrent cold-opens of one
+            # fresh file raced this pragma against each other's
+            # migration transaction and the loser failed the whole
+            # open with "database is locked". The contention window
+            # is one migration; retry within the same 5s budget,
+            # then fail closed with the lock error rather than
+            # proceed in an unknown journal mode.
+            deadline = time.monotonic() + 5.0
+            while True:
+                try:
+                    self._connection.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError as exc:
+                    if "locked" not in str(exc) or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.01)
 
     def _initialize_transaction(self, *, index_audit_events: bool, migrate_schema: bool = True) -> None:
         tables = {row[0] for row in self._connection.execute(
