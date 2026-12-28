@@ -784,17 +784,17 @@ class PulpoBridge:
         # the evaluator and its limits are the real Autonomous code.
         samples = [
             drift.O2HeadSample(
-                sensor_id="O2-A (demo)", raw_o2_pct=20.88,
+                sensor_id="Head A (demo)", raw_o2_pct=20.88,
                 drift_pct_per_hour=0.06, step_change_pct_per_minute=0.04,
                 neighbor_median_pct=20.90, age_seconds=4,
                 calibration_age_days=6, span_check_passed=True),
             drift.O2HeadSample(
-                sensor_id="O2-B (demo)", raw_o2_pct=20.61,
+                sensor_id="Head B (demo)", raw_o2_pct=20.61,
                 drift_pct_per_hour=0.41, step_change_pct_per_minute=0.12,
                 neighbor_median_pct=20.90, age_seconds=5,
                 calibration_age_days=11, span_check_passed=True),
             drift.O2HeadSample(
-                sensor_id="O2-C (demo)", raw_o2_pct=21.42,
+                sensor_id="Head C (demo)", raw_o2_pct=21.42,
                 drift_pct_per_hour=0.09, step_change_pct_per_minute=0.03,
                 neighbor_median_pct=20.90, age_seconds=6,
                 calibration_age_days=26, span_check_passed=False,
