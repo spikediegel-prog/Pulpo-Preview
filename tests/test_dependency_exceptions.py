@@ -9,7 +9,7 @@ from scripts.security.check_dependency_exceptions import (
 
 ROOT = Path(__file__).resolve().parents[1]
 EXCEPTIONS = ROOT / "docs/security/dependency-exceptions.json"
-TODAY = datetime.date(2026, 12, 13)
+TODAY = datetime.date(2026, 12, 28)
 
 
 def finding(id, package="libssl3t64", version="3.5.9-1~deb13u1", scanner="grype"):
@@ -22,8 +22,8 @@ class DependencyExceptionTests(unittest.TestCase):
         record = load_exceptions(EXCEPTIONS)
         self.assertEqual("2027-01-13", record["expires"])
         entries = record["exceptions"]
-        self.assertEqual(27, len(entries))
-        self.assertEqual(27, len({e["id"] for e in entries}))
+        self.assertEqual(34, len(entries))
+        self.assertEqual(34, len({e["id"] for e in entries}))
         for entry in entries:
             self.assertEqual("grype", entry["scanner"])
             self.assertFalse(entry["fix_available"])
@@ -65,7 +65,7 @@ class DependencyExceptionTests(unittest.TestCase):
     def test_unused_entry_warns_but_admits_nothing_new(self):
         record = load_exceptions(EXCEPTIONS)
         result = evaluate([], record, TODAY)
-        self.assertEqual(27, len(result["unused"]))
+        self.assertEqual(34, len(result["unused"]))
         self.assertEqual([], result["unadmitted"])
         self.assertEqual([], result["expired"])
 
