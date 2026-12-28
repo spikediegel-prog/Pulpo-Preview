@@ -55,6 +55,10 @@ try:
 except Exception:  # sign-in module absent: token-only, fail closed
     OidcClient = OidcConfig = OidcError = None
     SESSION_COOKIE = "pulpo_cc_session"
+try:
+    import alerts as _alerts
+except Exception:  # alerts absent: report UNKNOWN, never quiet PASS
+    _alerts = None
 CONFIG_DIR = Path(os.environ.get(
     "PULPO_CC_HOME", Path.home() / ".config" / "pulpo-control-center-html"))
 SETTINGS_PATH = CONFIG_DIR / "settings.json"
@@ -265,6 +269,22 @@ def pending_proposals(*, bank_hash=None, generation=None) -> list:
         return []
     return [e for e in data
             if _proposal_live(e, bank_hash, generation)]
+
+
+def alerts_status() -> dict:
+    """Flood + approver-health alerts. Observation only."""
+    if _alerts is None:
+        return {"verdict": "UNKNOWN", "alerts": [],
+                "boundary": "alerts module unavailable"}
+    try:
+        data = json.loads(PROPOSALS_PATH.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = []
+    except (OSError, ValueError):
+        data = None
+    if data is not None and not isinstance(data, list):
+        data = None
+    return _alerts.evaluate(data)
 
 
 def drop_stale_proposals(*, bank_hash=None, generation=None) -> list:
@@ -1808,6 +1828,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/portal/status": lambda: PORTAL.operator_status() if PORTAL else {"enabled": False, "detail": "portal unavailable"},
             "/api/stepup/status": lambda: SIGNERS.stepup_summary() if SIGNERS and SIGNERS.available else {"verdict": "UNKNOWN", "counts": {}},
             "/api/deployment": deployment_health,
+            "/api/alerts": alerts_status,
         }
         if parsed.path == "/api/gate":
             q = parse_qs(parsed.query)

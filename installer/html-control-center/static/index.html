@@ -218,6 +218,7 @@ html[data-theme="light"] .demo{background:rgba(121,81,176,.12);border-color:rgba
   <div class="posture">
     <div>This machine <b id="agentver">—</b> · uptime <b id="uptime">—</b></div>
     <div id="postureline">watching only — this screen cannot approve anything</div>
+    <div id="alertline" style="display:none;color:var(--amber,#e0a800);font-weight:600"></div>
     <div id="current-operator">Not signed in as an operator yet</div>
     <div><button class="themebtn" id="themebtn" type="button">Light mode</button></div>
   </div>
@@ -1574,7 +1575,8 @@ $("ev-export").onclick=async()=>{
     fullBtn.textContent=document.fullscreenElement?"Exit full screen":"Full screen";
   });
 })();
-refresh();refreshSurfaces();setInterval(()=>{refresh();refreshSurfaces();},5000);
+async function refreshAlerts(){try{const a=await api("/api/alerts");const el=document.getElementById("alertline");if(a&&a.alerts&&a.alerts.length){el.style.display="block";el.textContent="⚠ "+a.alerts.map(x=>x.plain).join(" ");}else{el.style.display="none";}}catch(e){}}
+refresh();refreshSurfaces();refreshAlerts();setInterval(()=>{refresh();refreshSurfaces();refreshAlerts();},5000);
 </script>
 </body>
 </html>
