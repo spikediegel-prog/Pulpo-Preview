@@ -137,9 +137,17 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install dependency auditor
-        run: python -m pip install --upgrade pip pip-audit
+        # Pinned to the same auditor the dependency-scanning workflow
+        # runs (scripts/security/audit_dependencies.py); the auditor
+        # itself must not float.
+        run: python -m pip install --upgrade 'pip==26.2.2' 'pip-audit==2.10.1'
       - name: Audit third-party dependencies
         run: pip-audit --requirement requirements-audit.txt
+      - name: Audit Windows build tools
+        # Build tools are dependencies too: this file sat outside
+        # every audit gate while it pinned a setuptools with a known
+        # advisory (GHSA-xmj3-9gf7-h52w, fixed in 84.1.0).
+        run: pip-audit --requirement scripts/requirements-windows-build.txt
 
   hostile-worker-custody:
     runs-on: ubuntu-latest

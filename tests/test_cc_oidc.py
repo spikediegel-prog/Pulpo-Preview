@@ -124,6 +124,55 @@ class OidcPrototypeTests(unittest.TestCase):
         client.logout(sid)
         self.assertIsNone(client.session(sid))
 
+    def test_nonstandard_pkcs1_padding_refused(self):
+        # A block padded with garbage instead of 0xFF -- correctly
+        # signed with the test key, so only exact-block comparison
+        # refuses it. A prefix/suffix check accepted this shape.
+        claims = {
+            "iss": "https://idp.example.com", "aud": "pulpo-cc",
+            "sub": "user-1", "groups": ["admins"], "nonce": "n1",
+            "iat": int(time.time()), "exp": int(time.time()) + 600,
+        }
+        head = _b64url_encode(json.dumps(
+            {"alg": "RS256", "kid": "test-key", "typ": "JWT"}).encode())
+        body = _b64url_encode(json.dumps(claims).encode())
+        tail = _DIGEST_INFO + hashlib.sha256(
+            (head + "." + body).encode()).digest()
+        size = (_N.bit_length() + 7) // 8
+        block = (b"\x00\x01" + b"\x42" * (size - len(tail) - 3)
+                 + b"\x00" + tail)
+        sig = pow(int.from_bytes(block, "big"), _D, _N).to_bytes(size, "big")
+        client, _holder = _client()
+        with self.assertRaises(OidcError):
+            client.verify_id_token(
+                head + "." + body + "." + _b64url_encode(sig), "n1")
+
+    def test_cleartext_nonloopback_provider_refused(self):
+        base = {
+            "PULPO_CC_OIDC_CLIENT_ID": "pulpo-cc",
+            "PULPO_CC_OIDC_REDIRECT_URI":
+                "https://pulpo.example.com/auth/callback",
+        }
+        cfg = OidcConfig(env={**base, "PULPO_CC_OIDC_ISSUER":
+                              "http://idp.example.com"})
+        self.assertFalse(cfg.configured)
+        # Loopback HTTP is the local test provider shape; it stays.
+        cfg = OidcConfig(env={**base, "PULPO_CC_OIDC_ISSUER":
+                              "http://127.0.0.1:8899"})
+        self.assertTrue(cfg.configured)
+        # A discovery document may not downgrade the token exchange.
+        env = {**base, "PULPO_CC_OIDC_ISSUER": "https://idp.example.com"}
+
+        def fetcher(url, data=None, headers=None):
+            return {"issuer": "https://idp.example.com",
+                    "authorization_endpoint": "https://idp.example.com/auth",
+                    "token_endpoint": "http://idp.example.com/token",
+                    "jwks_uri": "https://idp.example.com/jwks"}
+
+        client = OidcClient(OidcConfig(env), fetcher=fetcher)
+        with self.assertRaises(OidcError):
+            client.login_url()
+
 class RoleGroupsParsingTests(unittest.TestCase):
     def test_systemd_safe_form(self):
         cfg = OidcConfig(env={
