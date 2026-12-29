@@ -819,6 +819,8 @@ echo "  [4d] autostart + desktop README"
 mkdir -p "$ROOTFS/etc/xdg/autostart" "$ROOTFS/etc/skel/Desktop"
 cp "$REPO_ROOT/installer/html-control-center/pulpo-control-center-tray.desktop" \
    "$ROOTFS/etc/xdg/autostart/pulpo-control-center-tray.desktop"
+cp "$REPO_ROOT/installer/html-control-center/pulpo-splash.desktop" \
+   "$ROOTFS/etc/xdg/autostart/pulpo-splash.desktop"
 cat > "$ROOTFS/etc/skel/Desktop/PULPO-PREVIEW-README.txt" <<'EOF'
 Pulpo Preview 0.1.0 — live session
 ===================================

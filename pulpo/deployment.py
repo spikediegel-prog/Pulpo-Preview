@@ -95,7 +95,7 @@ _SPEC = {
         "max_ttl_seconds": ("int", 300),
     },
     "retention": {
-        "evidence_days": ("int", 365),
+        "evidence_days": ("int", 1),
         "portal_session_minutes": ("int", 15),
     },
 }
@@ -106,7 +106,7 @@ _RANGES = {
     ("control_center", "port"): (1, 65535),
     ("identity", "crl_refresh_seconds"): (60, 604800),
     ("signed_act", "max_ttl_seconds"): (10, 3600),
-    ("retention", "evidence_days"): (1, 36500),
+    ("retention", "evidence_days"): (1, 1),  # settled: exactly 24h local, neither below nor above
     ("retention", "portal_session_minutes"): (1, 1440),
 }
 
@@ -327,7 +327,9 @@ require_stepup = false
 max_ttl_seconds = 300
 
 [retention]
-evidence_days = 365
+# Local evidence is kept exactly 24 hours and exactly 10% of disk;
+# older evidence belongs on customer external storage. Not selectable.
+evidence_days = 1
 portal_session_minutes = 15
 '''
 
