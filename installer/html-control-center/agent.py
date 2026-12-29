@@ -271,6 +271,21 @@ def pending_proposals(*, bank_hash=None, generation=None) -> list:
             if _proposal_live(e, bank_hash, generation)]
 
 
+def _sign_in_error_page(title, plain):
+    return ("<!doctype html><html><head><meta charset=utf-8>"
+            "<title>Pulpo sign-in</title><style>"
+            "body{font-family:system-ui,sans-serif;background:#14101c;"
+            "color:#e8e4f0;display:grid;place-items:center;height:100vh;margin:0}"
+            ".card{max-width:26rem;padding:2rem;border:1px solid #3a3350;"
+            "border-radius:12px;background:#1d1829}"
+            "h1{font-size:1.25rem;margin:0 0 .75rem}p{line-height:1.5;color:#c9c2da}"
+            "a{color:#39FF14}</style></head><body><div class=card>"
+            f"<h1>{title}</h1><p>{plain}</p>"
+            "<p><a href='/'>Back to Control Center</a> · "
+            "<a href='/auth/login'>Try signing in again</a></p>"
+            "</div></body></html>").encode()
+
+
 def alerts_status() -> dict:
     """Flood + approver-health alerts. Observation only."""
     if _alerts is None:
@@ -1768,18 +1783,35 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 return self._redirect(OIDC.login_url())
             except Exception:
-                return self._json(503, {"error": "sign_in_unavailable",
-                    "detail": "identity provider unreachable"})
+                return self._send(503, _sign_in_error_page(
+                    "Sign-in is unavailable right now",
+                    "Pulpo could not reach your work sign-in service, "
+                    "so nobody was signed in. This is fail-closed: "
+                    "nothing was approved and nothing changed. "
+                    "Try again in a few minutes, or contact your "
+                    "administrator if it keeps happening."),
+                    "text/html; charset=utf-8")
         if parsed.path == "/auth/callback":
             if OIDC is None:
                 return self._json(404, {"error": "oidc_not_configured"})
             try:
                 session_id = OIDC.handle_callback(parse_qs(parsed.query))
-            except OidcError as exc:
-                return self._json(401, {"error": "sign_in_refused",
-                                        "detail": str(exc)})
+            except OidcError:
+                return self._send(401, _sign_in_error_page(
+                    "Sign-in was refused",
+                    "Your work sign-in service did not accept that "
+                    "sign-in, so nobody was signed in. Nothing was "
+                    "approved and nothing changed. Try again, or "
+                    "contact your administrator."),
+                    "text/html; charset=utf-8")
             except Exception:
-                return self._json(503, {"error": "sign_in_unavailable"})
+                return self._send(503, _sign_in_error_page(
+                    "Sign-in is unavailable right now",
+                    "Something went wrong finishing sign-in, so "
+                    "nobody was signed in. Nothing was approved "
+                    "and nothing changed. Try again in a few "
+                    "minutes, or contact your administrator."),
+                    "text/html; charset=utf-8")
             secure = "; Secure" if OIDC.config.redirect_uri.startswith(
                 "https://") else ""
             return self._redirect("/", cookie=(
