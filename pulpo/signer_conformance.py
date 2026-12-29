@@ -2353,8 +2353,11 @@ def _signed_act_cases() -> list:
         deployment = dep.Deployment.build(config)
         deployment.enrollment_store.enroll_ed25519(
             signer_id="svc-1", public_key=public, bounds=BOUNDS,
+            # Adapter verify reads the wall clock, not the fixture
+            # clock: validity must span both, or the battery expires
+            # ~11.6 days after NOW_DT (bit 2026-12-28).
             validity={"not_before_ns": NOW_NS - 10 ** 9,
-                      "not_after_ns": NOW_NS + 10 ** 15},
+                      "not_after_ns": NOW_NS + 10 ** 18},
             generation=deployment.authority.current(),
             enrolled_by="operator-1", )
         provider = deployment.signed_act_provider
