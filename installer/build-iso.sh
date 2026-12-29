@@ -349,6 +349,8 @@ need fusermount3
 
 for f in "$BASE_ISO" \
          "$REPO_ROOT/installer/html-control-center/agent.py" \
+         "$REPO_ROOT/installer/html-control-center/alerts.py" \
+         "$REPO_ROOT/installer/html-control-center/oidc.py" \
          "$REPO_ROOT/installer/html-control-center/static/index.html" \
          "$REPO_ROOT/installer/html-control-center/pulpo-control-center" \
          "$REPO_ROOT/installer/html-control-center/pulpo-control-center-tray.py" \
@@ -725,6 +727,10 @@ mkdir -p "$ROOTFS/usr/lib/pulpo-control-center-html/static" \
          "$ROOTFS/usr/share/applications"
 cp "$REPO_ROOT/installer/html-control-center/agent.py" \
    "$ROOTFS/usr/lib/pulpo-control-center-html/agent.py"
+cp "$REPO_ROOT/installer/html-control-center/alerts.py" \
+   "$ROOTFS/usr/lib/pulpo-control-center-html/alerts.py"
+cp "$REPO_ROOT/installer/html-control-center/oidc.py" \
+   "$ROOTFS/usr/lib/pulpo-control-center-html/oidc.py"
 cp "$REPO_ROOT/installer/html-control-center/static/index.html" \
    "$ROOTFS/usr/lib/pulpo-control-center-html/static/index.html"
 cp "$REPO_ROOT/installer/html-control-center/pulpo-control-center" \
