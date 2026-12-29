@@ -220,7 +220,7 @@ html[data-theme="light"] .demo{background:rgba(121,81,176,.12);border-color:rgba
     <div id="postureline">watching only — this screen cannot approve anything</div>
     <div id="alertline" style="display:none;color:var(--amber,#e0a800);font-weight:600"></div>
     <div id="current-operator">Not signed in as an operator yet</div>
-    <div><button class="themebtn" id="themebtn" type="button">Light mode</button></div>
+    <div><button class="themebtn" id="themebtn" type="button">Light mode</button> <a class="themebtn" id="signoutbtn" href="/auth/logout" style="display:none;text-decoration:none">Sign out</a></div>
   </div>
 </header>
 <nav id="mainnav">
@@ -805,7 +805,7 @@ async function checkSession(){
     if(s.signed_in){
       $("sessionname").textContent=s.name||"operator";
       $("sessionrole").textContent=s.role;
-      $("sessionbar").style.display="block";
+      $("sessionbar").style.display="block";$("signoutbtn").style.display="inline-block";
       $("tokenbar").style.display="none";
     }
   }catch(e){/* older agent without /api/session: token flow stands */}
