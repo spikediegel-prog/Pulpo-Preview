@@ -29,13 +29,13 @@ from pathlib import Path
 # from the parsed rows and refuses to write the store unless they agree.
 EXPECTED = {
     "bucket_a_open": 5,
-    "bucket_b_open": 58,
-    "bucket_c_open": 7,
+    "bucket_b_open": 67,
+    "bucket_c_open": 13,
     "other_open": 7,
-    "open_prs_total": 71,
+    "open_prs_total": 80,
     "bucket_a_total": 69,
-    "bucket_b_total": 100,
-    "grand_total": 169,
+    "bucket_b_total": 109,
+    "grand_total": 178,
     "blocked_count": 4,
 }
 

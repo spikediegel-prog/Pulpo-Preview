@@ -22,14 +22,14 @@ FIXTURE_LEDGER = """# Pulpo Patch Ledger — living ledger
 
 **Repo:** Ironnember/Pulpo1.0 (canonical). **Baseline main:** `aaa1ee8b` (2026-12-04). **Ledger started:** 2026-12-06 (evening).
 
-## Counts — current (2026-12-27)
+## Counts — current (2026-12-29)
 
 | Bucket | Current |
 |---|---|
 | (a) Security fixes to Pulpo itself | **69 (64 merged + 5 open)** |
-| (b) Incident replays | **100 (42 merged + 58 open)** |
-| (c) Zero-days / CVEs (cross-cut, not additive) | **13 entries** |
-| **Grand total, distinct items** | **169** |
+| (b) Incident replays | **109 (42 merged + 67 open)** |
+| (c) Zero-days / CVEs (cross-cut, not additive) | **19 entries** |
+| **Grand total, distinct items** | **178** |
 
 ## Open watchlist — bucket (a): security fixes to Pulpo itself (17 open)
 
@@ -54,7 +54,9 @@ FIXTURE_LEDGER = """# Pulpo Patch Ledger — living ledger
 
 ### Update pass (2026-12-27, ~21:01 MST) — one arrival, open total 71
 
-## Reconciliation — all 71 open PRs (2026-12-27)
+### Update pass (2026-12-29, ~19:14 MST) — nine batch arrivals, open total 80
+
+## Reconciliation — all 80 open PRs (2026-12-29)
 
 | Opened | PR | Title (verbatim) |
 |---|---|---|
@@ -81,15 +83,15 @@ class TestPatchStore(unittest.TestCase):
     def test_counts_reconcile(self):
         counts = self.store["counts"]
         self.assertEqual(counts["bucket_a"], {"total": 69, "merged": 64, "open": 5})
-        self.assertEqual(counts["bucket_b"], {"total": 100, "merged": 42, "open": 58})
-        self.assertEqual(counts["bucket_c"], {"entries": 13, "merged_side": 6, "open": 7})
-        self.assertEqual(counts["grand_total"], 169)
-        self.assertEqual(counts["open_prs_total"], 71)
+        self.assertEqual(counts["bucket_b"], {"total": 109, "merged": 42, "open": 67})
+        self.assertEqual(counts["bucket_c"], {"entries": 19, "merged_side": 6, "open": 13})
+        self.assertEqual(counts["grand_total"], 178)
+        self.assertEqual(counts["open_prs_total"], 80)
         self.assertEqual(
             len(self.store["watchlist_a"]) + len(self.store["watchlist_b"])
-            + 1 + len(self.store["other_open"]), 71)
+            + 1 + len(self.store["other_open"]), 80)
         self.assertEqual(
-            counts["bucket_a"]["total"] + counts["bucket_b"]["total"], 169)
+            counts["bucket_a"]["total"] + counts["bucket_b"]["total"], 178)
 
     def test_blocked_replays(self):
         blocked = self.store["blocked"]
@@ -104,7 +106,9 @@ class TestPatchStore(unittest.TestCase):
         self.assertEqual(cves, [
             "CVE-2026-76466", "CVE-2026-19868", "CVE-2026-129514",
             "CVE-2026-133469", "CVE-2023-38646", "CVE-2026-126983",
-            "CVE-2026-146670",
+            "CVE-2026-146670", "CVE-2026-123903", "CVE-2026-142119",
+            "CVE-2026-142383", "CVE-2026-151754", "CVE-2026-154269",
+            "CVE-2026-159194",
         ])
         self.assertEqual(
             [a["id"] for a in self.store["advisories_open"]],
@@ -125,9 +129,9 @@ class TestPatchStore(unittest.TestCase):
 
     def test_summary_text_states_snapshot(self):
         text = patches_mod.summary_text(self.store)
-        self.assertIn("169 distinct items", text)
-        self.assertIn("71", text)
-        self.assertIn("Snapshot as of 2026-12-27", text)
+        self.assertIn("178 distinct items", text)
+        self.assertIn("80", text)
+        self.assertIn("Snapshot as of 2026-12-29", text)
         self.assertIn("Not live GitHub data", text)
 
     def test_tampered_store_fails_verification(self):
@@ -145,8 +149,8 @@ class TestPatchStoreGenerator(unittest.TestCase):
         self.assertEqual(counts["bucket_a_total"], 69)
         self.assertEqual(counts["bucket_a_merged"], 64)
         self.assertEqual(counts["bucket_a_open"], 5)
-        self.assertEqual(counts["bucket_b_total"], 100)
-        self.assertEqual(counts["grand_total"], 169)
+        self.assertEqual(counts["bucket_b_total"], 109)
+        self.assertEqual(counts["grand_total"], 178)
 
     def test_parse_table_rows(self):
         generator = load_generator()
@@ -161,16 +165,16 @@ class TestPatchStoreGenerator(unittest.TestCase):
     def test_parse_reconciliation(self):
         generator = load_generator()
         stated, rows = generator.parse_reconciliation(FIXTURE_LEDGER)
-        self.assertEqual(stated, 71)
+        self.assertEqual(stated, 80)
         self.assertEqual([row["pr"] for row in rows], [35, 267, 455, 456, 460])
 
     def test_parse_last_pass_takes_latest(self):
         generator = load_generator()
         date, note = generator.parse_last_pass(FIXTURE_LEDGER)
-        self.assertEqual(date, "2026-12-27")
+        self.assertEqual(date, "2026-12-29")
         self.assertEqual(
             note,
-            "Update pass 2026-12-27, ~21:01 MST — one arrival, open total 71")
+            "Update pass 2026-12-29, ~19:14 MST — nine batch arrivals, open total 80")
 
 
 if __name__ == "__main__":
