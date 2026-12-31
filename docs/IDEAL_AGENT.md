@@ -1,4 +1,4 @@
-# Ideal Agent reference package (0.4 fastpath)
+# Pulpo Anvil — Anvil-class governed agent (Ideal Agent 0.4 fastpath reference package)
 
 Claim classification: **Verified** for tests/bench below on Beta
 2026-12-30; **Proposed** as design standard; **Unknown** for sandbox
