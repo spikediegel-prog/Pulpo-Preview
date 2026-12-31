@@ -93,3 +93,26 @@ the job; only exit is a proposal.
 8. Temporal transfer: no relevant historical checkpoint exists for
    these lab lessons; no temporal proof is manufactured. Lessons
    transfer only through a future reviewed harvest change.
+
+## Sensors hash bench (Beta, 2026-12-31)
+
+Record hashing at 1k-500k scales with sensors recording exchange
+rate, shape regret, variance, and throughput. Beta host, repeats=3,
+median wall-clock; counts exact.
+
+- **Verified (Beta):** enrolled-schema binary canonical hashing
+  1.57-1.75x canonical JSON across 1k-500k records (500k:
+  1,193.236ms JSON vs 743.682ms binary, 1.60x).
+- **Verified (Beta):** fast-tier sealed-byte verify 96.6-104.6x
+  naive rehash (500k: 11.56ms, 103.2x; hash ops 500,000 -> 7,813).
+  Fast tier proves sealed bytes unchanged and chained; it does not
+  prove records decode. Audit tier 5.37-5.94x.
+- **Sensor readings:** exchange rate ~0.84-1.02 ms saved per 1k
+  records (binary vs JSON), stable across 500x scale; shape regret
+  36-43% (priced cost of JSON canonicalization); binary throughput
+  ~672-733k records/s; run variance under 2.1%.
+- **Inferred:** sensors price the shape choice before the gate
+  commits to it; a stable exchange rate across scale is the signal
+  the win is structural, not a small-input artifact.
+- **Unknown:** behavior on real LLM record shapes beyond the
+  two-field observation record benched; larger schemas unprobed.
